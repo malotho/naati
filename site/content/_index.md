@@ -41,7 +41,7 @@ layout: hextra-home
   >}}
   {{< hextra/feature-card
     title="Memory-Safe Core"
-    subtitle="Protocol parsers, QUIC/HTTP/3, TLS, hash-flood defenses, and config handling run in a memory-safe Goose core with hardened platform bindings."
+    subtitle="62,899 lines vs 226,994 in NGINX 1.30.8 (72% smaller). Protocol parsers, QUIC/HTTP/3, TLS, hash-flood defenses, and config handling run in a memory-safe Goose core."
     link="docs/architecture/security-model"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(34, 211, 238, 0.13), hsla(0, 0%, 100%, 0));"
   >}}

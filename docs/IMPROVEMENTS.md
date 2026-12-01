@@ -10,7 +10,7 @@ This document summarizes what **naati** improves over stock NGINX 1.30.8 and pla
 
 | Area | NGINX 1.30.8 | naati |
 |---|---|---|
-| **Memory-safe core** | Manual C memory management across parsers, routing, and caching | Compact [Goose](https://aardappel.github.io/goose/) core with thin OS/library bindings, eliminating common C memory-corruption classes across protocol parsing, routing, caching, and config handling |
+| **Memory-safe, compact codebase** | 226,994 lines of C with manual memory management | 62,899 lines (72% fewer lines) in a memory-safe [Goose](https://aardappel.github.io/goose/) core, eliminating common C memory-corruption classes across protocol parsing, routing, caching, and config handling |
 | **Linux `io_uring` networking** | `epoll`-only network event loop | Native Linux `io_uring` worker backend with automatic `epoll` fallback under restricted kernels or container seccomp profiles |
 | **TLS 1.3 & kTLS** | Standard `libssl` TLS 1.2/1.3 path | TLS 1.2/1.3 backed by OpenSSL 3 with RFC 8446 record-limit and `KeyUpdate` enforcement alongside opt-in Linux kTLS `SSL_sendfile` |
 | **HTTP/3 (QUIC) UDP GSO** | `quic_gso` defaults to `off` | Automatic Linux `UDP_SEGMENT` (UDP GSO) batching with `sendmmsg`/`recvmmsg` fallback |

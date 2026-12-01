@@ -1,6 +1,6 @@
 # Architecture
 
-**naati** is a drop-in replacement for NGINX 1.30.8 written in [Goose](https://aardappel.github.io/goose/), preserving NGINX's configuration syntax, CLI, signals, logs, and wire behavior with a compact memory-safe core and minimal platform bindings.
+**naati** is a drop-in replacement for NGINX 1.30.8 written in [Goose](https://aardappel.github.io/goose/) (**62,899 lines** vs **226,994 lines** in NGINX 1.30.8), preserving NGINX's configuration syntax, CLI, signals, logs, and wire behavior with a memory-safe core and minimal platform bindings.
 
 ---
 

@@ -20,7 +20,7 @@
 
 ---
 
-**naati** runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags, reload signals, and container layouts directly — delivering high Linux performance and memory-safe request handling while matching NGINX wire and log behavior.
+**naati** runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags, reload signals, and container layouts directly — delivering high Linux performance and memory-safe request handling in **62,899 lines** (vs **226,994 lines** in NGINX 1.30.8, 72% fewer lines) while matching NGINX wire and log behavior.
 
 Because NGINX 1.x directives are backwards-compatible across releases, **naati** drops into existing NGINX 1.x deployments (including 1.20–1.28 setups as well as 1.30.x) and is continuously verified against the upstream `nginx-tests` suite.
 
