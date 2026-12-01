@@ -105,7 +105,7 @@ jobs:
           touch "/tmp/digests-std/${STD_DIGEST#sha256:}"
           touch "/tmp/digests-unpriv/${UNPRIV_DIGEST#sha256:}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'push'
         with:
           name: digests-std-${{ matrix.arch }}
@@ -113,7 +113,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'push'
         with:
           name: digests-unpriv-${{ matrix.arch }}
@@ -295,7 +295,7 @@ jobs:
             nfpm package -f packaging/nfpm-nginx-compat.yaml -p rpm -t dist/
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.arch }}
           path: dist/*
