@@ -1,0 +1,100 @@
+/* gz.h: thin zlib bindings for the gzip/gunzip body filters. One z_stream per slot; deflate/inflate state
+   stays in C, all policy (headers, trailers, flush choice, window sizes) is in Goose. */
+#include <zlib.h>
+
+#define GS_GZ_MAX 65536
+static z_stream **gs_gz;
+static int gs_gz_n;
+
+/* deflateInit2 for raw deflate (the gzip header and trailer are written by the caller): slot or -1. */
+gs_i32 gz_open(gs_i32 level, gs_i32 wbits, gs_i32 memlevel) {
+    int i = 0;
+    while (i < gs_gz_n && gs_gz[i]) i++;
+    if (i == gs_gz_n) {
+        if (gs_gz_n >= GS_GZ_MAX) return -1;
+        int n = gs_gz_n ? gs_gz_n * 2 : 64;
+        if (n > GS_GZ_MAX) n = GS_GZ_MAX;
+        z_stream **t = realloc(gs_gz, (size_t)n * sizeof *t);
+        if (!t) return -1;
+        for (int k = gs_gz_n; k < n; k++) t[k] = NULL;
+        gs_gz = t; gs_gz_n = n;
+    }
+    z_stream *z = calloc(1, sizeof *z);
+    if (!z) return -1;
+    if (deflateInit2(z, level, Z_DEFLATED, -wbits, memlevel, Z_DEFAULT_STRATEGY) != Z_OK) { free(z); return -1; }
+    gs_gz[i] = z;
+    return i;
+}
+/* deflate(): consumes from in, writes to out; *consumed gets the input bytes taken. Returns the bytes
+   produced, or -1 on a zlib error. flush: 0 Z_NO_FLUSH, 2 Z_SYNC_FLUSH, 4 Z_FINISH. */
+gs_i64 gz_deflate(gs_i32 s, sl_u8 in, sl_u8 out, gs_i32 flush, gs_i64 *consumed) {
+    if (s < 0 || s >= gs_gz_n || !gs_gz[s] || in.len < 0 || out.len < 0) return -1;
+    z_stream *z = gs_gz[s];
+    uInt orig_in = in.len > 0x7fffffff ? 0x7fffffffU : (uInt)in.len;
+    uInt orig_out = out.len > 0x7fffffff ? 0x7fffffffU : (uInt)out.len;
+    z->next_in = in.data; z->avail_in = orig_in;
+    z->next_out = out.data; z->avail_out = orig_out;
+    int rc = deflate(z, flush);
+    if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) return -1;
+    *consumed = (gs_i64)(orig_in - z->avail_in);
+    return (gs_i64)(orig_out - z->avail_out);
+}
+gs_i32 gz_close(gs_i32 s) {
+    if (s < 0 || s >= gs_gz_n || !gs_gz[s]) return -1;
+    deflateEnd(gs_gz[s]); free(gs_gz[s]); gs_gz[s] = NULL;
+    return 0;
+}
+gs_u32 gz_crc32(gs_u32 crc, sl_u8 in) {
+    unsigned char *p = in.data;
+    int64_t rem = in.len;
+    uLong c = crc;
+    while (rem > 0) {
+        uInt step = rem > 0x7fffffff ? 0x7fffffffU : (uInt)rem;
+        c = crc32(c, p, step);
+        p += step; rem -= step;
+    }
+    return (gs_u32)c;
+}
+
+/* inflate for the gunzip filter: a separate slot table (inflateEnd, not deflateEnd). */
+static z_stream **gs_gu;
+static int gs_gu_n;
+/* inflateInit2 for gzip input (windowBits + 16): slot or -1. */
+gs_i32 gu_open(void) {
+    int i = 0;
+    while (i < gs_gu_n && gs_gu[i]) i++;
+    if (i == gs_gu_n) {
+        if (gs_gu_n >= GS_GZ_MAX) return -1;
+        int n = gs_gu_n ? gs_gu_n * 2 : 16;
+        if (n > GS_GZ_MAX) n = GS_GZ_MAX;
+        z_stream **t = realloc(gs_gu, (size_t)n * sizeof *t);
+        if (!t) return -1;
+        for (int k = gs_gu_n; k < n; k++) t[k] = NULL;
+        gs_gu = t; gs_gu_n = n;
+    }
+    z_stream *z = calloc(1, sizeof *z);
+    if (!z) return -1;
+    if (inflateInit2(z, MAX_WBITS + 16) != Z_OK) { free(z); return -1; }
+    gs_gu[i] = z;
+    return i;
+}
+/* inflate(): bytes produced, or -1 on a zlib error; *consumed gets the input taken, *zrc zlib's return code. */
+gs_i64 gu_inflate(gs_i32 s, sl_u8 in, sl_u8 out, gs_i32 flush, gs_i64 *consumed, gs_i32 *zrc) {
+    if (s < 0 || s >= gs_gu_n || !gs_gu[s] || in.len < 0 || out.len < 0) return -1;
+    z_stream *z = gs_gu[s];
+    uInt orig_in = in.len > 0x7fffffff ? 0x7fffffffU : (uInt)in.len;
+    uInt orig_out = out.len > 0x7fffffff ? 0x7fffffffU : (uInt)out.len;
+    z->next_in = in.data; z->avail_in = orig_in;
+    z->next_out = out.data; z->avail_out = orig_out;
+    int rc = inflate(z, flush);
+    *zrc = rc;
+    *consumed = (gs_i64)(orig_in - z->avail_in);
+    if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) return -1;
+    return (gs_i64)(orig_out - z->avail_out);
+}
+gs_i32 gu_reset(gs_i32 s) { if (s < 0 || s >= gs_gu_n || !gs_gu[s]) return -1; return inflateReset(gs_gu[s]); }
+gs_i32 gu_close(gs_i32 s) {
+    if (s < 0 || s >= gs_gu_n || !gs_gu[s]) return -1;
+    inflateEnd(gs_gu[s]); free(gs_gu[s]); gs_gu[s] = NULL;
+    return 0;
+}

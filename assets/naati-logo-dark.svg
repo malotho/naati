@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-label="naati logo">
+  <!-- Emblem (scaled & positioned on left) -->
+  <g transform="translate(-40, -55) scale(0.64)">
+    <path fill="#FFFFFF" d="M189 140 H222 L297 200 V168 H278 L310 132 L342 168 H323 V234 H290 L215 174 V206 H234 L202 242 L170 206 H189 Z"/>
+    <g>
+      <polygon points="150,204 186,260 150,294" fill="#15DF94"/>
+      <polygon points="150,294 186,260 205,350" fill="#08BA77"/>
+      <polygon points="186,260 239,228 224,258 212,286" fill="#00D084"/>
+      <polygon points="186,260 212,286 205,350" fill="#05A86B"/>
+      <polygon points="212,286 236,298 205,350" fill="#048E5A"/>
+      <polygon points="236,298 248,281 256,281 256,380 205,350" fill="#12D68D"/>
+      <polygon points="239,228 256,237 256,258 224,258" fill="#18E398"/>
+      <polygon points="273,228 256,237 256,258 288,258" fill="#00C47B"/>
+      <polygon points="326,260 273,228 288,258 300,286" fill="#08BA77"/>
+      <polygon points="326,260 300,286 307,350" fill="#00C47B"/>
+      <polygon points="300,286 276,298 307,350" fill="#08BA77"/>
+      <polygon points="276,298 264,281 256,281 256,380 307,350" fill="#059E65"/>
+      <polygon points="362,204 326,260 362,294" fill="#12D68D"/>
+      <polygon points="362,294 326,260 307,350" fill="#059E65"/>
+    </g>
+  </g>
+  <!-- Wordmark -->
+  <text x="235" y="150" fill="#FFFFFF" font-family="'Inter', 'SF Pro Display', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="132" font-weight="800" letter-spacing="-4">naati</text>
+</svg>

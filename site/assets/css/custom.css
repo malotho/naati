@@ -1,0 +1,12 @@
+/* Match naati emerald brand hue (#00D084) in Hextra v0.13 */
+:root {
+  --primary-hue: 158deg;
+  --primary-saturation: 88%;
+  --primary-lightness: 41%;
+}
+
+.dark {
+  --primary-hue: 158deg;
+  --primary-saturation: 95%;
+  --primary-lightness: 45%;
+}

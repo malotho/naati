@@ -1,0 +1,59 @@
+name: naati-nginx-compat
+arch: all
+platform: linux
+version: "${NAATI_VERSION}"
+section: httpd
+priority: optional
+maintainer: "naati <78175860+malotho@users.noreply.github.com>"
+description: |
+  Drop-in NGINX compatibility shim for naati.
+  Provides /usr/sbin/nginx -> /usr/sbin/naati and nginx.service using /etc/nginx/nginx.conf.
+vendor: "naati"
+homepage: "https://github.com/malotho/naati"
+license: "Apache-2.0"
+
+depends:
+  - naati
+provides:
+  - nginx
+conflicts:
+  - nginx
+  - nginx-full
+  - nginx-light
+  - nginx-extras
+replaces:
+  - nginx
+
+scripts:
+  postinstall: packaging/postinstall-nginx-compat.sh
+
+contents:
+  - src: /usr/sbin/naati
+    dst: /usr/sbin/nginx
+    type: symlink
+  - src: packaging/nginx-compat.service
+    dst: /lib/systemd/system/nginx.service
+    file_info:
+      mode: 0644
+  - src: docker/nginx.conf
+    dst: /etc/nginx/nginx.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/default.conf
+    dst: /etc/nginx/conf.d/default.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/index.html
+    dst: /usr/share/nginx/html/index.html
+    file_info:
+      mode: 0644
+  - dst: /var/log/nginx
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /var/cache/nginx
+    type: dir
+    file_info:
+      mode: 0755

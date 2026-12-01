@@ -1,0 +1,327 @@
+name: Release naati
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  smoke-before-release:
+    name: Pre-Release Docker Smoke Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and verify Docker images locally
+        run: |
+          set -eu
+          docker build -t naati:release-check -f Dockerfile .
+          docker build -t naati:release-check-unpriv -f docker/Dockerfile.unprivileged .
+          docker run --rm naati:release-check nginx -t
+          docker run --rm naati:release-check naati -v
+          docker run --rm naati:release-check-unpriv naati -t
+
+  docker-build:
+    name: Build Native Docker Images (${{ matrix.arch }})
+    needs: [smoke-before-release]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/login-action@v3
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        if: github.event_name == 'push' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - id: images
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          REPO_LC=$(printf '%s' "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          CSV="ghcr.io/${REPO_LC}"
+          if [ -n "${DOCKERHUB_USERNAME:-}" ]; then
+            CSV="${CSV},${DOCKERHUB_USERNAME}/naati"
+          fi
+          echo "csv=${CSV}" >> "$GITHUB_OUTPUT"
+
+      - id: build-std
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,"name=${{ steps.images.outputs.csv }}",push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha,scope=std-${{ matrix.arch }}
+          cache-to: type=gha,scope=std-${{ matrix.arch }},mode=max
+
+      - id: build-unpriv
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile.unprivileged
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,"name=${{ steps.images.outputs.csv }}",push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha,scope=unpriv-${{ matrix.arch }}
+          cache-to: type=gha,scope=unpriv-${{ matrix.arch }},mode=max
+
+      - name: Export image digests
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p /tmp/digests-std /tmp/digests-unpriv
+          STD_DIGEST="${{ steps.build-std.outputs.digest }}"
+          UNPRIV_DIGEST="${{ steps.build-unpriv.outputs.digest }}"
+          touch "/tmp/digests-std/${STD_DIGEST#sha256:}"
+          touch "/tmp/digests-unpriv/${UNPRIV_DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: digests-std-${{ matrix.arch }}
+          path: /tmp/digests-std/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: digests-unpriv-${{ matrix.arch }}
+          path: /tmp/digests-unpriv/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker:
+    name: Merge & Push Multi-Arch Manifests
+    needs: [docker-build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/login-action@v3
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-std-*
+          path: /tmp/digests-std
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-unpriv-*
+          path: /tmp/digests-unpriv
+          merge-multiple: true
+
+      - name: Create multi-arch manifests (standard and unprivileged)
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -eu
+          VER="${GITHUB_REF_NAME#v}"
+          MINOR=$(printf '%s' "$VER" | awk -F. '{print $1 "." $2}')
+          REPO_LC=$(printf '%s' "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          IS_STABLE=1
+          case "$VER" in *-*) IS_STABLE=0 ;; esac
+
+          REPOS="ghcr.io/${REPO_LC}"
+          if [ -n "${DOCKERHUB_USERNAME:-}" ]; then
+            REPOS="${REPOS} ${DOCKERHUB_USERNAME}/naati"
+          fi
+
+          for img in $REPOS; do
+            STD_SRCS=""
+            for f in /tmp/digests-std/*; do
+              STD_SRCS="$STD_SRCS ${img}@sha256:$(basename "$f")"
+            done
+            STD_TAGS="-t ${img}:${VER} -t ${img}:${MINOR}"
+            if [ "$IS_STABLE" = "1" ]; then
+              STD_TAGS="$STD_TAGS -t ${img}:latest"
+            fi
+            # shellcheck disable=SC2086
+            docker buildx imagetools create $STD_TAGS $STD_SRCS
+            docker buildx imagetools inspect "${img}:${VER}"
+
+            UNPRIV_SRCS=""
+            for f in /tmp/digests-unpriv/*; do
+              UNPRIV_SRCS="$UNPRIV_SRCS ${img}@sha256:$(basename "$f")"
+            done
+            UNPRIV_TAGS="-t ${img}:${VER}-unprivileged -t ${img}:${MINOR}-unprivileged"
+            if [ "$IS_STABLE" = "1" ]; then
+              UNPRIV_TAGS="$UNPRIV_TAGS -t ${img}:unprivileged"
+            fi
+            # shellcheck disable=SC2086
+            docker buildx imagetools create $UNPRIV_TAGS $UNPRIV_SRCS
+            docker buildx imagetools inspect "${img}:${VER}-unprivileged"
+          done
+
+  packages:
+    name: Build Linux Binaries & .deb/.rpm (${{ matrix.arch }})
+    needs: [smoke-before-release]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            nfpm_arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            nfpm_arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install host Goose build dependencies and nFPM
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git curl
+          gh release download v2.49.0 -R goreleaser/nfpm \
+            -p "nfpm_2.49.0_Linux_${{ matrix.nfpm_arch }}.tar.gz" -O /tmp/nfpm.tar.gz
+          sudo tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
+          rm -f /tmp/nfpm.tar.gz
+
+      - name: Cache pinned Goose compiler
+        id: cache-goose
+        uses: actions/cache@v4
+        with:
+          path: build/toolchain
+          key: goose-${{ matrix.arch }}-${{ hashFiles('third_party/GOOSE_VERSION', 'tools/build-goose.sh') }}
+
+      - name: Build pinned Goose compiler
+        if: steps.cache-goose.outputs.cache-hit != 'true'
+        run: tools/build-goose.sh
+
+      - name: Emit naati C source and runtime with FHS drop-in defaults
+        run: |
+          rm -f src/core/build_conf.goose
+          make src/core/build_conf.goose build/runtime/goose_runtime.c \
+            PREFIX=/etc/nginx \
+            CONF_PATH=/etc/nginx/nginx.conf \
+            ERROR_LOG_PATH=/var/log/nginx/error.log \
+            PID_PATH=/run/nginx.pid
+          mkdir -p build/obj build/sbin
+          build/toolchain/goose --stack-reserve 256M --include "$PWD/native/native.h" \
+            -o build/obj/nginx.c src/main.goose
+
+      - name: Compile in Debian 12 (glibc 2.36) and package tarball + .deb
+        env:
+          NAATI_ARCH: ${{ matrix.arch }}
+          NAATI_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+        run: |
+          VER="${NAATI_VERSION#v}"
+          export NAATI_VERSION="$VER"
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" debian:bookworm-slim sh -eu -c '
+            apt-get update
+            apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev libpcre2-dev zlib1g-dev libcrypt-dev
+            NGX_CC="gcc $(gcc -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")"
+            gcc -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie \
+              -Wno-unused-function -Wno-unused-variable \
+              -DNGX_COMPILER="\"$NGX_CC\"" -Ibuild/runtime \
+              build/obj/nginx.c build/runtime/goose_runtime.c \
+              -o build/sbin/naati -lm -pthread -lpcre2-8 -lssl -lcrypto -lz -lcrypt
+          '
+          mkdir -p dist
+          tar -czf "dist/naati-${VER}-linux-${NAATI_ARCH}.tar.gz" -C build/sbin naati
+          nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+          if [ "$NAATI_ARCH" = "amd64" ]; then
+            nfpm package -f packaging/nfpm-nginx-compat.yaml -p deb -t dist/
+          fi
+
+      - name: Compile in Rocky Linux 9 (glibc 2.34) and package .rpm
+        env:
+          NAATI_ARCH: ${{ matrix.arch }}
+          NAATI_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+        run: |
+          VER="${NAATI_VERSION#v}"
+          export NAATI_VERSION="$VER"
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" rockylinux:9 sh -eu -c '
+            dnf install -y gcc openssl-devel pcre2-devel zlib-devel libxcrypt-devel
+            NGX_CC="gcc $(gcc -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")"
+            gcc -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie \
+              -Wno-unused-function -Wno-unused-variable \
+              -DNGX_COMPILER="\"$NGX_CC\"" -Ibuild/runtime \
+              build/obj/nginx.c build/runtime/goose_runtime.c \
+              -o build/sbin/naati -lm -pthread -lpcre2-8 -lssl -lcrypto -lz -lcrypt
+          '
+          nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
+          if [ "$NAATI_ARCH" = "amd64" ]; then
+            nfpm package -f packaging/nfpm-nginx-compat.yaml -p rpm -t dist/
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release & SLSA Provenance
+    needs: [docker, packages]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*
