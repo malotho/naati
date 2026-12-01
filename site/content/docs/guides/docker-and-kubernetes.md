@@ -65,7 +65,7 @@ spec:
             allowPrivilegeEscalation: false
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /healthz  # adjust to match a health endpoint in your config
               port: 8080
             periodSeconds: 5
           lifecycle:

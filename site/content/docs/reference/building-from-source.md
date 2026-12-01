@@ -55,7 +55,6 @@ sudo make install NGINX_COMPAT=1
 | `SBINDIR` | `/usr/sbin` | Install destination for `make install` |
 | `DESTDIR` | *(empty)* | Staging prefix for distro packaging |
 | `NGINX_COMPAT` | `0` | Set to `1` during `make install` to create `/usr/sbin/nginx -> naati` |
-| `STACK` | `256M` | Goose stack reservation passed at transpile time |
 
 ## Running the Verification Suites
 

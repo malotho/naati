@@ -89,15 +89,14 @@ jobs:
         env:
           NGINX_TESTS_DIR: ${{ github.workspace }}/build/nginx-tests
         run: |
-          mkdir -p docs
           tests/nginx-tests/run.sh build/ref-min/sbin/nginx ref-min 4
           tests/nginx-tests/run.sh build/sbin/nginx cand 4
-          # Exclude tracked follow-up tests (IPv6 AAAA upstreams, FCGI merge params,
-          # http_disable_symlinks) until fixed in follow-up PRs; all remaining files gate CI.
+          # Exclude currently unsupported suites (IPv6 AAAA upstreams, FCGI merge params,
+          # http_disable_symlinks); all remaining in-scope files gate CI.
           grep -Ev '^(fastcgi_merge_params|fastcgi_merge_params2|http_disable_symlinks|stream_upstream_resolve|stream_upstream_service|upstream_service)\.t[[:space:]]' \
             build/tests/ref-min.tsv > build/tests/ref-min-ci.tsv
           cp build/tests/ref-min-ci.tsv build/tests/ref-1.30.8.tsv
-          tests/nginx-tests/compare.sh cand ref-min-ci || { cat docs/PARITY.md; exit 1; }
+          tests/nginx-tests/compare.sh cand ref-min-ci || { cat build/tests/parity.md; exit 1; }
 
   docker-smoke:
     name: Docker Drop-In Smoke Tests

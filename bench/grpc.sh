@@ -1,6 +1,6 @@
 #!/bin/bash
-# gRPC benchmark: unary calls with a 1 KB request and response through grpc_pass, NGINX (ref-min) against Goose
-# NGINX, over h2c and over TLS (client to front; the front reaches the backend over h2c).
+# gRPC benchmark: unary calls with a 1 KB request and response through grpc_pass, NGINX (ref-min) against naati,
+# over h2c and over TLS (client to front; the front reaches the backend over h2c).
 # The backend is the full reference NGINX answering every call with 1 KB (HTTP/2, return 200).
 # usage: bench/grpc.sh [rounds] [calls per run] [srv...]   (srv: refmin | ours | path to a binary; default refmin ours)
 # Front on CPU0 (one worker); backend and h2load on CPU1. Prints rps and the front worker's user/sys µs per call.

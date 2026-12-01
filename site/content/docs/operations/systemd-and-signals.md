@@ -9,14 +9,14 @@ The `.deb` and `.rpm` packages ship `naati.service` (and `nginx.service` when `n
 
 ```sh
 sudo systemctl enable --now naati
-sudo systemctl reload naati     # tests config then sends SIGHUP
+sudo systemctl reload naati     # sends SIGHUP (run naati -t first; master validates before switching)
 sudo systemctl stop naati       # graceful SIGQUIT drain
 ```
 
 ## Zero-Downtime Configuration Reload (`SIGHUP`)
 
 When you run `naati -s reload` (or `kill -HUP <master-pid>`):
-1. The master parses and compiles the new configuration into a separate config bank.
+1. The master parses and validates the new configuration before applying it.
 2. If the new config has an error, **the reload is aborted safely** and existing workers keep serving traffic untouched.
 3. On success, new workers spawn with the updated config while old workers gracefully drain in-flight requests and exit.
 

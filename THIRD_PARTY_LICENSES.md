@@ -4,10 +4,10 @@
 
 ## Build & Runtime Components
 
-### Goose Compiler & Runtime (`goose_runtime.c`)
+### Goose Compiler & Runtime
 - **Upstream:** https://github.com/aardappel/goose (pinned in `third_party/GOOSE_VERSION`)
 - **License:** Apache License 2.0
-- **Usage:** Compiles `src/*.goose` to C and emits `goose_runtime.c`, linked into the **naati** binary.
+- **Usage:** Compiles **naati** and provides the runtime statically linked into the **naati** binary.
 
 ### OpenSSL 3 (`libssl`, `libcrypto`)
 - **Upstream:** https://www.openssl.org/
@@ -32,4 +32,4 @@
 ## Notes
 
 - NGINX is a registered trademark of F5, Inc. **naati** is an independent, clean-room implementation and is not affiliated with or endorsed by F5, Inc.
-- The pinned upstream `nginx-tests` suite is used solely as an external verification harness during development and is not redistributed in **naati** binaries or release packages.
+- The pinned upstream `nginx-tests` suite is used solely as an external verification harness and is not redistributed in **naati** binaries or release packages.

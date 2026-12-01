@@ -20,4 +20,4 @@ Send these signals to the PID stored in your `pid` file (e.g., `/run/naati.pid` 
 
 ## Worker Process Signals
 
-In normal operation, send signals to the **master** process rather than directly to workers. If a worker terminates unexpectedly, the master logs `[alert]`, repairs any interrupted shared-memory seqlocks across all zones, and immediately respawns a replacement worker.
+In normal operation, send signals to the **master** process rather than directly to workers. If a worker terminates unexpectedly, the master logs `[alert]`, repairs interrupted shared-memory state across zones, and immediately respawns a replacement worker.

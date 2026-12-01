@@ -8,7 +8,7 @@ weight: 1
 ## Compiled-In Modules
 
 ### Core & HTTP Core
-- `core`, `events` (`epoll`), `http_core`, `http_log`, `http_upstream` (all balancers, `keepalive`, `zone`, `resolve`, SRV `service=`, `sticky`, `hash ... consistent`)
+- `core`, `events` (`io_uring` / `epoll`), `http_core`, `http_log`, `http_upstream` (all balancers, `keepalive`, `zone`, `resolve`, SRV `service=`, `sticky`, `hash ... consistent`)
 - `http_index`, `http_autoindex`, `http_random_index_module`, `http_try_files`, `http_static`
 - `http_access`, `http_auth_basic`, `http_auth_request_module`, `http_secure_link_module`
 - `http_limit_conn`, `http_limit_req`, `http_map`, `http_geo`, `http_split_clients`, `http_browser`, `http_referer`
@@ -19,9 +19,9 @@ weight: 1
 - `http_dav_module`, `http_flv_module`, `http_mp4_module`
 
 ### HTTP Protocols & Upstreams
-- `http_ssl_module` (OpenSSL 3 + pure-Goose TLS 1.3 record layer, SNI, ALPN, mTLS, OCSP stapling, client OCSP, opt-in kTLS)
+- `http_ssl_module` (OpenSSL 3, TLS 1.2/1.3, SNI, ALPN, mTLS, OCSP stapling, client OCSP, opt-in kTLS)
 - `http_v2_module` (client & upstream `proxy_http_version 2`)
-- `http_v3_module` (pure-Goose QUIC v1 transport, QPACK, and HTTP/3 with UDP GSO batching)
+- `http_v3_module` (QUIC v1, QPACK, and HTTP/3 with automatic Linux UDP GSO batching)
 - `http_proxy` (`proxy_cache`, `proxy_store`), `http_fastcgi` (`fastcgi_cache`, `fastcgi_store`)
 - `http_grpc` (unary & streaming over h2c/TLS with trailers)
 - `http_memcached`, `http_uwsgi` (`uwsgi_cache`, `uwsgi_store`), `http_scgi` (`scgi_cache`, `scgi_store`)

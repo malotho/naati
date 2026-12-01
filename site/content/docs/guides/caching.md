@@ -3,7 +3,7 @@ title: HTTP Caching
 weight: 4
 ---
 
-**naati** implements `proxy_cache`, `fastcgi_cache`, `uwsgi_cache`, and `scgi_cache` with a lock-free seqlock shared keys zone, stampede protection (`*_cache_lock`), background stale serving, conditional revalidation, `Vary`, and background cache manager & loader processes.
+**naati** implements `proxy_cache`, `fastcgi_cache`, `uwsgi_cache`, and `scgi_cache` with a lock-free shared-memory keys zone, stampede protection (`*_cache_lock`), background stale serving, conditional revalidation, `Vary`, and background cache manager & loader processes.
 
 ## Production `proxy_cache` Example
 

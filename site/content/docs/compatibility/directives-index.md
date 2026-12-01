@@ -3,9 +3,9 @@ title: Directives Index
 weight: 2
 ---
 
-Complete index of **719 configuration directives** built into **naati**, generated directly from the configuration schema (`src/conf/schema_table.goose`).
+Complete index of **714 configuration directives** recognized by **naati**.
 
-Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any NGINX directive is supported and which contexts accept it.
+Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any NGINX directive is recognized and which contexts accept it. See [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}}) for directives that restrict specific modes (such as `disable_symlinks off`).
 
 ## Core & Events
 
@@ -70,14 +70,6 @@ Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any 
 | Directive | Contexts | Form |
 |---|---|---|
 | `http` | main | block |
-
-### `iocp_module`
-
-| Directive | Contexts | Form |
-|---|---|---|
-| `acceptex_read` | events | directive |
-| `iocp_threads` | events | directive |
-| `post_acceptex` | events | directive |
 
 ### `mail_module`
 
@@ -703,7 +695,6 @@ Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any 
 | `ssl_dhparam` | http, server | directive |
 | `ssl_early_data` | http, server | directive |
 | `ssl_ecdh_curve` | http, server | directive |
-| `ssl_ech_file` | http, server | directive |
 | `ssl_ocsp` | http, server | directive |
 | `ssl_ocsp_cache` | http, server | directive |
 | `ssl_ocsp_responder` | http, server | directive |
@@ -1052,7 +1043,6 @@ Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any 
 | `ssl_crl` | stream, stream server | directive |
 | `ssl_dhparam` | stream, stream server | directive |
 | `ssl_ecdh_curve` | stream, stream server | directive |
-| `ssl_ech_file` | stream, stream server | directive |
 | `ssl_handshake_timeout` | stream, stream server | directive |
 | `ssl_ocsp` | stream, stream server | directive |
 | `ssl_ocsp_cache` | stream, stream server | directive |

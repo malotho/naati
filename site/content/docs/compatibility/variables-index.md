@@ -3,7 +3,7 @@ title: Variables Index
 weight: 3
 ---
 
-Complete index of built-in variables in **naati**, generated directly from `src/conf/http_conf.goose`: **97 HTTP variables**, **59 Stream variables**, plus dynamic prefix families and user-defined variables (`set`, `map`, `geo`, `auth_request_set`, regex captures).
+Complete index of built-in variables in **naati**: **97 HTTP variables**, **59 Stream variables**, plus dynamic prefix families and user-defined variables (`set`, `map`, `geo`, `auth_request_set`, regex captures).
 
 ## Dynamic Variable Families
 

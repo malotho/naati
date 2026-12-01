@@ -23,26 +23,23 @@ Self-reported VM or local loopback throughput tables are intentionally omitted. 
 ## Running the Included Harness (Linux)
 
 ```sh
-# Build reference NGINX (matching module set), naati, and wrk
+# Build reference NGINX (matching module set, -O2), naati (-O2), and wrk
 tools/build-nginx.sh
 tools/build-nginx-min.sh
 tools/build-wrk.sh
 make nginx
-make release      # Clang/GCC -O3 -march=native -flto
 
 # Initialize benchmark fixtures under build/bench/ (run once)
 bench/perf/setup.sh
 
-# Run interleaved A/B rounds (static, many-URI, pipelining, proxy, HTTP/2, cache)
-bench/perf/abn.sh 3 4 refmin build/sbin/nginx build/sbin/nginx-release
+# Run interleaved like-for-like A/B rounds (-O2 vs -O2 across static, many-URI, pipelining, proxy, HTTP/2, cache)
+bench/perf/abn.sh 3 4 refmin build/sbin/nginx
 
 # TLS & HTTP/2 workloads (requires h2load from nghttp2-client)
-bench/tls.sh 3 5 refmin build/sbin/nginx-release
+bench/tls.sh 3 5 refmin build/sbin/nginx
 
 # gRPC unary workloads (h2c and TLS)
-bench/grpc.sh 3 30000 refmin build/sbin/nginx-release
+bench/grpc.sh 3 30000 refmin build/sbin/nginx
 
-# Syscall profiling (strace -c) and deterministic instruction counts (callgrind)
-STRACE=1 bench/perf/one.sh build/sbin/nginx-release tuned /1k.html 2
-BIN=build/sbin/nginx bench/perf/cg.sh tuned /1k.html 3
+# To benchmark `make release` (-O3 -march=native -flto), compile reference NGINX with matching flags.
 ```

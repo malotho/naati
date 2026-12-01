@@ -16,6 +16,7 @@ my %not_built = (
     # OS-specific non-Linux event modules in schema_table.goose
     'devpoll_module'      => 1,
     'eventport_module'    => 1,
+    'iocp_module'         => 1,
     'kqueue_module'       => 1,
     'poll_module'         => 1,
     'select_module'       => 1,
@@ -32,9 +33,10 @@ my %not_built = (
     }
 }
 
-# Exclude directives not supported in static single-binary builds
+# Exclude directives not supported in static single-binary builds or rejected unconditionally
 my %excluded_dirs = (
-    'load_module' => 1,
+    'load_module'  => 1,
+    'ssl_ech_file' => 1,
 );
 
 sub decode_contexts {
@@ -99,9 +101,9 @@ title: Directives Index
 weight: 2
 ---
 
-Complete index of **$total_dirs configuration directives** built into **naati**, generated directly from the configuration schema (`src/conf/schema_table.goose`).
+Complete index of **$total_dirs configuration directives** recognized by **naati**.
 
-Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any NGINX directive is supported and which contexts accept it.
+Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any NGINX directive is recognized and which contexts accept it. See [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}}) for directives that restrict specific modes (such as `disable_symlinks off`).
 
 EOF
 
@@ -157,7 +159,7 @@ title: Variables Index
 weight: 3
 ---
 
-Complete index of built-in variables in **naati**, generated directly from `src/conf/http_conf.goose`: **$http_n HTTP variables**, **$stream_n Stream variables**, plus dynamic prefix families and user-defined variables (`set`, `map`, `geo`, `auth_request_set`, regex captures).
+Complete index of built-in variables in **naati**: **$http_n HTTP variables**, **$stream_n Stream variables**, plus dynamic prefix families and user-defined variables (`set`, `map`, `geo`, `auth_request_set`, regex captures).
 
 ## Dynamic Variable Families
 

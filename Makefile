@@ -63,7 +63,7 @@ install: build/sbin/naati
 	install -m 755 build/sbin/naati "$(DESTDIR)$(SBINDIR)/naati"
 	if [ "$(NGINX_COMPAT)" = "1" ]; then ln -sf naati "$(DESTDIR)$(SBINDIR)/nginx"; fi
 
-# Unit tests: every tests/unit/*_test.goose runs with -DGS_DEBUG=1 (overflow, range & tag checks on); a FAIL line fails the target.
+# Unit tests (-DGS_DEBUG=1): a FAIL line fails the target.
 unit: src/core/build_conf.goose $(RUNTIME_C)
 	@mkdir -p build/test; fail=0; for t in tests/unit/*_test.goose; do \
 	  b=build/test/$$(basename $$t .goose); \
@@ -80,7 +80,7 @@ test-shm: $(RUNTIME_C)
 	$(CC) $(CFLAGS_HARD) -DGS_DEBUG=1 -Ibuild/runtime build/obj/shm_test.c $(RUNTIME_C) -o build/tests/shm_test $(LIBS) $(NLIBS)
 	build/tests/shm_test
 
-# Debug build with Goose runtime overflow, range and tag traps (-DGS_DEBUG=1): build/sbin/nginx-debug
+# Debug build (-DGS_DEBUG=1): build/sbin/nginx-debug
 debug: build/sbin/nginx-debug
 build/sbin/nginx-debug: $(RUNTIME_C) $(SRC) src/core/build_conf.goose
 	mkdir -p build/sbin build/obj

@@ -20,36 +20,30 @@ Self-reported VM or local loopback throughput numbers are intentionally omitted 
 
 ---
 
-## Local Profiling & Development Harness
+## Local Benchmark Harness
 
-Contributors profiling changes locally can run interleaved comparisons against a like-for-like NGINX 1.30.8 build (`build/ref-min/sbin/nginx`, compiled from `tools/modules.conf` with matching hardening flags):
+To run fair, like-for-like local A/B comparisons against NGINX 1.30.8 (`build/ref-min/sbin/nginx`, compiled at `-O2` from `tools/modules.conf`), compare binaries compiled at the same optimization level (`-O2` `build/sbin/nginx` vs `-O2` `refmin`, or recompile `ref-min` with matching `-O3 -march=native -flto` flags when comparing against `build/sbin/nginx-release`):
 
 ```sh
 # 1. Build reference NGINX 1.30.8 (same module set), naati, and wrk
 tools/build-nginx.sh
 tools/build-nginx-min.sh
 tools/build-wrk.sh
-make nginx
-make release      # Clang/GCC -O3 -march=native -flto
-make pgo          # Optional two-stage PGO build
+make nginx        # -O2 (like-for-like vs refmin)
 
 # 2. Initialize benchmark prefixes under build/bench/ (run once)
 bench/perf/setup.sh
 
 # 3. Interleaved HTTP/1.1, many-URI, proxy, HTTP/2, and cache comparisons
-bench/perf/abn.sh 3 4 refmin build/sbin/nginx build/sbin/nginx-release
+bench/perf/abn.sh 3 4 refmin build/sbin/nginx
 
 # Limit to specific workloads with WLS="..."
 WLS="static tuned many pipe h2static cache1k cache100k" \
-  bench/perf/abn.sh 3 4 refmin build/sbin/nginx-release
+  bench/perf/abn.sh 3 4 refmin build/sbin/nginx
 
 # 4. Single-core TLS 1.3 harness (bench/conf/tls-realistic.conf)
-bench/tls.sh 3 5 refmin build/sbin/nginx-release
+bench/tls.sh 3 5 refmin build/sbin/nginx
 
 # 5. gRPC unary proxy harness (h2c and TLS)
-bench/grpc.sh 3 30000 refmin build/sbin/nginx-release
-
-# 6. Syscall profiling (strace -c) and deterministic instruction counts (valgrind callgrind)
-STRACE=1 bench/perf/one.sh build/sbin/nginx-release tuned /1k.html 2
-BIN=build/sbin/nginx bench/perf/cg.sh tuned /1k.html 3
+bench/grpc.sh 3 30000 refmin build/sbin/nginx
 ```

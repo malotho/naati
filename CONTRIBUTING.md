@@ -9,11 +9,11 @@ Thank you for your interest in contributing to **naati** ([github.com/malotho/na
 ## Engineering Rules
 
 - **No Python anywhere** in the build, tooling, or test workflow.
-- **C lives only in `native/*.h`** as thin OS and library bindings (OpenSSL, PCRE2, zlib, `libcrypt`). All event-loop, state, protocol, configuration, shared-zone, and supervision logic belongs in Goose (`src/`). For language documentation, see the [Goose documentation](https://aardappel.github.io/goose/).
+- **Thin C bindings only:** Platform and library wrappers (OpenSSL, PCRE2, zlib, `libcrypt`) live in `native/`. All event-loop, state, protocol, configuration, shared-zone, and supervision logic belongs in Goose (`src/`). For language documentation, see the [Goose documentation](https://aardappel.github.io/goose/).
 - **Validate with existing suites:** Use pinned `nginx-tests` plus `tests/cli`, `tests/conf`, `tests/proc`, `tests/native`, and `tests/unit`. Keep throwaway reproduction scripts outside the repository.
 - **Every commit must build cleanly on its own.**
-- **Every client write must go through the connection I/O layer** (`src/tls/tio.goose` for TLS); never write directly to a raw client file descriptor.
-- **Document behavioral differences:** Record any deviation from NGINX 1.30.8 in [`DEVIATIONS.md`](DEVIATIONS.md) stating the exact difference and client observability.
+- **Route all client writes through the connection I/O layer;** never write directly to a raw client file descriptor.
+- **Keep user docs in sync:** Update [`site/content/docs/compatibility/behavioral-notes.md`](site/content/docs/compatibility/behavioral-notes.md) for any user-observable behavioral difference from NGINX 1.30.8.
 
 ## Running the Gate (Linux)
 
@@ -30,9 +30,9 @@ tests/nginx-tests/run.sh build/sbin/nginx cand 4
 tests/nginx-tests/compare.sh cand ref-min ref-min
 ```
 
-*(Pass `ref-1.30.8` as the third argument to `compare.sh` if `build/tests/ref-1.30.8.tsv` has been generated; `compare.sh` rewrites `docs/PARITY.md` locally and exits non-zero if any file differs from `ref-min` — verify zero regressions against [`docs/PARITY.md`](docs/PARITY.md). When running `nginx-tests` as `root`, `tests/nginx-tests/run.sh` sets `TEST_NGINX_GLOBALS="user root;"` automatically.)*
+*(Pass `ref-1.30.8` as the third argument to `compare.sh` if `build/tests/ref-1.30.8.tsv` has been generated; `compare.sh` writes its local summary to `build/tests/parity.md`. When running `nginx-tests` as `root`, `tests/nginx-tests/run.sh` sets `TEST_NGINX_GLOBALS="user root;"` automatically.)*
 
 ## Community & Discussion
 
-- Join `#dev` or `#parity-and-bugs` on the [naati Discord](https://discord.gg/NRCjycufmC).
+- Join the [naati Discord](https://discord.gg/NRCjycufmC).
 - For security vulnerabilities, do **not** open a public issue — follow [`SECURITY.md`](SECURITY.md).

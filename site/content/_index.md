@@ -41,14 +41,14 @@ layout: hextra-home
   >}}
   {{< hextra/feature-card
     title="Memory-Safe Core"
-    subtitle="Parsers, QUIC/HTTP/3, TLS 1.3 record layer, keyed SipHash, and config handling live in Goose with hardened C bindings."
+    subtitle="Protocol parsers, QUIC/HTTP/3, TLS, hash-flood defenses, and config handling run in a memory-safe Goose core with hardened platform bindings."
     link="docs/architecture/security-model"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(34, 211, 238, 0.13), hsla(0, 0%, 100%, 0));"
   >}}
   {{< hextra/feature-card
-    title="719 Directives · 24 Modules"
+    title="Broad NGINX 1.x Compatibility"
     icon="book-open"
-    subtitle="Searchable compatibility index generated straight from source covering HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS, gRPC, caching, stream, and mail."
+    subtitle="Searchable compatibility index covering HTTP/1.1, HTTP/2, HTTP/3/QUIC, TLS, gRPC, caching, stream, and mail."
     link="docs/compatibility/directives-index"
   >}}
   {{< hextra/feature-card

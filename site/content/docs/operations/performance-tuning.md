@@ -12,24 +12,21 @@ worker_rlimit_nofile 65535;
 
 events {
     worker_connections 16384;
-    multi_accept on;
 }
 
 http {
     sendfile on;
-    tcp_nopush on;
     tcp_nodelay on;
     keepalive_timeout 65;
     keepalive_requests 10000;
-
-    open_file_cache max=10000 inactive=30s;
-    open_file_cache_valid 60s;
-    open_file_cache_min_uses 2;
+    brotli_static on;
 
     server {
         listen 80 reuseport;
         listen 443 ssl reuseport;
+        listen 443 quic reuseport;
         http2 on;
+        http3 on;
         ...
     }
 }
@@ -37,7 +34,9 @@ http {
 
 ## Key Tuning Levers
 
-- **`reuseport` + `worker_cpu_affinity auto;`:** Eliminates accept-queue contention across cores on high-core-count Linux boxes by giving each worker its own kernel listen queue pinned to a CPU core.
+- **`reuseport` + `worker_cpu_affinity auto;`:** Eliminates accept-queue contention across cores on multi-core Linux hosts by giving each worker its own kernel listen queue pinned to a CPU core.
+- **Native `io_uring` & UDP GSO:** **naati** automatically enables Linux `io_uring` (falling back to `epoll` where restricted) and `UDP_SEGMENT` (UDP GSO) for HTTP/3 without extra config directives.
+- **Precompressed static assets:** Pair `brotli_static on;` and `gzip_static on;` with pre-compressed `.br` / `.gz` assets to avoid per-request compression CPU overhead.
 - **Upstream `keepalive`:** Always pair `keepalive 64;` with `proxy_http_version 1.1; proxy_set_header Connection "";` to eliminate per-request TCP handshake overhead to backends.
 - **Container CPU limits:** In Docker or Kubernetes with CPU quotas, set `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1` so worker count matches the cgroup quota rather than host physical cores.
 - **Linux kernel sysctls** for high connection counts:

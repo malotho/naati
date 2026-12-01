@@ -1,10 +1,12 @@
 #!/bin/bash
 # usage: tests/nginx-tests/compare.sh <ours-label> [ref-label] [full-ref-label]
 # Scoreboard from build/tests/*.tsv. In scope = files the like-for-like reference (same -V) passes.
-# Fails if any in-scope file does not pass for us. Writes docs/PARITY.md.
+# Fails if any in-scope file does not pass for us. Writes build/tests/parity.md.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); cd "$ROOT"
 OURS=build/tests/$1.tsv; REF=build/tests/${2:-ref-min}.tsv; FULL=build/tests/${3:-ref-1.30.8}.tsv
+OUT=build/tests/parity.md
+mkdir -p build/tests
 join -t $'\t' -a1 -e missing -o 1.1,1.2,2.2 <(cut -f1,2 $REF | sort) <(cut -f1,2 $OURS | sort) > /tmp/cmp.tsv
 inscope=$(awk -F'\t' '$2=="pass"' /tmp/cmp.tsv | wc -l)
 ok=$(awk -F'\t' '$2=="pass" && $3=="pass"' /tmp/cmp.tsv | wc -l)
@@ -22,6 +24,6 @@ full=$(awk -F'\t' '$2=="pass"' $FULL | wc -l)
   echo
   echo "## In-scope files not passing yet"
   awk -F'\t' '$2=="pass" && $3!="pass" {print "- " $1 " (" $3 ")"}' /tmp/cmp.tsv
-} > docs/PARITY.md
-cat docs/PARITY.md | sed -n '5,10p'
+} > "$OUT"
+cat "$OUT" | sed -n '5,10p'
 [ "$ok" = "$inscope" ]

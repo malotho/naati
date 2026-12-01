@@ -47,7 +47,7 @@ docker run --rm -p 8080:80 \
   ghcr.io/malotho/naati:latest
 ```
 
-Existing `docker exec <container> nginx -t` and `docker exec <container> nginx -s reload` commands continue to work unchanged. For Kubernetes / OpenShift non-root workloads, use the `-unprivileged` tag (listens on port `8080`).
+Existing `docker exec <container> nginx -t` and `docker exec <container> nginx -s reload` commands continue to work unchanged. For Kubernetes / OpenShift non-root workloads, use the `:unprivileged` (or `<version>-unprivileged`) tag (listens on port `8080`).
 
 ### Bare Metal / Linux VMs
 
@@ -60,7 +60,7 @@ Install the native `.deb` / `.rpm` release package (`naati`) for `/usr/sbin/naat
 - **Upstreams & caching:** `proxy`, `fastcgi`, `grpc`, `memcached`, `uwsgi`, `scgi`; keepalive, dynamic DNS `resolve`/SRV, zones, sticky, consistent hash, trailers, and full HTTP caching (`proxy_cache`, `fastcgi_cache`, `uwsgi_cache`, `scgi_cache`).
 - **HTTP modules:** static files, built-in **`brotli_static`**, `gzip`/`gunzip`/`gzip_static`, `rewrite`, `map`/`geo`, `access`, `limit_req`/`limit_conn`, `realip`, `sub_filter`, `addition`, `ssi`, `subrequests`, `auth_request`, `mirror`, `slice`, `dav`, `mp4`, `flv`.
 
-*(Not currently in scope: OpenResty/Lua modules and dynamic `load_module`. See [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) for improvements over NGINX 1.30.8 and the roadmap, and [`DEVIATIONS.md`](DEVIATIONS.md) for exact behavioral differences.)*
+*(Not currently in scope: OpenResty/Lua modules and dynamic `load_module`. See [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) for improvements over NGINX 1.30.8 and the roadmap, and [Behavioral Notes](https://malotho.github.io/naati/docs/compatibility/behavioral-notes/) for operational differences.)*
 
 ## Performance & Benchmarking
 
@@ -72,7 +72,7 @@ See [`PERF.md`](PERF.md) for the HttpArena benchmarking policy and local compari
 
 ```sh
 make goose                     # pinned Goose compiler (third_party/GOOSE_VERSION)
-make naati                     # -> build/sbin/naati (hardened GCC -O2)
+make naati                     # -> build/sbin/naati (hardened -O2)
 make release                   # -> build/sbin/nginx-release (Clang/GCC -O3 -march=native -flto)
 make pgo                       # -> build/sbin/nginx-pgo (two-stage PGO)
 ```
@@ -112,12 +112,10 @@ Full hosted documentation is live at **[malotho.github.io/naati](https://malotho
 
 | Document | Description |
 |---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | High-level system overview and repository layout |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | High-level system overview |
 | [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) | Improvements over NGINX 1.30.8 and roadmap |
-| [`PERF.md`](PERF.md) | HttpArena benchmarking policy and local profiling harness |
+| [`PERF.md`](PERF.md) | HttpArena benchmarking policy and local benchmark harness |
 | [`SECURITY.md`](SECURITY.md) | Security policy, defense-in-depth overview, and vulnerability reporting |
-| [`docs/PARITY.md`](docs/PARITY.md) | `nginx-tests` compatibility scoreboard and suite status |
-| [`DEVIATIONS.md`](DEVIATIONS.md) | Known behavioral differences from NGINX 1.30.8 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution guidelines, Apache-2.0 terms, and verification bar |
 
 ## License

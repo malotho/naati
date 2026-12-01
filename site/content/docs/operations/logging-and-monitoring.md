@@ -24,6 +24,8 @@ access_log /var/log/naati/access.log json_combined buffer=32k flush=5s;
 
 ## Syslog Shipping
 
+Ship access and error logs to a UDP syslog receiver (`server=unix:` is not yet supported):
+
 ```nginx
 error_log  syslog:server=127.0.0.1:514,facility=local7,tag=naati notice;
 access_log syslog:server=127.0.0.1:514,facility=local7,tag=naati json_combined;

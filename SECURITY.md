@@ -13,7 +13,7 @@ If you discover a security vulnerability in **naati** — such as HTTP request s
 Instead, report it privately via **GitHub Security Advisories** ("Report a vulnerability" under the repository's **Security** tab: https://github.com/malotho/naati/security/advisories/new).
 
 Please include:
-- A concise description of the issue and affected component (HTTP/1, HTTP/2, QUIC/HTTP/3, TLS, upstream, cache, stream, mail, config parser, `native/*.h`).
+- A concise description of the issue and affected component (HTTP/1, HTTP/2, QUIC/HTTP/3, TLS, upstream, cache, stream, mail, config parser, or platform bindings).
 - Minimal reproduction steps or `nginx.conf` configuration.
 - Expected NGINX behavior vs. observed **naati** behavior.
 - Build target (`make naati`, `make release`, `make debug`), compiler version, and Linux kernel version.
@@ -22,13 +22,13 @@ Please include:
 
 ## Security Overview
 
-- **Memory-safe core:** Protocol parsers, routing, upstreams, caching, TLS 1.3 record framing, QUIC/HTTP/3, stream, mail, and configuration handling are written in [Goose](https://aardappel.github.io/goose/), eliminating common C memory-corruption classes across the bulk of the server.
-- **Process isolation & privilege drop:** Master and workers run in separate processes. Workers drop privileges (`setgid` → `initgroups` → `setuid`), disable core dumps (`PR_SET_DUMPABLE=0`), set `umask(0022)`, and use `O_CLOEXEC` and `O_NOFOLLOW` on write paths. Unexpected worker exits are logged at `[alert]` and trigger shared-memory recovery and clean respawn.
-- **Hardened native builds:** All default, release, and PGO binaries compile with `-fstack-protector-strong`, `-fstack-clash-protection`, `-ftrivial-auto-var-init=zero`, ARM64 PAC/BTI (`-mbranch-protection=standard`) or x86-64 CET (`-fcf-protection=full`), `-D_FORTIFY_SOURCE=3`, `-fPIE -pie`, Full RELRO (`-Wl,-z,relro,-z,now`), and non-executable stack (`-Wl,-z,noexecstack`). C bindings reject embedded NUL path bytes and enforce PCRE2 ReDoS compile/match caps.
-- **Cryptography & isolation:** Per-worker CSPRNG-seeded SipHash-1-3 hashing, constant-time secret comparisons, CSPRNG `$request_id`, `OPENSSL_cleanse` wiping of keys/secrets/passphrases, strict SNI/Host `421` and mTLS enforcement across HTTP/1.1, HTTP/2, HTTP/3, and stream `pass`, disabled TLS 1.2 client renegotiation (`SSL_OP_NO_RENEGOTIATION`), RFC 8446 TLS 1.3 record/KeyUpdate limits, and fail-closed OCSP verification.
-- **Protocol & DoS defenses:** Strict HTTP/1.1 and HTTP/2 request framing and header validation, HTTP/2 flood caps (rapid reset, `CONTINUATION`, `PING`/`SETTINGS`, HPACK dynamic table updates), QUIC 3× anti-amplification and replay/out-of-order/AEAD limits, and bounded DNS, WebDAV, mail, stream, and cache parsing.
+- **Memory-safe core:** Protocol parsers, routing, upstreams, caching, TLS 1.3 handling, QUIC/HTTP/3, stream, mail, and configuration handling are written in [Goose](https://aardappel.github.io/goose/), eliminating common C memory-corruption classes across the bulk of the server.
+- **Process isolation & privilege drop:** Master and workers run in separate processes. Workers drop privileges and disable core dumps; daemon mode applies a restrictive file-creation umask, and write-side log and temporary opens avoid following symlinks. Unexpected worker exits log `[alert]` and trigger shared-memory recovery and clean respawn.
+- **Hardened builds:** Source and container builds (`Makefile`) compile with stack protector, stack-clash protection, automatic variable zero-initialization, ARM64 PAC/BTI or x86-64 CET, `_FORTIFY_SOURCE=3`, PIE, Full RELRO, and non-executable stack. Pre-built Linux packages (`.deb`/`.rpm`/tarball) compile with stack protector, `_FORTIFY_SOURCE=2`, and PIE. Native bindings reject embedded NUL path bytes and enforce PCRE2 ReDoS compile and match limits.
+- **Cryptography & isolation:** Per-worker CSPRNG-seeded keyed hashing protects against hash-flooding DoS; secret comparisons are constant-time; `$request_id` uses CSPRNG bytes; sensitive key/secret memory is zeroized after use; SNI/Host `421` and mTLS isolation are enforced across HTTP/1.1, HTTP/2, HTTP/3, and stream `pass`; TLS 1.2 client-initiated renegotiation is disabled; TLS 1.3 enforces RFC 8446 record and `KeyUpdate` limits; and client OCSP verification fails closed.
+- **Protocol & DoS defenses:** Strict HTTP/1.1 and HTTP/2 request framing and header validation, HTTP/2 flood caps (rapid reset, `CONTINUATION`, `PING`/`SETTINGS`, HPACK dynamic table updates), QUIC 3× anti-amplification and bounded reassembly/AEAD integrity limits, and bounded DNS, WebDAV, mail, stream, and cache parsing.
 - **CI security workflows:** Automated CodeQL (`c-cpp`), OSSF Scorecard, and SLSA build provenance run in GitHub Actions.
 
-### Known Security-Relevant Deviation
+### Known Security-Relevant Limitation
 
-- `disable_symlinks off;` is accepted, while enabling `disable_symlinks` (`on`, `if_not_owner`, etc.) **fails closed** at `-t`/startup until per-component `openat`/`O_NOFOLLOW` traversal is implemented. Write-side temporary and log opens unconditionally use `O_NOFOLLOW`. See [`DEVIATIONS.md`](DEVIATIONS.md) for the full list.
+- `disable_symlinks off;` is accepted; enabling `disable_symlinks` (`on`, `if_not_owner`, etc.) **fails closed** at configuration test and startup. See [Behavioral Notes](https://malotho.github.io/naati/docs/compatibility/behavioral-notes/) for operational details.

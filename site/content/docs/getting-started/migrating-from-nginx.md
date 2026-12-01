@@ -18,22 +18,23 @@ docker run --rm \
   naati -t -c /etc/nginx/nginx.conf
 ```
 
-If `naati -t` prints `syntax is ok` and `test is successful`, every directive, context, upstream, and variable in your config is supported.
+If `naati -t` prints `syntax is ok` and `test is successful`, your configuration parses and validates cleanly. Review [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}}) for runtime differences to keep in mind.
 
-### Check Out-of-Scope Modules
+### Check Out-of-Scope Features
 
-Confirm your config does not rely on modules currently outside **naati**'s scope:
+Confirm your config does not rely on features currently outside **naati**'s scope:
 
-- Dynamic `load_module` plugins (all 24 naati modules are compiled in)
+- Dynamic `load_module` plugins (all supported **naati** modules are compiled in)
 - OpenResty / Lua (`lua_*` directives, including `kubernetes/ingress-nginx` Lua extensions)
-- IPv6 upstream peers or IPv6 mail clients *(IPv6 client listeners are supported; IPv6 upstreams are in progress)*
+- IPv6 upstream peers, IPv6 mail clients, or IPv6 `listen ... quic` *(IPv6 TCP/HTTP client listeners are supported; IPv6 upstreams and QUIC are on the roadmap)*
+- `syslog:server=unix:`, `listen` port ranges, or `disable_symlinks on|if_not_owner` *(see [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}}))*
 
 Check the [Modules Matrix]({{< relref "/docs/compatibility/modules" >}}) or search any directive in the [Directives Index]({{< relref "/docs/compatibility/directives-index" >}}).
 
 ### Clear On-Disk HTTP Cache Directories
 
 {{< callout type="warning" >}}
-**naati** uses its own crash-safe on-disk format for `proxy_cache_path` and `fastcgi_cache_path`. Do **not** point **naati** at a populated NGINX cache directory during a live cutover — start with an empty cache directory (or let naati warm a fresh directory).
+**naati** uses its own crash-safe on-disk format for `proxy_cache_path`, `fastcgi_cache_path`, `uwsgi_cache_path`, and `scgi_cache_path`. Do **not** point **naati** at a populated NGINX cache directory during a live cutover — start with an empty cache directory (or let naati warm a fresh directory).
 {{< /callout >}}
 
 ### Canary / Staging Swap
