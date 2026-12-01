@@ -842,7 +842,7 @@ fn sr_up_body(idx: i64, ui: i64) -> i64 {
         u2.cb_fd = M.cb_fd;
         u2.cb_flen = M.cb_flen;
         u2.cb_total = M.cb_total;
-        hn_grow(u2.cb_off, u2.cb_cap, if M.cb_cap > 0 { M.cb_cap } else { 16384 });
+        hn_grow(u2.cb_off, u2.cb_cap, if M.cb_cap > 0 && M.cb_cap <= UP_BODY_INIT_CAP { M.cb_cap } else { UP_BODY_INIT_CAP });
         return 0;
     }
     if M.cb_len > 0 {

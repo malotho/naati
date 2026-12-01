@@ -1598,8 +1598,10 @@ fn h3_body_start(idx: i64, ui: i64) -> i64 {
     u.has_body = true;
     u.cb_len = 0; u.cb_total = 0; u.cb_flen = 0; u.cb_spill = false;
     let bsz = up_body_bufsize(u);
-    let first = if !r.chunked && r.content_length_n < bsz { r.content_length_n } else { bsz };
-    hn_grow(u.cb_off, u.cb_cap, if first > 0 { first } else { 1 });
+    if !r.chunked && r.content_length_n > 0 {
+        let init = up_body_init_cap(r.content_length_n, bsz);
+        if init > 0 { hn_grow(u.cb_off, u.cb_cap, init); }
+    }
     u.cb_left = if r.chunked { 0 } else { r.content_length_n };
     var st .= h3_streams.items[hs];
     st.rb_on = true;

@@ -1979,12 +1979,15 @@ fn up_body_start(idx: i64, ui: i64) -> i64 {
     u.cb_flen = 0;
     u.cb_spill = false;
     // the body buffer (client_body_buffer_size, no larger than the declared length): what does not fit goes to
-    // the temporary file, so memory does not grow with the body
+    // the temporary file, so memory does not grow with the body. Pre-allocation is capped at UP_BODY_INIT_CAP
+    // and chunked bodies allocate lazily on demand so a large client_body_buffer_size does not reserve
+    // megabytes before body bytes actually arrive.
     let bsz = up_body_bufsize(u);
     if !r.chunked {
         u.cb_left = r.content_length_n;
         c.cl_left = u.cb_left;
-        hn_grow(u.cb_off, u.cb_cap, if r.content_length_n < bsz { r.content_length_n } else { bsz });
+        let init = up_body_init_cap(r.content_length_n, bsz);
+        if init > 0 { hn_grow(u.cb_off, u.cb_cap, init); }
         // preread bytes in the input buffer
         let have = c.ib_len - c.in_pos;
         let take = if have < u.cb_left { have } else { u.cb_left };
@@ -1998,13 +2001,20 @@ fn up_body_start(idx: i64, ui: i64) -> i64 {
         if u.cb_left == 0 { return up_body_complete(idx, ui); }
         return 0;
     }
-    hn_grow(u.cb_off, u.cb_cap, bsz);
     u.cb_ck = Ck {};
     return up_body_chunked(idx, ui);
 }
 
+let UP_BODY_INIT_CAP: i64 = 16384;
+
+fn up_body_init_cap(clen: i64, bsz: i64) -> i64 {
+    var n = if clen < bsz { clen } else { bsz };
+    if n > UP_BODY_INIT_CAP { n = UP_BODY_INIT_CAP; }
+    return n;
+}
+
 // An unbuffered body waits for the upstream to take the buffer before more is read.
-fn up_body_full(u: UpCtx&) -> bool { return u.cb_len >= u.cb_cap || u.cb_len >= up_body_bufsize(u); }
+fn up_body_full(u: UpCtx&) -> bool { return u.cb_len >= up_body_bufsize(u); }
 
 fn up_body_bufsize(u: UpCtx&) -> i64 {
     let L .= hc_locs[u.loc];
@@ -2013,17 +2023,27 @@ fn up_body_bufsize(u: UpCtx&) -> i64 {
 }
 
 // Appends body bytes at hn_mem[src..src+len] to the buffer; a full buffer goes to the temporary file first
-// (unbuffered bodies never come here with a full buffer). 0, or 500 when the file cannot be written.
+// (unbuffered bodies never spill). 0, or 500 when the file cannot be written.
 fn up_body_store(r: Req&, u: UpCtx&, src: i64, len: i64) -> i64 {
+    if u.nobuf {
+        if len > 0 {
+            hn_grow(u.cb_off, u.cb_cap, u.cb_len + len);
+            hn_mem.items[u.cb_off + u.cb_len..u.cb_off + u.cb_len + len].move_from(hn_mem.items[src..src + len]);
+            u.cb_len += len;
+            u.cb_total += len;
+        }
+        return 0;
+    }
+    let bsz = up_body_bufsize(u);
     var s = src;
     var left = len;
     while left > 0 {
-        if u.cb_len == u.cb_cap {
-            if u.nobuf { hn_grow(u.cb_off, u.cb_cap, u.cb_len + left); }
-            else if !up_body_spill(r, u) { return 500; }
+        if u.cb_len >= bsz {
+            if !up_body_spill(r, u) { return 500; }
         }
-        var k = u.cb_cap - u.cb_len;
+        var k = bsz - u.cb_len;
         if k > left { k = left; }
+        if u.cb_len + k > u.cb_cap { hn_grow(u.cb_off, u.cb_cap, u.cb_len + k); }
         hn_mem.items[u.cb_off + u.cb_len..u.cb_off + u.cb_len + k].move_from(hn_mem.items[s..s + k]);
         u.cb_len += k;
         u.cb_total += k;
@@ -2199,12 +2219,21 @@ fn up_body_read(idx: i64, ui: i64) -> i64 {
             return 0;
         }
         if !r.chunked {
-            if u.cb_len == u.cb_cap {
+            let bsz = up_body_bufsize(u);
+            if u.cb_len >= bsz {
                 // unbuffered: the upstream takes the buffer first; buffered: it goes to the file
                 if u.nobuf { return 0; }
                 if !up_body_spill(r, u) { return 500; }
             }
-            var room = u.cb_cap - u.cb_len;
+            if u.cb_len == u.cb_cap {
+                var add = if u.cb_cap == 0 { 4096 } else { u.cb_cap };
+                if add > u.cb_left { add = u.cb_left; }
+                if add > bsz - u.cb_len { add = bsz - u.cb_len; }
+                if add < 1 { add = 1; }
+                hn_grow(u.cb_off, u.cb_cap, u.cb_len + add);
+            }
+            var room = bsz - u.cb_len;
+            if room > u.cb_cap - u.cb_len { room = u.cb_cap - u.cb_len; }
             if room > u.cb_left { room = u.cb_left; }
             let n = cn_read(c, hn_mem.items[u.cb_off + u.cb_len..u.cb_off + u.cb_len + room]);
             if n < 0 && -n == E_AGAIN { c.rready = false; continue; }

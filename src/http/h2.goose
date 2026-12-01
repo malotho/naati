@@ -2949,14 +2949,24 @@ fn h2_run_request(s: i64) {
 fn h2_discard(c: Conn&) { h2_streams.items[c.h2s].skip_data = true; }
 
 fn h2_body_store(r: Req&, u: UpCtx&, data: const u8[:]) -> i64 {
+    if u.nobuf {
+        if data.len > 0 {
+            hn_grow(u.cb_off, u.cb_cap, u.cb_len + data.len);
+            hn_mem.items[u.cb_off + u.cb_len..u.cb_off + u.cb_len + data.len].move_from(data);
+            u.cb_len += data.len;
+            u.cb_total += data.len;
+        }
+        return 0;
+    }
+    let bsz = up_body_bufsize(u);
     var s: i64 = 0;
     while s < data.len {
-        if u.cb_len == u.cb_cap {
-            if u.nobuf { hn_grow(u.cb_off, u.cb_cap, u.cb_len + data.len - s); }
-            else if !up_body_spill(r, u) { return 500; }
+        if u.cb_len >= bsz {
+            if !up_body_spill(r, u) { return 500; }
         }
-        var k = u.cb_cap - u.cb_len;
+        var k = bsz - u.cb_len;
         if k > data.len - s { k = data.len - s; }
+        if u.cb_len + k > u.cb_cap { hn_grow(u.cb_off, u.cb_cap, u.cb_len + k); }
         hn_mem.items[u.cb_off + u.cb_len..u.cb_off + u.cb_len + k].move_from(data[s..s + k]);
         u.cb_len += k;
         u.cb_total += k;
@@ -3018,8 +3028,10 @@ fn h2_body_start(idx: i64, ui: i64) -> i64 {
     u.has_body = true;
     u.cb_len = 0; u.cb_total = 0; u.cb_flen = 0; u.cb_spill = false;
     let bsz = up_body_bufsize(u);
-    let first = if !r.chunked && r.content_length_n < bsz { r.content_length_n } else { bsz };
-    hn_grow(u.cb_off, u.cb_cap, if first > 0 { first } else { 1 });
+    if !r.chunked && r.content_length_n > 0 {
+        let init = up_body_init_cap(r.content_length_n, bsz);
+        if init > 0 { hn_grow(u.cb_off, u.cb_cap, init); }
+    }
     u.cb_left = if r.chunked { 0 } else { r.content_length_n };
     let S .= hc_srvs[r.srv];
     var len = r.content_length_n;
