@@ -1,0 +1,14 @@
+/var/log/naati/*.log /var/log/nginx/*.log {
+    daily
+    missingok
+    rotate 14
+    compress
+    delaycompress
+    notifempty
+    create 0640 www-data adm
+    sharedscripts
+    postrotate
+        [ -f /run/naati.pid ] && kill -USR1 "$(cat /run/naati.pid)" 2>/dev/null || true
+        [ -f /run/nginx.pid ] && kill -USR1 "$(cat /run/nginx.pid)" 2>/dev/null || true
+    endscript
+}

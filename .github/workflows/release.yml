@@ -1,0 +1,233 @@
+name: Release naati
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  smoke-before-release:
+    name: Pre-Release Docker Smoke Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and verify Docker images locally
+        run: |
+          set -eu
+          docker build -t naati:release-check -f Dockerfile .
+          docker build -t naati:release-check-unpriv -f docker/Dockerfile.unprivileged .
+          docker run --rm naati:release-check nginx -t
+          docker run --rm naati:release-check naati -v
+          docker run --rm naati:release-check-unpriv naati -t
+
+  docker:
+    name: Build & Push Multi-Arch Docker Images
+    needs: [smoke-before-release]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/login-action@v3
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        if: github.event_name == 'push' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - id: images
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          {
+            echo "list<<NAATI_IMGS_EOF"
+            echo "ghcr.io/${{ github.repository }}"
+            if [ -n "${DOCKERHUB_USERNAME:-}" ]; then
+              echo "${DOCKERHUB_USERNAME}/naati"
+            fi
+            echo "NAATI_IMGS_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.images.outputs.list }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref, '-') }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name == 'push' }}
+          provenance: true
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - id: meta-unpriv
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.images.outputs.list }}
+          tags: |
+            type=semver,pattern={{version}}-unprivileged
+            type=semver,pattern={{major}}.{{minor}}-unprivileged
+            type=raw,value=unprivileged,enable=${{ !contains(github.ref, '-') }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile.unprivileged
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name == 'push' }}
+          provenance: true
+          sbom: true
+          tags: ${{ steps.meta-unpriv.outputs.tags }}
+          labels: ${{ steps.meta-unpriv.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  packages:
+    name: Build Linux Binaries & .deb/.rpm (${{ matrix.arch }})
+    needs: [smoke-before-release]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            nfpm_arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            nfpm_arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install host Goose build dependencies and nFPM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git curl
+          curl -fsSL --retry 3 --retry-delay 5 "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_${{ matrix.nfpm_arch }}.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+
+      - name: Cache pinned Goose compiler
+        id: cache-goose
+        uses: actions/cache@v4
+        with:
+          path: build/toolchain
+          key: goose-${{ matrix.arch }}-${{ hashFiles('third_party/GOOSE_VERSION', 'tools/build-goose.sh') }}
+
+      - name: Build pinned Goose compiler
+        if: steps.cache-goose.outputs.cache-hit != 'true'
+        run: tools/build-goose.sh
+
+      - name: Emit naati C source and runtime with FHS drop-in defaults
+        run: |
+          rm -f src/core/build_conf.goose
+          make src/core/build_conf.goose build/runtime/goose_runtime.c \
+            PREFIX=/etc/nginx \
+            CONF_PATH=/etc/nginx/nginx.conf \
+            ERROR_LOG_PATH=/var/log/nginx/error.log \
+            PID_PATH=/run/nginx.pid
+          mkdir -p build/obj build/sbin
+          build/toolchain/goose --stack-reserve 256M --include "$PWD/native/native.h" \
+            -o build/obj/nginx.c src/main.goose
+
+      - name: Compile in Debian 12 (glibc 2.36) and package tarball + .deb
+        env:
+          NAATI_ARCH: ${{ matrix.arch }}
+          NAATI_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+        run: |
+          VER="${NAATI_VERSION#v}"
+          export NAATI_VERSION="$VER"
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" debian:bookworm-slim sh -eu -c '
+            apt-get update
+            apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev libpcre2-dev zlib1g-dev libcrypt-dev
+            NGX_CC="gcc $(gcc -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")"
+            gcc -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie \
+              -Wno-unused-function -Wno-unused-variable \
+              -DNGX_COMPILER="\"$NGX_CC\"" -Ibuild/runtime \
+              build/obj/nginx.c build/runtime/goose_runtime.c \
+              -o build/sbin/naati -lm -pthread -lpcre2-8 -lssl -lcrypto -lz -lcrypt
+          '
+          mkdir -p dist
+          tar -czf "dist/naati-${VER}-linux-${NAATI_ARCH}.tar.gz" -C build/sbin naati
+          nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+          if [ "$NAATI_ARCH" = "amd64" ]; then
+            nfpm package -f packaging/nfpm-nginx-compat.yaml -p deb -t dist/
+          fi
+
+      - name: Compile in Rocky Linux 9 (glibc 2.34) and package .rpm
+        env:
+          NAATI_ARCH: ${{ matrix.arch }}
+          NAATI_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+        run: |
+          VER="${NAATI_VERSION#v}"
+          export NAATI_VERSION="$VER"
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" rockylinux:9 sh -eu -c '
+            dnf install -y gcc openssl-devel pcre2-devel zlib-devel libxcrypt-devel
+            NGX_CC="gcc $(gcc -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")"
+            gcc -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie \
+              -Wno-unused-function -Wno-unused-variable \
+              -DNGX_COMPILER="\"$NGX_CC\"" -Ibuild/runtime \
+              build/obj/nginx.c build/runtime/goose_runtime.c \
+              -o build/sbin/naati -lm -pthread -lpcre2-8 -lssl -lcrypto -lz -lcrypt
+          '
+          nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
+          if [ "$NAATI_ARCH" = "amd64" ]; then
+            nfpm package -f packaging/nfpm-nginx-compat.yaml -p rpm -t dist/
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release & SLSA Provenance
+    needs: [docker, packages]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

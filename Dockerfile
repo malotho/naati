@@ -1,0 +1,85 @@
+# syntax=docker/dockerfile:1
+# Multi-stage drop-in NGINX replacement image for naati.
+# Compatible with standard NGINX 1.x container layouts (/etc/nginx, /usr/share/nginx/html,
+# /docker-entrypoint.d/, /usr/sbin/nginx -> /usr/sbin/naati, SIGQUIT graceful stop).
+
+FROM debian:trixie-slim AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential \
+      ca-certificates \
+      cmake \
+      git \
+      libcrypt-dev \
+      libpcre2-dev \
+      libssl-dev \
+      ninja-build \
+      zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY third_party/GOOSE_VERSION third_party/GOOSE_VERSION
+COPY tools/build-goose.sh tools/build-goose.sh
+RUN tools/build-goose.sh
+
+COPY Makefile ./
+COPY tools/modules.conf tools/modules.conf
+COPY native/ native/
+COPY src/ src/
+
+# Force regeneration of build_conf.goose with FHS drop-in defaults
+RUN rm -f src/core/build_conf.goose && \
+    make naati \
+      PREFIX=/etc/nginx \
+      CONF_PATH=/etc/nginx/nginx.conf \
+      ERROR_LOG_PATH=/var/log/nginx/error.log \
+      PID_PATH=/run/nginx.pid
+
+FROM debian:trixie-slim AS runtime
+
+LABEL org.opencontainers.image.title="naati" \
+      org.opencontainers.image.description="High-performance drop-in replacement for NGINX written in Goose" \
+      org.opencontainers.image.source="https://github.com/malotho/naati" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      gettext-base \
+      libcrypt1 \
+      libpcre2-8-0 \
+      libssl3t64 \
+      zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 101 nginx \
+    && useradd --system --gid nginx --no-create-home --home /nonexistent --shell /bin/false --uid 101 nginx \
+    && mkdir -p \
+      /etc/nginx/conf.d \
+      /etc/nginx/templates \
+      /usr/share/nginx/html \
+      /var/cache/nginx/client_temp \
+      /var/cache/nginx/proxy_temp \
+      /var/cache/nginx/fastcgi_temp \
+      /var/cache/nginx/uwsgi_temp \
+      /var/cache/nginx/scgi_temp \
+      /var/log/nginx \
+      /docker-entrypoint.d \
+    && ln -sf /dev/stdout /var/log/nginx/access.log \
+    && ln -sf /dev/stderr /var/log/nginx/error.log \
+    && chown -R nginx:nginx /var/cache/nginx
+
+COPY --from=builder /src/build/sbin/naati /usr/sbin/naati
+RUN ln -sf /usr/sbin/naati /usr/sbin/nginx
+
+COPY docker/nginx.conf /etc/nginx/nginx.conf
+COPY docker/default.conf /etc/nginx/conf.d/default.conf
+COPY docker/index.html /usr/share/nginx/html/index.html
+COPY docker/docker-entrypoint.sh /docker-entrypoint.sh
+COPY docker/20-envsubst-on-templates.sh /docker-entrypoint.d/20-envsubst-on-templates.sh
+COPY docker/30-tune-worker-processes.sh /docker-entrypoint.d/30-tune-worker-processes.sh
+RUN chmod +x /docker-entrypoint.sh /docker-entrypoint.d/20-envsubst-on-templates.sh /docker-entrypoint.d/30-tune-worker-processes.sh
+
+EXPOSE 80
+STOPSIGNAL SIGQUIT
+
+ENTRYPOINT ["/docker-entrypoint.sh"]
+CMD ["naati", "-g", "daemon off;"]

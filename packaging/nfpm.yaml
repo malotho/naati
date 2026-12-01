@@ -1,0 +1,67 @@
+name: naati
+arch: "${NAATI_ARCH}"
+platform: linux
+version: "${NAATI_VERSION}"
+section: httpd
+priority: optional
+maintainer: "naati <78175860+malotho@users.noreply.github.com>"
+description: |
+  naati - high-performance, drop-in replacement for NGINX written in Goose.
+  Compatible with existing NGINX 1.x configurations and deployments.
+vendor: "naati"
+homepage: "https://github.com/malotho/naati"
+license: "Apache-2.0"
+
+overrides:
+  deb:
+    depends:
+      - libssl3 | libssl3t64
+      - libpcre2-8-0
+      - zlib1g
+      - libcrypt1
+  rpm:
+    depends:
+      - openssl-libs
+      - pcre2
+      - zlib
+      - libxcrypt
+
+scripts:
+  postinstall: packaging/postinstall.sh
+
+contents:
+  - src: build/sbin/naati
+    dst: /usr/sbin/naati
+    file_info:
+      mode: 0755
+  - src: packaging/naati.service
+    dst: /lib/systemd/system/naati.service
+    file_info:
+      mode: 0644
+  - src: packaging/naati.logrotate
+    dst: /etc/logrotate.d/naati
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/naati.conf
+    dst: /etc/naati/naati.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/naati-default.conf
+    dst: /etc/naati/conf.d/default.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/index.html
+    dst: /usr/share/naati/html/index.html
+    file_info:
+      mode: 0644
+  - dst: /var/log/naati
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /var/cache/naati
+    type: dir
+    file_info:
+      mode: 0755

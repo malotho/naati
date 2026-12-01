@@ -1,0 +1,18 @@
+[Unit]
+Description=naati - high-performance drop-in reverse proxy and web server
+Documentation=https://github.com/malotho/naati
+After=network-online.target remote-fs.target nss-lookup.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+PIDFile=/run/naati.pid
+ExecStartPre=/usr/sbin/naati -t -c /etc/naati/naati.conf
+ExecStart=/usr/sbin/naati -c /etc/naati/naati.conf
+ExecReload=/bin/kill -s HUP $MAINPID
+ExecStop=/bin/kill -s QUIT $MAINPID
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

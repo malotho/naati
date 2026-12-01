@@ -1,0 +1,80 @@
+name: Deploy Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "assets/**"
+      - "src/conf/schema.goose"
+      - "src/conf/schema_table.goose"
+      - "src/conf/http_conf.goose"
+      - "tools/gen-docs-ref.pl"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      HUGO_VERSION: 0.156.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Install Hugo Extended
+        run: |
+          wget -qO "${RUNNER_TEMP}/hugo.deb" \
+            "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.deb"
+          sudo dpkg -i "${RUNNER_TEMP}/hugo.deb"
+
+      - name: Generate Directives & Variables Reference from source
+        run: perl tools/gen-docs-ref.pl .
+
+      - name: Stage brand assets into site/static/images
+        run: |
+          mkdir -p site/static/images
+          cp assets/naati-icon.svg assets/naati-logo-dark.svg assets/naati-logo-light.svg assets/naati-banner.png site/static/images/
+          cp assets/naati-icon.svg site/static/favicon.svg
+
+      - name: Build Hextra site with Hugo
+        env:
+          HUGO_ENVIRONMENT: production
+          HUGO_ENV: production
+        run: |
+          hugo -s site --gc --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/public
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
