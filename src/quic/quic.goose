@@ -274,6 +274,8 @@ struct QConn {
     need_max_bidi: bool = false,
     loc_max_uni: u64 = 16,
     uni_max_seen: u64 = 0,
+    srv_bidi_max_seen: u64 = 0,
+    srv_uni_max_seen: u64 = 0,
     tx_max_data: u64 = 0,
     tx_data_sent: u64 = 0,
     // Streams
@@ -812,10 +814,60 @@ fn q_stream_find(qi: i64, sid: u64) -> i64 {
     return -1;
 }
 
+fn q_stream_created(qc: QConn&, sid: u64) -> bool {
+    let snum = (sid >> 2) + 1;
+    let kind = sid & 3;
+    if kind == 0 { return snum <= qc.bidi_max_seen; }
+    if kind == 2 { return snum <= qc.uni_max_seen; }
+    if kind == 1 { return snum <= qc.srv_bidi_max_seen; }
+    return snum <= qc.srv_uni_max_seen;
+}
+
+// Finds or implicitly opens a peer-accessible send stream for STOP_SENDING / MAX_STREAM_DATA (RFC 9000 §19.5, §19.10).
+// Returns >=0 active stream slot, -1 already closed (ignore), -2 transport error (err_out populated).
+fn q_find_or_open_send_stream(qi: i64, sid: u64, err_out: u64&) -> i64 {
+    // Receive-only stream (client-initiated uni): server never sends on it.
+    if (sid & 3) == 2 { err_out = QE_STREAM_STATE; return -2; }
+    let ex = q_stream_find(qi, sid);
+    if ex >= 0 { return ex; }
+    if (sid & 1) != 0 {
+        // Locally-initiated stream (server bidi/uni): must already have been created.
+        if !q_stream_created(q_conns.items[qi], sid) { err_out = QE_STREAM_STATE; return -2; }
+        return -1;
+    }
+    // Client-initiated bidirectional stream ((sid & 3) == 0).
+    let snum = (sid >> 2) + 1;
+    if snum > q_conns.items[qi].loc_max_bidi { err_out = QE_STREAM_LIMIT; return -2; }
+    let max_seen = q_conns.items[qi].bidi_max_seen;
+    if snum <= max_seen { return -1; }
+    let need_new = (snum - max_seen) as i64;
+    if hn_live + ml_live + ss_live + q_live + q_total_streams + need_new > ccf.worker_connections {
+        q_drain(qi);
+        hn_drain();
+        if hn_live + ml_live + ss_live + q_live + q_total_streams + need_new > ccf.worker_connections {
+            err_out = QE_INTERNAL; return -2;
+        }
+    }
+    var si: i64 = -1;
+    var k = max_seen + 1;
+    while k <= snum {
+        let ksi = q_stream_new(qi, (k - 1) << 2);
+        if k == snum { si = ksi; }
+        k++;
+    }
+    q_conns.items[qi].bidi_max_seen = snum;
+    return si;
+}
+
 fn q_stream_new(qi: i64, sid: u64) -> i64 {
     var qc .= q_conns.items[qi];
     let is_uni = (sid & 2) != 0;
     let is_srv = (sid & 1) != 0;
+    if is_srv {
+        let snum = (sid >> 2) + 1;
+        if is_uni { if snum > qc.srv_uni_max_seen { qc.srv_uni_max_seen = snum; } }
+        else { if snum > qc.srv_bidi_max_seen { qc.srv_bidi_max_seen = snum; } }
+    }
     var tx_lim: u64 = 0;
     if qc.peer_tp_ok {
         if is_uni { tx_lim = qc.peer_tp.init_max_stream_uni; }
@@ -1978,15 +2030,14 @@ fn q_process_frames(qi: i64, li: i64, pt: const u8[:], pa: const u8[24], dgram_l
             if !q_vi_dec(pt, pos, sid) || !q_vi_dec(pt, pos, ecode) {
                 q_close_conn(qi, false, QE_FRAME_ENC); return false;
             }
-            // Peer cannot send STOP_SENDING on client-initiated uni stream (server cannot send on it)
-            if (sid & 3) == 2 { q_close_conn(qi, false, QE_STREAM_STATE); return false; }
-            let si = q_stream_find(qi, sid);
-            if si >= 0 {
-                q_stream_reset(qi, si, ecode);
-                if !q_streams.items[si].closed_app {
-                    h3_on_stop_sending(qi, si, sid, ecode);
-                    if !q_conns.items[qi].live || q_conns.items[qi].closing { return false; }
-                }
+            var serr: u64 = 0;
+            let si = q_find_or_open_send_stream(qi, sid, serr);
+            if si == -2 { q_close_conn(qi, false, serr); return false; }
+            if si < 0 { continue; }
+            q_stream_reset(qi, si, ecode);
+            if !q_streams.items[si].closed_app {
+                h3_on_stop_sending(qi, si, sid, ecode);
+                if !q_conns.items[qi].live || q_conns.items[qi].closing { return false; }
             }
             continue;
         }
@@ -2008,8 +2059,11 @@ fn q_process_frames(qi: i64, li: i64, pt: const u8[:], pa: const u8[24], dgram_l
             if !q_vi_dec(pt, pos, sid) || !q_vi_dec(pt, pos, lim) {
                 q_close_conn(qi, false, QE_FRAME_ENC); return false;
             }
-            let si = q_stream_find(qi, sid);
-            if si >= 0 && lim > q_streams.items[si].tx_max {
+            var serr: u64 = 0;
+            let si = q_find_or_open_send_stream(qi, sid, serr);
+            if si == -2 { q_close_conn(qi, false, serr); return false; }
+            if si < 0 { continue; }
+            if lim > q_streams.items[si].tx_max {
                 q_streams.items[si].tx_max = lim;
                 q_post(qi);
             }
@@ -2022,11 +2076,19 @@ fn q_process_frames(qi: i64, li: i64, pt: const u8[:], pa: const u8[24], dgram_l
             if !q_vi_dec(pt, pos, lim) || lim > ((1 as u64) << 60) { q_close_conn(qi, false, QE_FRAME_ENC); return false; }
             continue;
         }
-        if ftype == QF_DATA_BLOCKED || ftype == QF_STREAMS_BLOCKED_BIDI || ftype == QF_STREAMS_BLOCKED_UNI {
+        if ftype == QF_DATA_BLOCKED {
             if li != QL_APP { q_close_conn(qi, false, QE_PROTOCOL); return false; }
             ack_eliciting = true; non_probing = true;
             var v: u64 = 0;
             if !q_vi_dec(pt, pos, v) { q_close_conn(qi, false, QE_FRAME_ENC); return false; }
+            continue;
+        }
+        if ftype == QF_STREAMS_BLOCKED_BIDI || ftype == QF_STREAMS_BLOCKED_UNI {
+            if li != QL_APP { q_close_conn(qi, false, QE_PROTOCOL); return false; }
+            ack_eliciting = true; non_probing = true;
+            var v: u64 = 0;
+            if !q_vi_dec(pt, pos, v) { q_close_conn(qi, false, QE_FRAME_ENC); return false; }
+            if v > ((1 as u64) << 60) { q_close_conn(qi, false, QE_STREAM_LIMIT); return false; }
             continue;
         }
         if ftype == QF_STREAM_DATA_BLOCKED {
@@ -2034,6 +2096,10 @@ fn q_process_frames(qi: i64, li: i64, pt: const u8[:], pa: const u8[24], dgram_l
             ack_eliciting = true; non_probing = true;
             var sid: u64 = 0; var v: u64 = 0;
             if !q_vi_dec(pt, pos, sid) || !q_vi_dec(pt, pos, v) { q_close_conn(qi, false, QE_FRAME_ENC); return false; }
+            // RFC 9000 §19.13: peer cannot send data on a send-only (server-uni) or uncreated locally-initiated stream
+            if (sid & 3) == 3 || ((sid & 1) != 0 && !q_stream_created(q_conns.items[qi], sid)) {
+                q_close_conn(qi, false, QE_STREAM_STATE); return false;
+            }
             continue;
         }
         if ftype == QF_NEW_CID {

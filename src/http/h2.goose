@@ -44,6 +44,7 @@ let H2_MAX_WINDOW: i64 = 2147483647;
 let H2_DEFAULT_WINDOW: i64 = 65535;
 let H2_DEFAULT_FRAME_SIZE: i64 = 16384;
 let H2_MAX_FRAME_SIZE: i64 = 16777215;
+let H2_LOCAL_MAX_FRAME_SIZE: i64 = 131072;
 let H2_INT_OCTETS = 4;
 let H2_STATE_BUFFER_SIZE = 16;
 
@@ -110,6 +111,7 @@ struct H2Node {
     r_prev: i64 = -1, r_next: i64 = -1, in_reuse: bool = false,   // the closed queue
     rank: i64 = 0, weight: i64 = 16, rel_weight: f64 = 0.0,
     stream: i64 = -1,
+    srv_rst: bool = false,                  // server sent RST_STREAM (ignore late in-flight DATA)
 }
 var h2_nodes = slot_pool<H2Node> {};
 
@@ -138,7 +140,7 @@ struct H2Stream {
     ck_off: i64 = 0, ck_cap: i64 = 0, ck_len: i64 = 0, ck_n: i64 = 0,   // cookie values joined with "; "
     initialized: bool = false, waiting: bool = false, blocked: bool = false, exhausted: bool = false,
     in_closed: bool = false, out_closed: bool = false, rst_sent: bool = false, no_flow_control: bool = false,
-    skip_data: bool = false,
+    skip_data: bool = false, seen_regular: bool = false, pending_run: bool = false,
     fin_q: bool = false,                    // the frame with END_STREAM is queued
     fin_sep: bool = false,                  // END_STREAM goes in a frame of its own (an unbuffered upstream response)
     // pseudo-headers: arena strings of the request
@@ -164,6 +166,7 @@ struct H2Conn {
     parse_name: bool = false, parse_value: bool = false, index: bool = false,
     header_limit: i64 = 0, field_state: u8 = 0, field_rest: i64 = 0, skip_len: i64 = 0,
     hdr_seen: bool = false,                 // RFC 7541 §4.2: disallow mid-block dynamic table size updates
+    in_trailers: bool = false,              // current HEADERS block is a client request trailer section
     fb_off: i64 = 0, fb_cap: i64 = 0,       // header field bytes: name at [0, nlen), value from vstart
     nlen: i64 = 0, vstart: i64 = 0, vlen: i64 = 0, fstart: i64 = 0, fend: i64 = 0,
     stream: i64 = -1,
@@ -594,7 +597,7 @@ fn h2_send_settings(h: i64) {
     var p: u8[>..<] = [];
     p.push(0); p.push(3); h2_put_u32(p, S.h2_streams);
     p.push(0); p.push(4); h2_put_u32(p, S.h2_preread);
-    p.push(0); p.push(5); h2_put_u32(p, H2_MAX_FRAME_SIZE);
+    p.push(0); p.push(5); h2_put_u32(p, H2_LOCAL_MAX_FRAME_SIZE);
     h2_queue_blocked_frame(h, h2_control(h, F_SETTINGS, 0, 0, p));
 }
 
@@ -1415,6 +1418,10 @@ fn h2_s_head(h: i64, pos: i64, end: i64) -> i64 {
     c.sid = h2_u32(h2_rbuf, pos + 5) & 0x7fffffff;
     let typ = head & 0xff;
     let p = pos + 9;
+    if c.length > H2_LOCAL_MAX_FRAME_SIZE {
+        h2_log(h, str("client sent frame with length ", c.length, " exceeding max frame size"));
+        return h2_conn_error(h, H2_SIZE_ERROR);
+    }
     if typ != 1 && h2f_out_len > 0 && h2f_out_h == h { h2f_out_flush(h); }
     if typ >= 10 {
         h2_log(h, str("client sent frame with unknown type ", typ));
@@ -1459,9 +1466,25 @@ fn h2_s_data(h: i64, pos0: i64, end: i64) -> i64 {
         h2_send_window_update(h, 0, H2_MAX_WINDOW - h2_conns.items[h].recv_window);
         h2_conns.items[h].recv_window = H2_MAX_WINDOW;
     }
-    let node = h2_get_node(h, h2_conns.items[h].sid, false);
-    if node < 0 || h2_nodes.items[node].stream < 0 { return h2_s_skip_padded(h, pos, end); }
+    let sid = h2_conns.items[h].sid;
+    if (sid % 2) == 0 || sid > h2_conns.items[h].last_sid {
+        h2_log(h, str("client sent DATA frame for idle stream ", sid));
+        return h2_conn_error(h, H2_PROTOCOL_ERROR);
+    }
+    let node = h2_get_node(h, sid, false);
+    if node < 0 || h2_nodes.items[node].stream < 0 {
+        if node >= 0 && h2_nodes.items[node].srv_rst { return h2_s_skip_padded(h, pos, end); }
+        h2_log(h, str("client sent DATA frame for closed stream ", sid));
+        return h2_conn_error(h, H2_STREAM_CLOSED);
+    }
     var s = h2_nodes.items[node].stream;
+    if h2_streams.items[s].pending_run {
+        h2_streams.items[s].pending_run = false;
+        h2_run_request(s);
+        if !h2_conns.items[h].live { return -1; }
+        let n2 = h2_get_node(h, sid, false);
+        if n2 < 0 || h2_nodes.items[n2].stream != s || !h2_streams.items[s].live { return h2_s_skip_padded(h, pos, end); }
+    }
     if size > h2_streams.items[s].recv_window && !h2_streams.items[s].rb_on && h2_body_will_buffer(s) {
         // NGINX reads the body as the request starts (the window of a buffered body opens at once): the request
         // that waits for this event to start its upstream starts reading the body now, into the bounded body store
@@ -1947,7 +1970,7 @@ fn h2_s_headers(h: i64, pos0: i64, end: i64) -> i64 {
         weight = (h2_rbuf[pos + 4] as i64) + 1;
         pos += 5;
     }
-    if c.sid % 2 == 0 || c.sid <= c.last_sid {
+    if c.sid % 2 == 0 {
         h2_log(h, str("client sent HEADERS frame with incorrect identifier ", c.sid, ", the last was ", c.last_sid));
         return h2_conn_error(h, H2_PROTOCOL_ERROR);
     }
@@ -1955,6 +1978,39 @@ fn h2_s_headers(h: i64, pos0: i64, end: i64) -> i64 {
         h2_log(h, str("client sent HEADERS frame for stream ", c.sid, " with incorrect dependency"));
         return h2_conn_error(h, H2_PROTOCOL_ERROR);
     }
+    if c.sid <= c.last_sid {
+        // RFC 9113 §8.1: a trailing HEADERS frame with END_STREAM on an open stream carries request trailers.
+        let tnode = h2_get_node(h, c.sid, false);
+        if tnode >= 0 && h2_nodes.items[tnode].stream >= 0 {
+            let ts = h2_nodes.items[tnode].stream;
+            if h2_streams.items[ts].in_closed {
+                h2_log(h, str("client sent HEADERS frame for half-closed stream ", c.sid));
+                return h2_conn_error(h, H2_STREAM_CLOSED);
+            }
+            if (c.flags & FL_END_STREAM) != 0 {
+                let S .= h2_srv(h);
+                h2_streams.items[ts].in_closed = true;
+                c.stream = ts;
+                c.in_trailers = true;
+                c.header_limit = S.large_size * S.large_n;
+                c.hdr_seen = false;
+                c.skip_len = 0;
+                return h2_s_header_block(h, pos, end);
+            }
+        } else if tnode >= 0 && h2_nodes.items[tnode].srv_rst {
+            // RFC 9113 §5.1: ignore late in-flight trailer HEADERS after server sent RST_STREAM (keep HPACK synced).
+            let S .= h2_srv(h);
+            c.stream = -1;
+            c.in_trailers = true;
+            c.header_limit = S.large_size * S.large_n;
+            c.hdr_seen = false;
+            c.skip_len = 0;
+            return h2_s_header_block(h, pos, end);
+        }
+        h2_log(h, str("client sent HEADERS frame with incorrect identifier ", c.sid, ", the last was ", c.last_sid));
+        return h2_conn_error(h, H2_PROTOCOL_ERROR);
+    }
+    c.in_trailers = false;
     c.last_sid = c.sid;
     let S .= h2_srv(h);
     c.header_limit = S.large_size * S.large_n;
@@ -1984,6 +2040,15 @@ fn h2_s_headers(h: i64, pos0: i64, end: i64) -> i64 {
             return h2_conn_error(h, H2_NO_ERROR);
         }
         h2_send_rst_stream(h, c.sid, status);
+        // Record srv_rst so late in-flight DATA/trailers for this refused stream are ignored (RFC 9113 §5.1).
+        let rnode = h2_get_node(h, h2_conns.items[h].sid, true);
+        h2_nodes.items[rnode].srv_rst = true;
+        if h2_nodes.items[rnode].parent == -1 {
+            h2_nodes.items[rnode].weight = weight;
+            h2_set_dependency(h, rnode, depend, excl);
+            h2_r_insert_tail(h, rnode);
+            h2_conns.items[h].closed_nodes++;
+        }
         return h2_s_header_block(h, pos, end);
     }
     let node = h2_get_node(h, h2_conns.items[h].sid, true);
@@ -2001,6 +2066,7 @@ fn h2_s_headers(h: i64, pos0: i64, end: i64) -> i64 {
     st.node = node;
     st.id = c2.sid;
     h2_nodes.items[node].stream = s;
+    h2_nodes.items[node].srv_rst = false;
     if priority || !had_parent {
         h2_nodes.items[node].weight = weight;
         h2_set_dependency(h, node, depend, excl);
@@ -2232,6 +2298,30 @@ recursive fn h2_s_process_header(h: i64, pos: i64, end: i64) -> i64 {
         c.index = false;
     }
     if c.stream < 0 { return h2_s_header_complete(h, pos, end); }
+    if c.in_trailers {
+        if name[0] == ':' {
+            h2_log(h, "client sent pseudo-header in trailers");
+            return h2_conn_error(h, H2_PROTOCOL_ERROR);
+        }
+        for ch in name {
+            if ch <= 0x20 || ch == 0x7f || ch == ':' || (ch >= 'A' && ch <= 'Z') {
+                h2_log(h, "client sent invalid trailer header name");
+                return h2_conn_error(h, H2_PROTOCOL_ERROR);
+            }
+        }
+        for ch in value {
+            if ch == 0 || ch == 10 || ch == 13 {
+                h2_log(h, "client sent invalid trailer header value");
+                return h2_conn_error(h, H2_PROTOCOL_ERROR);
+            }
+        }
+        if name == "connection" || name == "keep-alive" || name == "proxy-connection"
+            || name == "transfer-encoding" || name == "upgrade" || name == "te" {
+            h2_log(h, "client sent connection-specific header in trailers");
+            return h2_conn_error(h, H2_PROTOCOL_ERROR);
+        }
+        return h2_s_header_complete(h, pos, end);
+    }
     let rc = h2_stream_header(h2_conns.items[h].stream, name, value);
     if rc != 0 { h2_conns.items[h].stream = -1; }
     return h2_s_header_complete(h, pos, end);
@@ -2245,7 +2335,31 @@ fn h2_s_header_complete(h: i64, pos: i64, end: i64) -> i64 {
     }
     if (c.flags & FL_END_HEADERS) == 0 { return h2_handle_continuation(h, pos, end, S_HEADER_COMPLETE); }
     let s = c.stream;
-    if s >= 0 { h2_run_request(s); }
+    if c.in_trailers {
+        c.in_trailers = false;
+        c.stream = -1;
+        if s >= 0 && h2_streams.items[s].live && !h2_streams.items[s].pending_run {
+            if h2_streams.items[s].rb_on { h2_body_data(s, 0, 0, true); }
+            else if h2_streams.items[s].initialized { h2_wake(s); }
+        }
+        if !h2_conns.items[h].live { return -1; }
+        if h2_conns.items[h].padding > 0 { return h2_s_skip_padded(h, pos, end); }
+        return h2_s_complete(h, pos, end);
+    }
+    if s >= 0 {
+        let np = pos + c.padding;
+        if !h2_streams.items[s].in_closed && end - np >= 9 && h2_rbuf[np + 3] == F_WINDOW_UPDATE {
+            let wsid = h2_u32(h2_rbuf, np + 5) & 0x7fffffff;
+            if wsid == 0 || wsid == h2_streams.items[s].id {
+                h2_streams.items[s].pending_run = true;
+                h2_wake(s);
+            } else {
+                h2_run_request(s);
+            }
+        } else {
+            h2_run_request(s);
+        }
+    }
     if !h2_conns.items[h].live { return -1; }
     if h2_conns.items[h].padding > 0 { return h2_s_skip_padded(h, pos, end); }
     return h2_s_complete(h, pos, end);
@@ -2284,10 +2398,15 @@ fn h2_handle_continuation(h: i64, pos0: i64, end: i64, handler: i64) -> i64 {
     }
     let src = pos;
     pos += 9;
+    let clen = head >> 8;
+    if clen > H2_LOCAL_MAX_FRAME_SIZE {
+        h2_log(h, str("client sent CONTINUATION frame with length ", clen, " exceeding max frame size"));
+        return h2_conn_error(h, H2_SIZE_ERROR);
+    }
     // memcpy(pos, src, len): the unparsed rest moves up over the frame header
     var k = len - 1;
     while k >= 0 { h2_rbuf[pos + k] = h2_rbuf[src + k]; k--; }
-    len = head >> 8;
+    len = clen;
     c.length += len;
     if c.stream >= 0 { h2_streams.items[c.stream].req_len += len; }
     c.st = handler;
@@ -2354,11 +2473,13 @@ fn h2_s_rst_stream(h: i64, pos: i64, end: i64) -> i64 {
         return h2_conn_error(h, H2_ENHANCE_YOUR_CALM);
     }
     let node = h2_get_node(h, c.sid, false);
+    if node >= 0 { h2_nodes.items[node].srv_rst = false; }
     if node < 0 || h2_nodes.items[node].stream < 0 { return h2_s_complete(h, p, end); }
     let s = h2_nodes.items[node].stream;
     var st .= h2_streams.items[s];
     st.in_closed = true;
     st.out_closed = true;
+    st.rst_sent = true;
     let fci = st.fc;
     var fc .= hn_conns.items[fci];
     fc.err = true;
@@ -2494,6 +2615,10 @@ fn h2_s_window_update(h: i64, pos: i64, end: i64) -> i64 {
         return h2_conn_error(h, H2_PROTOCOL_ERROR);
     }
     if c.sid != 0 {
+        if (c.sid % 2) == 0 || c.sid > c.last_sid {
+            h2_log(h, str("client sent WINDOW_UPDATE frame for idle stream ", c.sid));
+            return h2_conn_error(h, H2_PROTOCOL_ERROR);
+        }
         let node = h2_get_node(h, c.sid, false);
         if node < 0 || h2_nodes.items[node].stream < 0 { return h2_s_complete(h, p, end); }
         let s = h2_nodes.items[node].stream;
@@ -2698,11 +2823,17 @@ fn h2_stream_header(s: i64, name0: const u8[:], value0: const u8[:]) -> i64 {
         }
     }
     if pseudo {
+        if h2_streams.items[s].seen_regular {
+            h2_req_log(fci, str("client sent pseudo-header after regular header: \"", h2_tmpn, "\""));
+            h2_stream_fail(fci, 400);
+            return 1;
+        }
         let rc = h2_pseudo_header(s, fci);
         if rc == 0 { return 0; }
         if rc == 1 { h2_stream_fail(fci, 400); }
         return 1;
     }
+    h2_streams.items[s].seen_regular = true;
     // RFC 9113 §8.2.2: reject connection-specific / hop-by-hop headers (and TE != "trailers")
     if h2_tmpn[..] == "connection" || h2_tmpn[..] == "keep-alive" || h2_tmpn[..] == "proxy-connection"
         || h2_tmpn[..] == "transfer-encoding" || h2_tmpn[..] == "upgrade"
@@ -3228,6 +3359,7 @@ fn h2_terminate_stream(h: i64, s: i64, status: i64) {
     if st.rst_sent { return; }
     h2_send_rst_stream(h, st.id, status);
     st.rst_sent = true;
+    if st.node >= 0 { h2_nodes.items[st.node].srv_rst = true; }
     st.skip_data = true;
     hn_conns.items[st.fc].err = true;
     h2_stream_event(s);
@@ -3316,6 +3448,7 @@ fn h2_stream_closed(idx: i64) {
         if !st.fin_q { status = if c.timedout { H2_PROTOCOL_ERROR } else { H2_INTERNAL_ERROR }; }
         else if !st.in_closed { status = H2_NO_ERROR; }
         if status >= 0 {
+            if st.node >= 0 { h2_nodes.items[st.node].srv_rst = true; }
             let f = h2_rst_frame(h, st.id, status);
             if st.queued > 0 { h2_frames.items[f].blocked = true; h2_queue_ordered_frame(h, f); }
             else { h2_queue_blocked_frame(h, f); }
@@ -3680,7 +3813,15 @@ fn h2_run_posted() {
         while k < h2_wakes.len {
             let w = h2_wakes[k];
             k++;
-            if h2_streams.items[w.s].live && h2_streams.items[w.s].gen == w.gen { h2_drive_stream(w.s); }
+            if h2_streams.items[w.s].live && h2_streams.items[w.s].gen == w.gen {
+                if h2_streams.items[w.s].pending_run {
+                    h2_streams.items[w.s].pending_run = false;
+                    if !hn_conns.items[h2_streams.items[w.s].fc].err { h2_run_request(w.s); }
+                    else { h2_drive_stream(w.s); }
+                } else {
+                    h2_drive_stream(w.s);
+                }
+            }
         }
         h2_wakes.clear();
         while h2_posted.len > 0 {

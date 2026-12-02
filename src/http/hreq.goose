@@ -195,6 +195,7 @@ let SW_FIRST_MINOR_DIGIT = 22;
 let SW_MINOR_DIGIT = 23;
 let SW_SPACES_AFTER_DIGIT = 24;
 let SW_ALMOST_DONE = 25;
+let SW_ASTERISK = 26;
 
 fn hp_method(m: const u8[:]) -> i64 {
     if m == "GET" { return M_GET; }
@@ -297,8 +298,13 @@ checkfree fn hp_request_line(r: Req&, b: const u8[:]) -> i64 {
             SW_SPACES_BEFORE_URI => {
                 let c = ch | 0x20;
                 if ch == '/' { r.uri_start = p; state = SW_AFTER_SLASH_IN_URI; }
+                else if ch == '*' && r.method == M_OPTIONS { r.uri_start = p; r.uri_end = p + 1; state = SW_ASTERISK; }
                 else if c >= 'a' && c <= 'z' { r.schema_start = p; state = SW_SCHEMA; }
                 else if ch != ' ' { r.pos = p; return P_INVALID_REQUEST; }
+            },
+            SW_ASTERISK => {
+                if ch == ' ' { state = SW_HTTP_09; }
+                else { r.pos = p; return P_INVALID_REQUEST; }
             },
             SW_SCHEMA => {
                 let c = ch | 0x20;
@@ -444,6 +450,10 @@ inline fn hp_name_char(ch: u8) -> bool {
     return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-';
 }
 
+inline fn hp_bad_val_char(ch: u8) -> bool {
+    return (ch < 0x20 && ch != 9 && ch != 10 && ch != 13) || ch == 0x7f;
+}
+
 // One header line of b[r.pos..]: P_OK (a line: name hname_start..hname_end, value hval_start..hval_end),
 // P_DONE (end of headers), P_AGAIN, or P_INVALID_HEADER (hval_end is the offending byte).
 checkfree fn hp_header_line(r: Req&, b: const u8[:], allow_underscores: bool) -> i64 {
@@ -456,21 +466,21 @@ checkfree fn hp_header_line(r: Req&, b: const u8[:], allow_underscores: bool) ->
         if state == HS_VALUE {
             while p < b.len {
                 let v = b[p];
-                if v > 32 { p++; continue; }
+                if v > 32 && v != 0x7f { p++; continue; }
                 if v == 32 {
                     // spaces inside the value: skip the run and stay in HS_VALUE when a value byte follows;
-                    // spaces before CR, LF, NUL or buffer end transition to HS_SPACE_AFTER_VALUE with hval_end saved
+                    // spaces before CR, LF, CTL or buffer end transition to HS_SPACE_AFTER_VALUE with hval_end saved
                     r.hval_end = p;
                     p++;
                     while p < b.len && b[p] == 32 { p++; }
                     if p >= b.len { state = HS_SPACE_AFTER_VALUE; break; }
                     let w = b[p];
-                    if w != 13 && w != 10 && w != 0 { p++; continue; }
+                    if (w > 32 && w != 0x7f) || w == 9 { p++; continue; }
                     state = HS_SPACE_AFTER_VALUE;
                     break;
                 }
-                if v == 13 || v == 10 || v == 0 { break; }
-                p++;
+                if v == 9 { p++; continue; }
+                break;
             }
             if p >= b.len { break; }
         } else if state == HS_NAME {
@@ -483,7 +493,7 @@ checkfree fn hp_header_line(r: Req&, b: const u8[:], allow_underscores: bool) ->
                 if ch == ' ' { r.hval_end = p; state = HS_SPACE_AFTER_VALUE; }
                 else if ch == 13 { r.hval_end = p; state = HS_ALMOST_DONE; }
                 else if ch == 10 { r.hval_end = p; rc = P_OK; break; }
-                else if ch == 0 { r.hval_end = p; r.pos = p; return P_INVALID_HEADER; }
+                else if hp_bad_val_char(ch) { r.hval_end = p; r.pos = p; return P_INVALID_HEADER; }
             },
             HS_NAME => {
                 if hp_name_char(ch) { }
@@ -510,14 +520,14 @@ checkfree fn hp_header_line(r: Req&, b: const u8[:], allow_underscores: bool) ->
                 if ch == ' ' { }
                 else if ch == 13 { r.hval_start = p; r.hval_end = p; state = HS_ALMOST_DONE; }
                 else if ch == 10 { r.hval_start = p; r.hval_end = p; rc = P_OK; break; }
-                else if ch == 0 { r.hval_end = p; r.pos = p; return P_INVALID_HEADER; }
+                else if hp_bad_val_char(ch) { r.hval_end = p; r.pos = p; return P_INVALID_HEADER; }
                 else { r.hval_start = p; state = HS_VALUE; }
             },
             HS_SPACE_AFTER_VALUE => {
                 if ch == ' ' { }
                 else if ch == 13 { state = HS_ALMOST_DONE; }
                 else if ch == 10 { rc = P_OK; break; }
-                else if ch == 0 { r.hval_end = p; r.pos = p; return P_INVALID_HEADER; }
+                else if hp_bad_val_char(ch) { r.hval_end = p; r.pos = p; return P_INVALID_HEADER; }
                 else { state = HS_VALUE; }
             },
             HS_ALMOST_DONE => {

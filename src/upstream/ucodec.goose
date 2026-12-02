@@ -85,8 +85,8 @@ fn uc_status_line(b: const u8[:], s: UStatus&, pos: i64&) -> i64 {
     return UC_OK;
 }
 
-// ngx_http_parse_chunked (strict CRLF), decoding in place: walks raw bytes and reports data runs. Trailer
-// lines are skipped. States are NGINX's sw_* in order (0..12) plus strict post-size BWS states 13/14.
+// ngx_http_parse_chunked (strict CRLF + RFC 9112 §7.1.1 chunk extensions), decoding in place: walks raw bytes and
+// reports data runs. Trailer lines are skipped. States are NGINX's sw_* (0..12) plus post-size BWS (13) and chunk-ext (20..28).
 struct Ck { st: i64 = 0, size: i64 = 0, total: i64 = 0, meta: i64 = 0, keep: bool = false }   // keep: stop before the trailers (CK_TRAILERS)
 
 let CK_DATA = 1;     // a data run [ds, ds + dl) of b
@@ -95,6 +95,18 @@ let CK_AGAIN = 0;
 let CK_INVALID = -1;
 let CK_TRAILERS = 3;  // last chunk parsed with keep: the trailer lines start at pos (ngx_http_parse_chunked keep_trailers)
 let CK_META_LIMIT: i64 = 65536;
+
+inline fn ck_is_tchar(ch: u8) -> bool {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+        || ch == '!' || ch == '#' || ch == '$' || ch == '%' || ch == '&' || ch == 39 || ch == '*'
+        || ch == '+' || ch == '-' || ch == '.' || ch == '^' || ch == '_' || ch == 96 || ch == '|' || ch == '~';
+}
+inline fn ck_is_qdtext(ch: u8) -> bool {
+    return ch == 9 || ch == ' ' || ch == 0x21 || (ch >= 0x23 && ch <= 0x5b) || (ch >= 0x5d && ch <= 0x7e) || ch >= 0x80;
+}
+inline fn ck_is_qpair(ch: u8) -> bool {
+    return ch == 9 || ch == ' ' || (ch >= 0x21 && ch <= 0x7e) || ch >= 0x80;
+}
 
 checkfree fn ck_step(ck: Ck&, b: const u8[:], pos: i64&, ds: i64&, dl: i64&) -> i64 {
     let base = pos;
@@ -124,31 +136,59 @@ checkfree fn ck_step(ck: Ck&, b: const u8[:], pos: i64&, ds: i64&, dl: i64&) -> 
             if ck.size > 576460752303423487 { return CK_INVALID; }
             if ch >= '0' && ch <= '9' { ck.size = ck.size * 16 + (ch - '0'); }
             else if lc >= 'a' && lc <= 'f' { ck.size = ck.size * 16 + (lc - 'a' + 10); }
-            else if ck.size == 0 {
-                if ch == 13 { ck.st = 8; }
-                else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 7; }
-                else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 14; }
-                else { return CK_INVALID; }
-            } else {
-                if ch == 13 { ck.st = 3; }
-                else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 2; }
-                else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 13; }
-                else { return CK_INVALID; }
-            }
+            else if ch == 13 { ck.st = if ck.size == 0 { 8 } else { 3 }; }
+            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
+            else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 13; }
+            else { return CK_INVALID; }
         } else if st == 13 {
-            if ch == 13 { ck.st = 3; }
-            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 2; }
+            // BWS after chunk-size: RFC 9112 §7.1.1 allows BWS only before ';' (chunk-ext), never before CRLF
+            if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
             else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
             else { return CK_INVALID; }
-        } else if st == 14 {
-            if ch == 13 { ck.st = 8; }
-            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 7; }
-            else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+        } else if st == 20 {
+            if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+            else if ck_is_tchar(ch) { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 21; }
             else { return CK_INVALID; }
-        } else if st == 2 {
-            if ch == 13 { ck.st = 3; }
-            else if ch == 10 || ch == 0 { return CK_INVALID; }
-            else { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+        } else if st == 21 {
+            if ck_is_tchar(ch) { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+            else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 22; }
+            else if ch == '=' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 23; }
+            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
+            else if ch == 13 { ck.st = if ck.size == 0 { 8 } else { 3 }; }
+            else { return CK_INVALID; }
+        } else if st == 22 {
+            if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+            else if ch == '=' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 23; }
+            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
+            else { return CK_INVALID; }
+        } else if st == 23 {
+            if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+            else if ck_is_tchar(ch) { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 24; }
+            else if ch == 34 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 25; }
+            else { return CK_INVALID; }
+        } else if st == 24 {
+            if ck_is_tchar(ch) { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+            else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 27; }
+            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
+            else if ch == 13 { ck.st = if ck.size == 0 { 8 } else { 3 }; }
+            else { return CK_INVALID; }
+        } else if st == 25 {
+            if ch == 34 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 28; }
+            else if ch == 92 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 26; }
+            else if ck_is_qdtext(ch) { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+            else { return CK_INVALID; }
+        } else if st == 26 {
+            if ck_is_qpair(ch) { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 25; }
+            else { return CK_INVALID; }
+        } else if st == 28 {
+            if ch == 13 { ck.st = if ck.size == 0 { 8 } else { 3 }; }
+            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
+            else if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 27; }
+            else { return CK_INVALID; }
+        } else if st == 27 {
+            if ch == ' ' || ch == 9 { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
+            else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
+            else { return CK_INVALID; }
         } else if st == 3 {
             if ch != 10 { return CK_INVALID; }
             ck.st = 4;
@@ -158,10 +198,6 @@ checkfree fn ck_step(ck: Ck&, b: const u8[:], pos: i64&, ds: i64&, dl: i64&) -> 
         } else if st == 6 {
             if ch != 10 { return CK_INVALID; }
             ck.st = 0;
-        } else if st == 7 {
-            if ch == 13 { ck.st = 8; }
-            else if ch == 10 || ch == 0 { return CK_INVALID; }
-            else { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } }
         } else if st == 8 {
             if ch != 10 { return CK_INVALID; }
             if ck.keep { pos = p + 1; ck.st = 101; return CK_TRAILERS; }

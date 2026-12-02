@@ -134,6 +134,11 @@ struct H3Conn {
     has_cli_qenc: bool = false,
     has_cli_qdec: bool = false,
     cli_settings_done: bool = false,
+    has_cli_goaway: bool = false,
+    cli_goaway_id: u64 = 0,
+    has_cli_max_push: bool = false,
+    cli_max_push_id: u64 = 0,
+    ctrl_skip_rem: u64 = 0,
     qpack: QPackTab = QPackTab {},
     blocked_n: i64 = 0,
     goaway_sent: bool = false,
@@ -327,15 +332,51 @@ fn h3_proc_cli_ctrl(qi: i64, h: i64, qsi: i64, fin: bool) {
     let buf = q_stream_peek(qsi);
     var pos: i64 = 0;
     while pos < buf.len {
+        if h3_conns.items[h].ctrl_skip_rem > 0 {
+            let avail = (buf.len - pos) as u64;
+            let take = if avail < h3_conns.items[h].ctrl_skip_rem { avail } else { h3_conns.items[h].ctrl_skip_rem };
+            pos += take as i64;
+            h3_conns.items[h].ctrl_skip_rem -= take;
+            continue;
+        }
         let start = pos;
         var ftype: u64 = 0; var flen: u64 = 0;
         if !q_vi_dec(buf, pos, ftype) || !q_vi_dec(buf, pos, flen) { pos = start; break; }
-        if flen > ((buf.len - pos) as u64) { pos = start; break; }
-        let fend = pos + (flen as i64);
+        // Validate frame type and maximum frame length BEFORE waiting for the full payload (RFC 9114 §7.1).
         if ftype == H3_F_SETTINGS {
             if h3_conns.items[h].cli_settings_done {
                 q_close_conn(qi, true, H3_FRAME_UNEXPECTED); return;
             }
+            let slim = if q_conns.items[qi].stream_buf_size < 16384 { q_conns.items[qi].stream_buf_size } else { 16384 as u64 };
+            if flen > slim {
+                q_close_conn(qi, true, H3_EXCESSIVE_LOAD); return;
+            }
+        } else if !h3_conns.items[h].cli_settings_done {
+            q_close_conn(qi, true, H3_MISSING_SETTINGS); return;
+        } else if ftype == H3_F_DATA || ftype == H3_F_HEADERS || ftype == H3_F_PUSH_PROMISE || h3_is_h2_reserved(ftype) {
+            q_close_conn(qi, true, H3_FRAME_UNEXPECTED); return;
+        } else if ftype == H3_F_GOAWAY || ftype == H3_F_CANCEL_PUSH || ftype == H3_F_MAX_PUSH_ID {
+            let slim = if q_conns.items[qi].stream_buf_size < 16384 { q_conns.items[qi].stream_buf_size } else { 16384 as u64 };
+            if flen > slim {
+                q_close_conn(qi, true, H3_EXCESSIVE_LOAD); return;
+            }
+            if flen > 8 {
+                q_close_conn(qi, true, H3_FRAME_ERROR); return;
+            }
+        } else {
+            // Unknown / GREASE frame on control stream: stream-skip without buffering.
+            let avail = (buf.len - pos) as u64;
+            if flen > avail {
+                h3_conns.items[h].ctrl_skip_rem = flen - avail;
+                pos = buf.len;
+                break;
+            }
+            pos += flen as i64;
+            continue;
+        }
+        if flen > ((buf.len - pos) as u64) { pos = start; break; }
+        let fend = pos + (flen as i64);
+        if ftype == H3_F_SETTINGS {
             var seen_ids: u64[..64] = [];
             var sp = pos;
             while sp < fend {
@@ -352,15 +393,30 @@ fn h3_proc_cli_ctrl(qi: i64, h: i64, qsi: i64, fin: bool) {
                 if seen_ids.len < 64 { seen_ids.push(id); }
             }
             h3_conns.items[h].cli_settings_done = true;
-        } else if !h3_conns.items[h].cli_settings_done {
-            q_close_conn(qi, true, H3_MISSING_SETTINGS); return;
-        } else if ftype == H3_F_DATA || ftype == H3_F_HEADERS || ftype == H3_F_PUSH_PROMISE || h3_is_h2_reserved(ftype) {
-            q_close_conn(qi, true, H3_FRAME_UNEXPECTED); return;
         } else if ftype == H3_F_GOAWAY || ftype == H3_F_CANCEL_PUSH || ftype == H3_F_MAX_PUSH_ID {
             var v: u64 = 0;
             var sp = pos;
             if !q_vi_dec(buf[..fend], sp, v) || sp != fend {
                 q_close_conn(qi, true, H3_FRAME_ERROR); return;
+            }
+            var hc .= h3_conns.items[h];
+            if ftype == H3_F_CANCEL_PUSH {
+                if !hc.has_cli_max_push || v > hc.cli_max_push_id {
+                    q_close_conn(qi, true, H3_ID_ERROR); return;
+                }
+            } else if ftype == H3_F_MAX_PUSH_ID {
+                if hc.has_cli_max_push && v < hc.cli_max_push_id {
+                    q_close_conn(qi, true, H3_ID_ERROR); return;
+                }
+                hc.has_cli_max_push = true;
+                hc.cli_max_push_id = v;
+            } else {
+                // H3_F_GOAWAY: client GOAWAY ID must not increase (RFC 9114 §5.2).
+                if hc.has_cli_goaway && v > hc.cli_goaway_id {
+                    q_close_conn(qi, true, H3_ID_ERROR); return;
+                }
+                hc.has_cli_goaway = true;
+                hc.cli_goaway_id = v;
             }
         }
         pos = fend;
@@ -392,7 +448,32 @@ fn h3_proc_cli_qenc(qi: i64, h: i64, qsi: i64, fin: bool) {
 fn h3_proc_cli_qdec(qi: i64, h: i64, qsi: i64, fin: bool) {
     if fin { q_close_conn_msg(qi, true, H3_CLOSED_CRITICAL_STREAM, "stream error"); return; }
     let buf = q_stream_peek(qsi);
-    if buf.len > 0 { q_stream_consume(qi, qsi, buf.len); }
+    if buf.len == 0 { return; }
+    var pos: i64 = 0;
+    while pos < buf.len {
+        let start = pos;
+        let first = buf[pos];
+        if (first & 0x80) != 0 {
+            // Section Acknowledgement (RFC 9204 §4.4.1): 7-bit prefix stream ID
+            var sid: i64 = 0;
+            let rc = qp_dec_int(buf, pos, 7, sid);
+            if rc == 0 { pos = start; break; }
+            if rc < 0 { q_close_conn_msg(qi, true, H3_QPACK_DECODER_ERROR, "stream error"); return; }
+        } else if (first & 0x40) != 0 {
+            // Stream Cancellation (RFC 9204 §4.4.2): 6-bit prefix stream ID
+            var sid: i64 = 0;
+            let rc = qp_dec_int(buf, pos, 6, sid);
+            if rc == 0 { pos = start; break; }
+            if rc < 0 { q_close_conn_msg(qi, true, H3_QPACK_DECODER_ERROR, "stream error"); return; }
+        } else {
+            // Insert Count Increment (RFC 9204 §4.4.3): 6-bit prefix, increment MUST NOT be 0
+            var inc: i64 = 0;
+            let rc = qp_dec_int(buf, pos, 6, inc);
+            if rc == 0 { pos = start; break; }
+            if rc < 0 || inc == 0 { q_close_conn_msg(qi, true, H3_QPACK_DECODER_ERROR, "stream error"); return; }
+        }
+    }
+    if pos > 0 { q_stream_consume(qi, qsi, pos); }
 }
 
 fn h3_proc_uni(qi: i64, h: i64, qsi: i64, fin: bool) {
@@ -919,12 +1000,21 @@ fn h3_decode_headers(hs: i64) {
     while pos < hb.len {
         let rc = qp_dec_field(h3_conns.items[h].qpack, ric, base, hb[..], pos, nm, vl, max_field);
         if rc < 0 {
-            // Dynamic table entry evicted or decompression failure (h3_headers.t line 444 -> DECODER_C)
-            h3_send_dec_cancel(h, h3_streams.items[hs].sid);
-            h3_streams.items[hs].cancel_sent = true;
-            q_stream_reset(qi, qsi, H3_QPACK_DECOMP_FAILED);
-            hn_conns.items[fci].err = true;
-            hn_close_request(fci, 0);
+            if rc == -2 {
+                // Evicted dynamic table entry (h3_headers.t line 444 -> DECODER_C)
+                h3_send_dec_cancel(h, h3_streams.items[hs].sid);
+                h3_streams.items[hs].cancel_sent = true;
+                q_stream_reset(qi, qsi, H3_QPACK_DECOMP_FAILED);
+                hn_conns.items[fci].err = true;
+                hn_close_request(fci, 0);
+                return;
+            }
+            // RFC 9204 §2.2.3 / §3.1 / §4.1.2: decompression failure is a connection error
+            if ric > 0 {
+                h3_send_dec_cancel(h, h3_streams.items[hs].sid);
+                h3_streams.items[hs].cancel_sent = true;
+            }
+            q_close_conn(qi, true, H3_QPACK_DECOMP_FAILED);
             return;
         }
         if h3_stream_header(hs, nm[..], vl[..]) != 0 {
@@ -965,6 +1055,7 @@ fn h3_unblock_streams(h: i64) {
         cur = st.next;
     }
     for hs in ready {
+        if !h3_conns.items[h].live || q_conns.items[h3_conns.items[h].qc].closing { break; }
         if h3_streams.items[hs].live && h3_streams.items[hs].qpack_blocked {
             h3_decode_headers(hs);
         }

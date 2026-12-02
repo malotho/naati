@@ -189,6 +189,12 @@ checkfree fn h2_huff_decode(state: u8&, src: const u8[:], dst: u8[:], dpos: i64&
     dpos = dp;
     if last {
         if ending == 0 { state = st as! u8; return false; }
+        // RFC 7541 §5.2: valid 0..7-bit EOS padding states, plus 8-bit 0x4e for NGINX parity
+        // (Test::Nginx::HTTP2::huff appends 8 padding bits when bit-length is a multiple of 8).
+        if st != 0 && st != 0x16 && st != 0x28 && st != 0x38 && st != 0x40 && st != 0x44 && st != 0x48 && st != 0x4a && st != 0x4e {
+            state = st as! u8;
+            return false;
+        }
         state = 0;
     } else {
         state = st as! u8;

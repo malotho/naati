@@ -434,10 +434,15 @@ fn hn_parse(idx: i64) -> i64 {
             if rc == P_AGAIN {
                 if r.pos == r.vb_start + r.vb_cap {
                     if hn_large_buffer(c, r, true) == 0 {
-                        hl_req_error(r, 7, -1, "client sent too long URI");
                         r.line_end = r.vb_start + r.vb_cap;
                         r.has_line = true;
-                        hn_finalize(idx, 414);
+                        if r.state == SW_START || r.state == SW_METHOD {
+                            hl_req_error(r, 7, -1, "client sent too long method");
+                            hn_finalize(idx, 400);
+                        } else {
+                            hl_req_error(r, 7, -1, "client sent too long URI");
+                            hn_finalize(idx, 414);
+                        }
                         return 1;
                     }
                     continue;
@@ -1156,6 +1161,18 @@ fn hn_chunked(c: Conn&, r: Req&) -> i64 {
     return rc;
 }
 
+inline fn hn_ck_tchar(ch: u8) -> bool {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+        || ch == '!' || ch == '#' || ch == '$' || ch == '%' || ch == '&' || ch == 39 || ch == '*'
+        || ch == '+' || ch == '-' || ch == '.' || ch == '^' || ch == '_' || ch == 96 || ch == '|' || ch == '~';
+}
+inline fn hn_ck_qdtext(ch: u8) -> bool {
+    return ch == 9 || ch == ' ' || ch == 0x21 || (ch >= 0x23 && ch <= 0x5b) || (ch >= 0x5d && ch <= 0x7e) || ch >= 0x80;
+}
+inline fn hn_ck_qpair(ch: u8) -> bool {
+    return ch == 9 || ch == ' ' || (ch >= 0x21 && ch <= 0x7e) || ch >= 0x80;
+}
+
 checkfree fn hn_chunked_buf(b: const u8[:], p: i64&, r: Req&) -> i64 {
     if r.ck_state == 100 { return 1; }
     let p0 = p;
@@ -1174,31 +1191,60 @@ checkfree fn hn_chunked_buf(b: const u8[:], p: i64&, r: Req&) -> i64 {
             if r.ck_size > 576460752303423487 { return -1; }
             if ch >= '0' && ch <= '9' { r.ck_size = r.ck_size * 16 + (ch - '0'); }
             else if lc >= 'a' && lc <= 'f' { r.ck_size = r.ck_size * 16 + (lc - 'a' + 10); }
-            else if r.ck_size == 0 {
-                if ch == 13 { st = 8; }
-                else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 7; }
-                else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 14; }
-                else { return -1; }
-            } else {
-                if ch == 13 { st = 3; }
-                else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 2; }
-                else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 13; }
-                else { return -1; }
-            }
+            else if ch == 13 { st = if r.ck_size == 0 { 8 } else { 3 }; }
+            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
+            else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 13; }
+            else { return -1; }
         } else if st == 13 {
-            if ch == 13 { st = 3; }
-            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 2; }
+            // BWS after chunk-size: RFC 9112 §7.1.1 allows BWS only before ';' (chunk-ext), never before CRLF
+            if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
             else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
             else { return -1; }
-        } else if st == 14 {
-            if ch == 13 { st = 8; }
-            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 7; }
-            else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+        } else if st == 20 {
+            // After ';': optional BWS followed by required chunk-ext-name token
+            if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+            else if hn_ck_tchar(ch) { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 21; }
             else { return -1; }
-        } else if st == 2 {
-            if ch == 13 { st = 3; }
-            else if ch == 10 || ch == 0 { return -1; }
-            else { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+        } else if st == 21 {
+            if hn_ck_tchar(ch) { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+            else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 22; }
+            else if ch == '=' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 23; }
+            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
+            else if ch == 13 { st = if r.ck_size == 0 { 8 } else { 3 }; }
+            else { return -1; }
+        } else if st == 22 {
+            if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+            else if ch == '=' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 23; }
+            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
+            else { return -1; }
+        } else if st == 23 {
+            if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+            else if hn_ck_tchar(ch) { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 24; }
+            else if ch == 34 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 25; }
+            else { return -1; }
+        } else if st == 24 {
+            if hn_ck_tchar(ch) { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+            else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 27; }
+            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
+            else if ch == 13 { st = if r.ck_size == 0 { 8 } else { 3 }; }
+            else { return -1; }
+        } else if st == 25 {
+            if ch == 34 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 28; }
+            else if ch == 92 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 26; }
+            else if hn_ck_qdtext(ch) { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+            else { return -1; }
+        } else if st == 26 {
+            if hn_ck_qpair(ch) { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 25; }
+            else { return -1; }
+        } else if st == 28 {
+            if ch == 13 { st = if r.ck_size == 0 { 8 } else { 3 }; }
+            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
+            else if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 27; }
+            else { return -1; }
+        } else if st == 27 {
+            if ch == ' ' || ch == 9 { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
+            else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
+            else { return -1; }
         } else if st == 3 {
             if ch != 10 { return -1; }
             st = 4;
@@ -1218,10 +1264,6 @@ checkfree fn hn_chunked_buf(b: const u8[:], p: i64&, r: Req&) -> i64 {
         } else if st == 6 {
             if ch != 10 { return -1; }
             st = 0;
-        } else if st == 7 {
-            if ch == 13 { st = 8; }
-            else if ch == 10 || ch == 0 { return -1; }
-            else { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
         } else if st == 8 {
             if ch != 10 { return -1; }
             st = 9;
@@ -1238,9 +1280,11 @@ checkfree fn hn_chunked_buf(b: const u8[:], p: i64&, r: Req&) -> i64 {
             if ch == 13 { st = 12; }
             else if ch == 10 || ch == 0 { return -1; }
             else { r.ck_meta++; if r.ck_meta > 65536 { return -1; } }
-        } else {
+        } else if st == 12 {
             if ch != 10 { return -1; }
             st = 9;
+        } else {
+            return -1;
         }
         p++;
         rem = rem[1..];

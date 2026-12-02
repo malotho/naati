@@ -158,6 +158,12 @@ fn qp_get_dyn(t: QPackTab&, abs_idx: i64, name: u8[>..<]&, val: u8[>..<]&, want_
     return true;
 }
 
+// 1 ok, -2 evicted dynamic entry, -1 invalid/non-existent entry.
+fn qp_get_dyn_rc(t: QPackTab&, abs_idx: i64, name: u8[>..<]&, val: u8[>..<]&, want_val: bool) -> i64 {
+    if t.on && abs_idx >= 0 && abs_idx < t.dropped && t.dropped > 0 { return -2; }
+    return if qp_get_dyn(t, abs_idx, name, val, want_val) { 1 } else { -1 };
+}
+
 // ---- Prefix integer & string decoding (RFC 7541 §5.1 / RFC 9204 §4.1) ----
 // Returns 1 ok, 0 incomplete (need more bytes), -1 error.
 fn qp_dec_int(b: const u8[:], pos: i64&, prefix_bits: i64, val: i64&) -> i64 {
@@ -336,7 +342,7 @@ fn qp_dec_field(t: QPackTab&, ric: i64, base: i64, b: const u8[:], pos: i64&,
         }
         let abs_idx = base - 1 - idx;
         if abs_idx < 0 || abs_idx >= ric { return -1; }
-        return if qp_get_dyn(t, abs_idx, name, val, true) { 1 } else { -1 };
+        return qp_get_dyn_rc(t, abs_idx, name, val, true);
     }
     if (first & 0x40) != 0 {
         // 01NTxxxx: Literal Field Line With Name Reference
@@ -349,7 +355,8 @@ fn qp_dec_field(t: QPackTab&, ric: i64, base: i64, b: const u8[:], pos: i64&,
         } else {
             let abs_idx = base - 1 - idx;
             if abs_idx < 0 || abs_idx >= ric { return -1; }
-            if !qp_get_dyn(t, abs_idx, name, val, false) { return -1; }
+            let drc = qp_get_dyn_rc(t, abs_idx, name, val, false);
+            if drc < 0 { return drc; }
         }
         if qp_dec_str(b, pos, 0x80, 7, val, max_len) != 1 { return -1; }
         return 1;
@@ -366,14 +373,15 @@ fn qp_dec_field(t: QPackTab&, ric: i64, base: i64, b: const u8[:], pos: i64&,
         if qp_dec_int(b, pos, 4, idx) != 1 { return -1; }
         let abs_idx = base + idx;
         if abs_idx < 0 || abs_idx >= ric { return -1; }
-        return if qp_get_dyn(t, abs_idx, name, val, true) { 1 } else { -1 };
+        return qp_get_dyn_rc(t, abs_idx, name, val, true);
     }
     // 0000Nxxx: Literal Field Line With Post-Base Name Reference
     var idx: i64 = 0;
     if qp_dec_int(b, pos, 3, idx) != 1 { return -1; }
     let abs_idx = base + idx;
     if abs_idx < 0 || abs_idx >= ric { return -1; }
-    if !qp_get_dyn(t, abs_idx, name, val, false) { return -1; }
+    let drc = qp_get_dyn_rc(t, abs_idx, name, val, false);
+    if drc < 0 { return drc; }
     if qp_dec_str(b, pos, 0x80, 7, val, max_len) != 1 { return -1; }
     return 1;
 }

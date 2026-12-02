@@ -331,12 +331,16 @@ fn hx_request_header(r: Req&) -> i64 {
             hl_req_error(r, 7, -1, "client sent HTTP/1.0 request with \"Transfer-Encoding\" header");
             return 400;
         }
+        if r.h_clen.off >= 0 {
+            hl_req_error(r, 7, -1, "client sent \"Content-Length\" and \"Transfer-Encoding\" headers at the same time");
+            return 400;
+        }
         let te = rq_hv(r, r.chunked_hv);
+        if te.len == 0 {
+            hl_req_error(r, 7, -1, "client sent empty \"Transfer-Encoding\" header");
+            return 400;
+        }
         if te.len == 7 && hp_ieq(te, "chunked") {
-            if r.h_clen.off >= 0 {
-                hl_req_error(r, 7, -1, "client sent \"Content-Length\" and \"Transfer-Encoding\" headers at the same time");
-                return 400;
-            }
             r.chunked = true;
         } else {
             hl_req_error(r, 7, -1, str("client sent unknown \"Transfer-Encoding\": \"", te, "\""));
