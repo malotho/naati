@@ -1327,12 +1327,13 @@ fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
         var ref_s: i64 = -1; var ref_e: i64 = -1;
         var hdr_cnt: i64 = 0;
         var ae_br = false;
+        var ae_gz = false;
         var want_close = false;
         var next_pos: i64 = 0;
-        if pf_scan_h1_get(rx, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, want_close, next_pos) == 0 {
+        if pf_scan_h1_get(rx, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, ae_gz, want_close, next_pos) == 0 {
             break;
         }
-        let slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, rx[host_s..host_e], rx[uri_s..uri_e]);
+        let slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, rx[host_s..host_e], rx[uri_s..uri_e]);
         if slot < 0 { break; }
         let s = slot & 255;
         let m .= pf_fr_meta[s];
@@ -1351,7 +1352,7 @@ fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
             let co: i64 = m.h1_conn_off;
             if co <= 0 || co + 24 > hw { break; }
             let wlen = (if m.h1_has_body { hw } else { hw + m.body_len }) - 5;
-            if wlen <= 0 { break; }
+            if wlen <= 0 || wlen > UR_TX_SZ_G { break; }
             let room = if tx_slot >= 0 { tx_avail - tx_written } else { 0 };
             if room < wlen {
                 if tx_written > 0 {
@@ -1389,6 +1390,7 @@ fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
             break;
         }
         let wlen = if m.h1_has_body { hw } else { hw + m.body_len };
+        if wlen > UR_TX_SZ_G { break; }
         // Count consecutive identical pipelined requests in this buffer (zero-alloc 8B word compare).
         var rep: i64 = 1;
         var scan_p = next_pos;
@@ -1617,14 +1619,15 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         var ref_s: i64 = -1; var ref_e: i64 = -1;
         var hdr_cnt: i64 = 0;
         var ae_br = false;
+        var ae_gz = false;
         var want_close = false;
         var next_pos: i64 = 0;
         let ib = hn_mem.items[ib_base..ib_base + n];
-        if pf_scan_h1_get(ib, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, want_close, next_pos) == 0 {
+        if pf_scan_h1_get(ib, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, ae_gz, want_close, next_pos) == 0 {
             break;
         }
         if want_close { break; }
-        let slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ib[host_s..host_e], ib[uri_s..uri_e]);
+        let slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, ib[host_s..host_e], ib[uri_s..uri_e]);
         if slot < 0 { break; }
         let s = slot & 255;
         let m .= pf_fr_meta[s];
@@ -1637,15 +1640,19 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         let h1 .= pf_fr_h1[s];
         let hw = h1.wire.len;
         let wlen = if m.h1_has_body { hw } else { hw + m.body_len };
-        if wlen > rmax { break; }
+        if wlen > rmax {
+            if wlen > 120000 || !tl_fast_can_fit(c.t13, wlen) { break; }
+        }
         // Count consecutive identical pipelined requests so we coalesce them into one TLS 1.3 record.
         var rep: i64 = 1;
-        var scan_p = next_pos;
-        let first_req = ib[pos..next_pos];
-        let max_rep = rmax / wlen;
-        while rep < ka_rem && rep < max_rep && scan_p + rlen <= n && pf_eq(ib[scan_p..scan_p + rlen], first_req) {
-            rep++;
-            scan_p += rlen;
+        if wlen <= rmax {
+            var scan_p = next_pos;
+            let first_req = ib[pos..next_pos];
+            let max_rep = rmax / wlen;
+            while rep < ka_rem && rep < max_rep && scan_p + rlen <= n && pf_eq(ib[scan_p..scan_p + rlen], first_req) {
+                rep++;
+                scan_p += rlen;
+            }
         }
         var w: i64 = 0;
         let total_b = rep * wlen;

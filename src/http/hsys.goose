@@ -45,6 +45,7 @@ extern fn sio_udp_socket() -> i32;
 extern fn sio_recvfrom(fd: i32, buf: u8[:], peer: u8[:]) -> i64;
 extern fn sio_sendto(fd: i32, buf: const u8[:], peer: const u8[:]) -> i64;
 extern fn sio_recvmmsg(fd: i32, bufs: u8[:], stride: i64, peers: u8[:], lens: i32[:], max_n: i32) -> i32;
-extern fn sio_sendmmsg(fd: i32, bufs: const u8[:], stride: i64, peers: const u8[:], lens: const i32[:], n: i32) -> i32;
+extern fn sio_sendmmsg(fd: i32, bufs: const u8[:], offs: const i32[:], peers: const u8[:], lens: const i32[:], n: i32) -> i32;
 extern fn sio_send_gso(fd: i32, buf: const u8[:], seg_size: i32, peer: const u8[:]) -> i64;
+extern fn sio_udp_df(fd: i32) -> i32;
 extern fn sio_peek(fd: i32, buf: u8[:]) -> i64;

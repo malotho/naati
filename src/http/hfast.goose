@@ -16,7 +16,7 @@ import http.h3qpack;
 let PF_FR_N: i64 = 256;
 let PF_FR_MASK: u64 = 255;
 let PF_FR_INLINE_MAX: i64 = 1536;
-let PF_FR_STATIC_MAX: i64 = 32768;
+let PF_FR_STATIC_MAX: i64 = 262144;
 
 // Exact 256-byte (1 << 8) hot metadata slot: all fields naturally aligned under Goose's packed struct layout.
 struct PfFastMeta {
@@ -53,10 +53,12 @@ struct PfFastMeta {
     h2_allowed: bool = false,
     h3_ok: bool = false,
     h3_allowed: bool = false,
-    enc: u8 = 0,               // 0 identity / brotli_static always, 1 brotli_static on (Accept-Encoding: br)
+    enc: u8 = 0,               // 0 identity / *_static always, 1 brotli_static on (br), 2 gzip_static on (gzip)
     h1_conn_off: i32 = 0,      // byte offset of "Connection: keep-alive\r\n" (24 B) in pf_fr_h1[slot].wire
     lingering_close: u8 = 1,   // L.lingering_close (0 off, 1 on, 2 always)
-    rsv_pad: u8[3] = [0; 3],
+    chk_precomp: u8 = 0,       // bit 0: verify <base>.br absent; bit 1: verify <base>.gz absent
+    deny_ae: u8 = 0,           // bit 0: skip slot if client accepts br; bit 1: skip slot if client accepts gzip
+    chk_flags: u8 = 0,         // bit 0: cached path ends with ".gz" (strip 3 bytes before checking ".br")
     rsv_tail: u64[4] = [0; 4],
 }
 
@@ -95,6 +97,7 @@ var pf_fr_h2: PfFastH2[256] = [PfFastH2 {}; 256];
 var pf_fr_h3: PfFastH3[256] = [PfFastH3 {}; 256];
 var pf_fr_count: i64 = 0;
 var pf_fr_br_count: i64 = 0;
+var pf_fr_gz_count: i64 = 0;
 var pf_fr_gen: u64 = 1;
 
 // Shared 1-second HPACK/QPACK-encoded Date header blocks.
@@ -103,11 +106,13 @@ var pf_h2_date_hp: u8[..48] = [];
 var pf_h3_date_sec: i64 = -1;
 var pf_h3_date_qp: u8[..48] = [];
 var pf_h2_tmp: u8[>..<] = [];
+var pf_chk_path: u8[>..<] = [];
 
 fn pf_fr_clear() {
     for i in PF_FR_N { pf_fr_meta[i].valid = false; }
     pf_fr_count = 0;
     pf_fr_br_count = 0;
+    pf_fr_gz_count = 0;
     pf_fr_gen++;
     pf_h2_date_sec = -1;
     pf_h3_date_sec = -1;
@@ -182,6 +187,9 @@ fn pf_fr_fill_common(slot: i64, h: u64, addr: i64, ssl_srv: i64, enc: u8, srv: i
     m.ka_time = L.ka_time;
     m.ka_disable = L.ka_disable as! i32;
     m.lingering_close = L.lingering_close as! u8;
+    m.chk_precomp = 0;
+    m.deny_ae = 0;
+    m.chk_flags = 0;
     m.h1_conn_off = 0;
     m.chb_size = if S.chb_size > 2147483647 { 2147483647 } else { S.chb_size as! i32 };
     m.max_headers = if S.max_headers > 2147483647 { 2147483647 } else { S.max_headers as! i32 };
@@ -218,9 +226,10 @@ fn pf_fr_put_ret(addr: i64, ssl_srv: i64, srv: i64, loc: i64, host: const u8[:],
     let slot = (h & PF_FR_MASK) as! i64;
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
-    let was_br = m.valid && m.enc == 1;
+    let was_enc = if m.valid { m.enc } else { 0 };
     pf_fr_fill_common(slot, h, addr, ssl_srv, 0, srv, loc, host, uri);
-    if was_br && pf_fr_br_count > 0 { pf_fr_br_count--; }
+    if was_enc == 1 && pf_fr_br_count > 0 { pf_fr_br_count--; }
+    else if was_enc == 2 && pf_fr_gz_count > 0 { pf_fr_gz_count--; }
     m.kind = 1;
     m.fc_ent = -1;
     m.body_off = L.fast_ret_body.off;
@@ -274,7 +283,8 @@ fn pf_fr_put_ret(addr: i64, ssl_srv: i64, srv: i64, loc: i64, host: const u8[:],
     if !was_valid { pf_fr_count++; }
 }
 
-fn pf_fr_put_static(addr: i64, ssl_srv: i64, srv: i64, loc: i64, ent: i64, host: const u8[:], uri: const u8[:]) {
+fn pf_fr_put_static(addr: i64, ssl_srv: i64, srv: i64, loc: i64, ent: i64, host: const u8[:], uri: const u8[:],
+                    chk_precomp: u8, deny_ae: u8) {
     if !pf_fr_clean_key(host, uri) || ent < 0 || ent >= fc_ents.len { return; }
     let fe .= fc_ents[ent];
     if !fe.live || fe.st.size > PF_FR_STATIC_MAX || fe.ct_loc != loc { return; }
@@ -283,9 +293,12 @@ fn pf_fr_put_static(addr: i64, ssl_srv: i64, srv: i64, loc: i64, ent: i64, host:
     let slot = (h & PF_FR_MASK) as! i64;
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
-    let was_br = m.valid && m.enc == 1;
+    let was_enc = if m.valid { m.enc } else { 0 };
     pf_fr_fill_common(slot, h, addr, ssl_srv, 0, srv, loc, host, uri);
-    if was_br && pf_fr_br_count > 0 { pf_fr_br_count--; }
+    if was_enc == 1 && pf_fr_br_count > 0 { pf_fr_br_count--; }
+    else if was_enc == 2 && pf_fr_gz_count > 0 { pf_fr_gz_count--; }
+    m.chk_precomp = chk_precomp;
+    m.deny_ae = deny_ae;
     m.kind = 2;
     m.fc_ent = ent as! i32;
     m.fc_h = fe.h;
@@ -364,9 +377,12 @@ fn pf_fr_put_static(addr: i64, ssl_srv: i64, srv: i64, loc: i64, ent: i64, host:
     if !was_valid { pf_fr_count++; }
 }
 
-// Populates a precompressed .br fast-response slot for H1, H2, and H3 (enc=1 for brotli_static on, enc=0 for always).
-fn pf_fr_put_static_br(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, ent: i64,
-                       host: const u8[:], uri: const u8[:], ct: const u8[:], emit_vary: bool) {
+// Populates a precompressed .br or .gz fast-response slot for H1, H2, and H3
+// (enc=1 for brotli_static on, enc=2 for gzip_static on, enc=0 for *_static always).
+fn pf_fr_put_static_enc(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, ent: i64,
+                        host: const u8[:], uri: const u8[:], ct: const u8[:], emit_vary: bool,
+                        ce_tok: const u8[:], ce_qidx: i64,
+                        chk_precomp: u8, deny_ae: u8, chk_flags: u8) {
     if !pf_fr_clean_key(host, uri) || ent < 0 || ent >= fc_ents.len || ct.len == 0 || ct.len > 48 || !no_crlf_nul(ct) { return; }
     let fe .= fc_ents[ent];
     if !fe.live || fe.st.size > PF_FR_STATIC_MAX { return; }
@@ -375,10 +391,15 @@ fn pf_fr_put_static_br(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, ent
     let slot = (h & PF_FR_MASK) as! i64;
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
-    let was_br = m.valid && m.enc == 1;
+    let was_enc = if m.valid { m.enc } else { 0 };
     pf_fr_fill_common(slot, h, addr, ssl_srv, enc, srv, loc, host, uri);
-    if was_br && enc != 1 && pf_fr_br_count > 0 { pf_fr_br_count--; }
-    else if !was_br && enc == 1 { pf_fr_br_count++; }
+    if was_enc == 1 && enc != 1 && pf_fr_br_count > 0 { pf_fr_br_count--; }
+    else if was_enc != 1 && enc == 1 { pf_fr_br_count++; }
+    if was_enc == 2 && enc != 2 && pf_fr_gz_count > 0 { pf_fr_gz_count--; }
+    else if was_enc != 2 && enc == 2 { pf_fr_gz_count++; }
+    m.chk_precomp = chk_precomp;
+    m.deny_ae = deny_ae;
+    m.chk_flags = chk_flags;
     m.kind = 2;
     m.fc_ent = ent as! i32;
     m.fc_h = fe.h;
@@ -401,7 +422,9 @@ fn pf_fr_put_static_br(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, ent
     h1.wire.append("Connection: keep-alive\r\n");
     if emit_vary { h1.wire.append("Vary: Accept-Encoding\r\n"); }
     if L.etag { h1.wire.append(fe.h1_et[..]); }
-    h1.wire.append("Content-Encoding: br\r\n");
+    h1.wire.append("Content-Encoding: ");
+    h1.wire.append(ce_tok);
+    h1.wire.append("\r\n");
     if L.max_ranges != 0 { h1.wire.append("Accept-Ranges: bytes\r\n"); }
     h1.wire.append("\r\n");
     m.h1_hdr_len = h1.wire.len as! i32;
@@ -413,7 +436,7 @@ fn pf_fr_put_static_br(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, ent
     }
     var cl: u8[>..] = [];
     format(cl, fe.st.size);
-    // H2 HPACK suffix: Content-Type + Content-Length + Last-Modified + [Vary] + [ETag] + Content-Encoding: br + [Accept-Ranges]
+    // H2 HPACK suffix: Content-Type + Content-Length + Last-Modified + [Vary] + [ETag] + Content-Encoding + [Accept-Ranges]
     pf_h2_tmp.clear();
     pf_h2_tmp.push(64 + 31);
     h2_string_encode(pf_h2_tmp, ct, false);
@@ -432,7 +455,7 @@ fn pf_fr_put_static_br(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, ent
         h2_string_encode(pf_h2_tmp, fe.et[..], false);
     }
     pf_h2_tmp.push(64 + 26);
-    h2_string_encode(pf_h2_tmp, "br", false);
+    h2_string_encode(pf_h2_tmp, ce_tok, false);
     if L.max_ranges != 0 {
         pf_h2_tmp.push(0);
         h2_string_encode(pf_h2_tmp, "Accept-Ranges", true);
@@ -447,14 +470,14 @@ fn pf_fr_put_static_br(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, ent
         m.h2_ok = false;
     }
     // H3 QPACK suffix: Content-Type (44) + Content-Length (4) + Last-Modified (10) + [Vary (59)] + [ETag]
-    // + static indexed 42 ("content-encoding: br") + [Accept-Ranges]
+    // + static indexed ce_qidx (42="br", 43="gzip") + [Accept-Ranges]
     pf_h2_tmp.clear();
     qp_enc_name_ref(pf_h2_tmp, 44, ct);
     if fe.st.size == 0 { qp_enc_indexed(pf_h2_tmp, 4); } else { qp_enc_name_ref(pf_h2_tmp, 4, cl); }
     qp_enc_name_ref(pf_h2_tmp, 10, fe.lm[..]);
     if emit_vary { qp_enc_indexed(pf_h2_tmp, 59); }
     if L.etag { qp_enc_literal(pf_h2_tmp, "ETag", fe.et[..]); }
-    qp_enc_indexed(pf_h2_tmp, 42);
+    qp_enc_indexed(pf_h2_tmp, ce_qidx);
     if L.max_ranges != 0 { qp_enc_literal(pf_h2_tmp, "Accept-Ranges", "bytes"); }
     var h3e .= pf_fr_h3[slot];
     if pf_h2_tmp.len <= 192 {
@@ -476,8 +499,8 @@ checkfree inline fn pf_fr_meta_match(h: u64, addr: i64, ssl_srv: i64, enc: u8) -
     return slot;
 }
 
-// Single-hash lookup for enc=1 (.br) then enc=0 (identity/always) — out-of-line to avoid 4x hash_fast2 I-cache bloat.
-fn pf_fr_lookup_enc(addr: i64, ssl_srv: i64, ae_br: bool, host: const u8[:], uri: const u8[:]) -> i64 {
+// Single-hash lookup for enc=1 (.br), enc=2 (.gz), then enc=0 (identity/always) — out-of-line to avoid I-cache bloat.
+fn pf_fr_lookup_enc(addr: i64, ssl_srv: i64, ae_br: bool, ae_gz: bool, host: const u8[:], uri: const u8[:]) -> i64 {
     if pf_fr_count == 0 { return -1; }
     let base = pf_fr_base_hash(addr, ssl_srv, host, uri);
     if ae_br && pf_fr_br_count > 0 {
@@ -488,36 +511,83 @@ fn pf_fr_lookup_enc(addr: i64, ssl_srv: i64, ae_br: bool, host: const u8[:], uri
             if k1.uri[..] == uri && k1.host[..] == host { return s1; }
         }
     }
+    if ae_gz && pf_fr_gz_count > 0 {
+        let h2 = hash_fast_mix(base, 2);
+        let s2 = pf_fr_meta_match(h2, addr, ssl_srv, 2);
+        if s2 >= 0 {
+            let m2 .= pf_fr_meta[s2 & 255];
+            if !((m2.deny_ae & 1) != 0 && ae_br) {
+                let k2 .= pf_fr_key[s2 & 255];
+                if k2.uri[..] == uri && k2.host[..] == host { return s2; }
+            }
+        }
+    }
     let s0 = pf_fr_meta_match(base, addr, ssl_srv, 0);
     if s0 < 0 { return -1; }
+    let m0 .= pf_fr_meta[s0 & 255];
+    if ((m0.deny_ae & 1) != 0 && ae_br) || ((m0.deny_ae & 2) != 0 && ae_gz) { return -1; }
     let k0 .= pf_fr_key[s0 & 255];
     if k0.uri[..] != uri || k0.host[..] != host { return -1; }
     return s0;
+}
+
+// Returns true iff <base><suf> does not exist on disk (uses per-tick pf_stat_get cache).
+fn pf_fr_check_absent(base: const u8[:], suf: const u8[:]) -> bool {
+    pf_chk_path.clear();
+    pf_chk_path.append(base);
+    pf_chk_path.append(suf);
+    var st = hf_stat0();
+    if pf_stat_get(pf_chk_path[..], st) { return false; }
+    if io_stat(pf_chk_path[..], st) == 0 {
+        pf_stat_put(pf_chk_path[..], st);
+        return false;
+    }
+    return true;
+}
+
+// Invalidates a cached slot while keeping pf_fr_count / pf_fr_br_count / pf_fr_gz_count exact.
+fn pf_fr_invalidate(s: i64) {
+    var m .= pf_fr_meta[s];
+    if !m.valid { return; }
+    m.valid = false;
+    if pf_fr_count > 0 { pf_fr_count--; }
+    if m.enc == 1 && pf_fr_br_count > 0 { pf_fr_br_count--; }
+    else if m.enc == 2 && pf_fr_gz_count > 0 { pf_fr_gz_count--; }
+}
+
+// Shared per-tick static-file stat & precompressed-twin absence check for pf_fr_validate_{h1,h2,h3}_slow.
+fn pf_fr_validate_static_slow(s: i64) -> bool {
+    var m .= pf_fr_meta[s];
+    if m.fc_ent < 0 || m.fc_ent >= fc_ents.len { pf_fr_invalidate(s); return false; }
+    let fe .= fc_ents[m.fc_ent];
+    if !fe.live || fe.h != m.fc_h || fe.plen != m.fc_plen || !hf_same(fe.st, m.fc_st) {
+        pf_fr_invalidate(s);
+        return false;
+    }
+    if m.checked_tick != ht_ticks || m.checked_gen != pf_stat_gen {
+        let path = fc_data.items[fe.off + fe.cap - fe.plen..fe.off + fe.cap];
+        var st = hf_stat0();
+        if !pf_stat_get(path, st) {
+            if io_stat(path, st) != 0 { pf_fr_invalidate(s); return false; }
+            pf_stat_put(path, st);
+        }
+        if !hf_same(fe.st, st) { pf_fr_invalidate(s); return false; }
+        if m.chk_precomp != 0 {
+            let base = if (m.chk_flags & 1) != 0 && path.len > 3 { path[..path.len - 3] } else { path };
+            if (m.chk_precomp & 1) != 0 && !pf_fr_check_absent(base, ".br") { pf_fr_invalidate(s); return false; }
+            if (m.chk_precomp & 2) != 0 && !pf_fr_check_absent(base, ".gz") { pf_fr_invalidate(s); return false; }
+        }
+        m.checked_tick = ht_ticks;
+        m.checked_gen = pf_stat_gen;
+    }
+    return true;
 }
 
 // Slow path for pf_fr_validate_h1: static stat check (at most 1/tick) and 1s H1 Date refresh.
 fn pf_fr_validate_h1_slow(slot: i64) -> bool {
     let s = slot & 255;
     var m .= pf_fr_meta[s];
-    if m.kind == 2 {
-        if m.fc_ent < 0 || m.fc_ent >= fc_ents.len { m.valid = false; return false; }
-        let fe .= fc_ents[m.fc_ent];
-        if !fe.live || fe.h != m.fc_h || fe.plen != m.fc_plen || !hf_same(fe.st, m.fc_st) {
-            m.valid = false;
-            return false;
-        }
-        if m.checked_tick != ht_ticks || m.checked_gen != pf_stat_gen {
-            let path = fc_data.items[fe.off + fe.cap - fe.plen..fe.off + fe.cap];
-            var st = hf_stat0();
-            if !pf_stat_get(path, st) {
-                if io_stat(path, st) != 0 { m.valid = false; return false; }
-                pf_stat_put(path, st);
-            }
-            if !hf_same(fe.st, st) { m.valid = false; return false; }
-            m.checked_tick = ht_ticks;
-            m.checked_gen = pf_stat_gen;
-        }
-    }
+    if m.kind == 2 && !pf_fr_validate_static_slow(s) { return false; }
     if m.h1_date_sec != ht_sec {
         let doff: i64 = m.h1_date_off;
         pf_fr_h1[s].wire[doff..doff + 29].move_from(ht_http[..]);
@@ -544,25 +614,7 @@ fn pf_fr_validate_h2_slow(slot: i64) -> bool {
     let s = slot & 255;
     var m .= pf_fr_meta[s];
     if !m.h2_ok { return false; }
-    if m.kind == 2 {
-        if m.fc_ent < 0 || m.fc_ent >= fc_ents.len { m.valid = false; return false; }
-        let fe .= fc_ents[m.fc_ent];
-        if !fe.live || fe.h != m.fc_h || fe.plen != m.fc_plen || !hf_same(fe.st, m.fc_st) {
-            m.valid = false;
-            return false;
-        }
-        if m.checked_tick != ht_ticks || m.checked_gen != pf_stat_gen {
-            let path = fc_data.items[fe.off + fe.cap - fe.plen..fe.off + fe.cap];
-            var st = hf_stat0();
-            if !pf_stat_get(path, st) {
-                if io_stat(path, st) != 0 { m.valid = false; return false; }
-                pf_stat_put(path, st);
-            }
-            if !hf_same(fe.st, st) { m.valid = false; return false; }
-            m.checked_tick = ht_ticks;
-            m.checked_gen = pf_stat_gen;
-        }
-    }
+    if m.kind == 2 && !pf_fr_validate_static_slow(s) { return false; }
     if m.h2_date_sec != ht_sec {
         pf_fr_ensure_h2_date();
         var h2e .= pf_fr_h2[s];
@@ -596,25 +648,7 @@ fn pf_fr_validate_h3_slow(slot: i64) -> bool {
     let s = slot & 255;
     var m .= pf_fr_meta[s];
     if !m.h3_ok { return false; }
-    if m.kind == 2 {
-        if m.fc_ent < 0 || m.fc_ent >= fc_ents.len { m.valid = false; return false; }
-        let fe .= fc_ents[m.fc_ent];
-        if !fe.live || fe.h != m.fc_h || fe.plen != m.fc_plen || !hf_same(fe.st, m.fc_st) {
-            m.valid = false;
-            return false;
-        }
-        if m.checked_tick != ht_ticks || m.checked_gen != pf_stat_gen {
-            let path = fc_data.items[fe.off + fe.cap - fe.plen..fe.off + fe.cap];
-            var st = hf_stat0();
-            if !pf_stat_get(path, st) {
-                if io_stat(path, st) != 0 { m.valid = false; return false; }
-                pf_stat_put(path, st);
-            }
-            if !hf_same(fe.st, st) { m.valid = false; return false; }
-            m.checked_tick = ht_ticks;
-            m.checked_gen = pf_stat_gen;
-        }
-    }
+    if m.kind == 2 && !pf_fr_validate_static_slow(s) { return false; }
     if m.h3_date_sec != ht_sec {
         pf_fr_ensure_h3_date();
         var h3e .= pf_fr_h3[s];
@@ -707,25 +741,36 @@ checkfree inline fn pf_write_h1_close(out: u8[:], wire: const u8[:], co: i64, bo
     }
 }
 
-// Strict RFC 9110 Accept-Encoding token check for "br" (case-insensitive, rejects q=0 and malformed weights/tokens).
-checkfree inline fn pf_ae_has_br(v: const u8[:]) -> bool {
+// Strict RFC 9110 Accept-Encoding token scan for "br" and "gzip" (case-insensitive, rejects q=0 and malformed weights).
+checkfree inline fn pf_ae_scan(v: const u8[:], has_br: bool&, has_gz: bool&) {
     var i: i64 = 0;
     while i < v.len {
         while i < v.len && (v[i] == ' ' || v[i] == 9 || v[i] == ',') { i++; }
         var tlen: i64 = 0;
         var c0: u8 = 0;
         var c1: u8 = 0;
+        var c2: u8 = 0;
+        var c3: u8 = 0;
         while i < v.len {
             let ch = v[i];
             if ch == ',' || ch == ';' || ch == ' ' || ch == 9 { break; }
-            if tlen == 0 { c0 = ch; } else if tlen == 1 { c1 = ch; }
+            if tlen == 0 { c0 = ch; }
+            else if tlen == 1 { c1 = ch; }
+            else if tlen == 2 { c2 = ch; }
+            else if tlen == 3 { c3 = ch; }
             tlen++;
             i++;
         }
-        var ok = tlen == 2 && (c0 | 32) == 'b' && (c1 | 32) == 'r';
+        let is_br = tlen == 2 && (c0 | 32) == 'b' && (c1 | 32) == 'r';
+        let is_gz = tlen == 4 && (c0 | 32) == 'g' && (c1 | 32) == 'z' && (c2 | 32) == 'i' && (c3 | 32) == 'p';
+        var ok = is_br || is_gz;
         if ok {
             while i < v.len && (v[i] == ' ' || v[i] == 9) { i++; }
-            if i >= v.len || v[i] == ',' { return true; }
+            if i >= v.len || v[i] == ',' {
+                if is_br { has_br = true; } else { has_gz = true; }
+                if has_br && has_gz { return; }
+                continue;
+            }
             if v[i] != ';' {
                 ok = false;
             } else {
@@ -780,11 +825,20 @@ checkfree inline fn pf_ae_has_br(v: const u8[:]) -> bool {
                     ok = false;
                 }
             }
-            if ok { return true; }
+            if ok {
+                if is_br { has_br = true; } else { has_gz = true; }
+                if has_br && has_gz { return; }
+            }
         }
         while i < v.len && v[i] != ',' { i++; }
     }
-    return false;
+}
+
+checkfree inline fn pf_ae_has_br(v: const u8[:]) -> bool {
+    var has_br = false;
+    var has_gz = false;
+    pf_ae_scan(v, has_br, has_gz);
+    return has_br;
 }
 
 // Zero-copy, checkfree inline HTTP/1.1 clean-GET scanner with strict header whitelist.
@@ -796,6 +850,7 @@ checkfree inline fn pf_scan_h1_get(buf: const u8[:], pos: i64,
                             ref_s: i64&, ref_e: i64&,
                             hdr_cnt: i64&,
                             ae_br: bool&,
+                            ae_gz: bool&,
                             want_close: bool&,
                             next_pos: i64&) -> i64 {
     if pos < 0 || pos >= buf.len { return 0; }
@@ -832,6 +887,7 @@ checkfree inline fn pf_scan_h1_get(buf: const u8[:], pos: i64,
     var hdrs: i64 = 0;
     var got_ae = false;
     var has_br = false;
+    var has_gz = false;
     var got_conn = false;
     var req_close = false;
     loop {
@@ -848,6 +904,7 @@ checkfree inline fn pf_scan_h1_get(buf: const u8[:], pos: i64,
             ref_e = if re >= 0 { pos + re } else { -1 };
             hdr_cnt = hdrs;
             ae_br = has_br;
+            ae_gz = has_gz;
             want_close = req_close;
             next_pos = pos + p + 2;
             return 1;
@@ -904,9 +961,9 @@ checkfree inline fn pf_scan_h1_get(buf: const u8[:], pos: i64,
         } else if nlen == 15 && pf_ascii_eq_ci(name, "accept-encoding") {
             if got_ae { return 0; }
             got_ae = true;
-            if ve > vs && ve <= b.len && pf_ae_has_br(b[vs..ve]) { has_br = true; }
+            if ve > vs && ve <= b.len { pf_ae_scan(b[vs..ve], has_br, has_gz); }
         } else if nlen == 15 && pf_ascii_eq_ci(name, "accept-language") {
-            // Harmless when !gz_on && gzs == 0 && !gunzip && cs_charset < 0
+            // Harmless when !gz_on && !gunzip && cs_charset < 0
         } else {
             return 0;
         }

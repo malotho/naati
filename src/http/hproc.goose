@@ -821,12 +821,22 @@ fn hx_static(r: Req&) -> i64 {
                     h3_header_filter(r);
                 }
                 ho_file_body(r, f);
-                if L.fast_cacheable && L.brs == 0 && L.rw_start < 0 && !L.root_vars && r.ch == 0 && f.size <= PF_FR_STATIC_MAX
+                if L.fast_cacheable && L.rw_start < 0 && !L.root_vars && r.ch == 0 && f.size <= PF_FR_STATIC_MAX
                     && !r.internal && !r.uri_changed && !r.error_page && r.args.len == 0
                     && r.host_end < 0 && !r.complex_uri && !r.quoted_uri && !r.empty_path_in_uri && r.h_host.off >= 0
                     && r.http_version >= 1001 {
+                    var chk_precomp: u8 = 0;
+                    var deny_ae: u8 = 0;
+                    if L.brs != 0 { chk_precomp = chk_precomp | 1; }
+                    if L.gzs == 2 || (L.gzs == 1 && (r.gzip_ok || L.gz_vary)) {
+                        chk_precomp = chk_precomp | 2;
+                    } else if L.gzs == 1 {
+                        if pf_fr_check_absent(path, ".gz") { chk_precomp = chk_precomp | 2; }
+                        else { deny_ae = deny_ae | 2; }
+                    }
                     let c .= rc_of(r);
-                    pf_fr_put_static(c.addr, c.ssl_srv, r.srv, r.loc, f.ent, rq_hv(r, r.h_host), rq_s(r, r.uri));
+                    pf_fr_put_static(c.addr, c.ssl_srv, r.srv, r.loc, f.ent, rq_hv(r, r.h_host), rq_s(r, r.uri),
+                                     chk_precomp, deny_ae);
                 }
                 return RC_OK;
             }

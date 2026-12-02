@@ -82,19 +82,30 @@ gs_i32 sio_recvmmsg(gs_i32 fd, sl_u8 bufs, gs_i64 stride, sl_u8 peers, sl_i32 le
     }
     return (gs_i32)r;
 }
-/* Batched UDP send via sendmmsg (up to 32 datagrams in one syscall). Returns count >= 0, or -errno. */
-gs_i32 sio_sendmmsg(gs_i32 fd, sl_u8 bufs, gs_i64 stride, sl_u8 peers, sl_i32 lens, gs_i32 n) {
-    if (n <= 0 || stride <= 0) return 0;
+/* Sets IP_MTU_DISCOVER=IP_PMTUDISC_DO on a UDP socket so DPLPMTUD probes never silently fragment. */
+gs_i32 sio_udp_df(gs_i32 fd) {
+#ifdef IP_MTU_DISCOVER
+    int v = IP_PMTUDISC_DO;
+    return setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &v, sizeof v) < 0 ? -errno : 0;
+#else
+    (void)fd;
+    return 0;
+#endif
+}
+/* Batched UDP send via sendmmsg (up to 32 packed datagrams in one syscall). Returns count >= 0, or -errno. */
+gs_i32 sio_sendmmsg(gs_i32 fd, sl_u8 bufs, sl_i32 offs, sl_u8 peers, sl_i32 lens, gs_i32 n) {
+    if (n <= 0) return 0;
     if (n > 32) n = 32;
-    if (stride > bufs.len / n || (int64_t)n * 24 > peers.len || n > lens.len) return -EINVAL;
+    if (n > offs.len || (int64_t)n * 24 > peers.len || n > lens.len) return -EINVAL;
     struct gs_mmsghdr msgs[32];
     struct iovec iovs[32];
     struct sockaddr_storage addrs[32];
     memset(msgs, 0, (size_t)n * sizeof msgs[0]);
     for (int i = 0; i < n; i++) {
+        int32_t off = offs.data[i];
         int32_t dl = lens.data[i];
-        if (dl < 0 || dl > stride) return -EINVAL;
-        iovs[i].iov_base = bufs.data + (int64_t)i * stride;
+        if (off < 0 || dl < 0 || (int64_t)off + (int64_t)dl > bufs.len) return -EINVAL;
+        iovs[i].iov_base = bufs.data + off;
         iovs[i].iov_len = (size_t)dl;
         msgs[i].msg_hdr.msg_iov = &iovs[i];
         msgs[i].msg_hdr.msg_iovlen = 1;

@@ -1,4 +1,4 @@
-// The body filter pipeline: one fixed-order chain for every body — static files, generated text
+// The body filter pipeline (design §4.4): one fixed-order chain for every body — static files, generated text
 // and proxied responses — with the active filters of a request in r.bf_mask, set by their header filters and
 // dispatched in NGINX's body filter order (… sub → charset → ssi → gzip → chunked → write). bf_body takes the
 // next piece of the body (last: no more follows) and appends what the active filters produce; framing (chunked)
@@ -591,6 +591,7 @@ fn gs_handler(r: Req&) -> i64 {
         hl_req_error(r, level, e, str("open() \"", path, "\" failed"));
         return RC_DECLINED;
     }
+    let had_vary = r.gzip_vary;
     if L.gzs == 1 {
         r.gzip_vary = true;
         if !ok { if f.fd >= 0 { io_close(f.fd); } return RC_DECLINED; }
@@ -608,7 +609,16 @@ fn gs_handler(r: Req&) -> i64 {
     r.o_status = 200;
     r.o_clen = f.size;
     r.o_lmt = f.mtime;
-    if L.etag {
+    let cache_ok = f.ent >= 0 && f.mtime != -1 && L.fast_cacheable && L.rw_start < 0 && !L.root_vars
+        && r.ch == 0 && f.size <= PF_FR_STATIC_MAX && r.method == M_GET && !r.header_only && !r.header_sent
+        && r.sr < 0 && !r.sl_on && r.err_status == 0 && r.oh_n == 0 && r.o_ctype.len == 0
+        && r.o_server == -1 && r.o_date == -1 && r.o_charset.len == 0 && r.o_xcharset.len == 0
+        && !r.expect_trailers && !hn_exiting && !r.internal && !r.uri_changed && !r.error_page
+        && r.args.len == 0 && r.host_end < 0 && !r.complex_uri && !r.quoted_uri && !r.empty_path_in_uri
+        && r.h_host.off >= 0 && r.h_if_unmod.off < 0 && r.h_if_match.off < 0 && r.h_ims.off < 0
+        && r.h_inm.off < 0 && r.h_range.off < 0 && r.http_version >= 1001;
+    if L.etag && f.ent >= 0 { r.o_etag = oh_push(r, "ETag", fc_ents[f.ent].et[..]); }
+    else if L.etag {
         var et: u8[>..] = [];
         et.push('"');
         pf_hex(et, f.mtime);
@@ -629,6 +639,17 @@ fn gs_handler(r: Req&) -> i64 {
     }
     if rc != 0 { if f.fd >= 0 { io_close(f.fd); } return rc; }
     ho_file_body(r, f);
+    if cache_ok && r.o_ctype.len > 0 && r.o_ctype.len <= 48 && !(L.brs == 1 && had_vary && L.gzs == 2) {
+        let c .= rc_of(r);
+        let enc: u8 = if L.gzs == 1 { 2 } else { 0 };
+        let emit_vary = r.gzip_vary && (L.gz_vary || L.brs == 1);
+        let chk_precomp: u8 = if L.brs != 0 && !had_vary { 1 } else { 0 };
+        let deny_ae: u8 = if L.brs == 1 && had_vary { 1 } else { 0 };
+        let chk_flags: u8 = if chk_precomp != 0 { 1 } else { 0 };
+        pf_fr_put_static_enc(c.addr, c.ssl_srv, enc, r.srv, r.loc, f.ent, rq_hv(r, r.h_host),
+                             rq_s(r, r.uri), rq_s(r, r.o_ctype), emit_vary,
+                             "gzip", 43, chk_precomp, deny_ae, chk_flags);
+    }
     return RC_OK;
 }
 
@@ -713,8 +734,9 @@ fn bs_handler(r: Req&) -> i64 {
     if cache_ok && r.o_ctype.len > 0 && r.o_ctype.len <= 48 {
         let c .= rc_of(r);
         let enc: u8 = if L.brs == 1 { 1 } else { 0 };
-        pf_fr_put_static_br(c.addr, c.ssl_srv, enc, r.srv, r.loc, f.ent, rq_hv(r, r.h_host),
-                            rq_s(r, r.uri), rq_s(r, r.o_ctype), L.brs == 1);
+        pf_fr_put_static_enc(c.addr, c.ssl_srv, enc, r.srv, r.loc, f.ent, rq_hv(r, r.h_host),
+                             rq_s(r, r.uri), rq_s(r, r.o_ctype), L.brs == 1,
+                             "br", 42, 0, 0, 0);
     }
     return RC_OK;
 }

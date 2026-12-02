@@ -132,15 +132,12 @@ fn q_initial_keys(dcid: const u8[:], rx: QKey&, tx: QKey&) -> bool {
     return ok;
 }
 
-// Unprotects one QUIC packet (RFC 9001 §5.4 + §5.3).
+// Unprotects one QUIC packet using a precomputed 5-byte header-protection mask (avoids duplicate tls_hp_mask on 1-RTT RX).
 // Returns decrypted payload length >= 0, -1 to discard packet, or -2 for non-zero reserved bits (PROTOCOL_VIOLATION).
-// Leaves pkt unmodified; writes unmasked first byte, decoded full pn, and decrypted payload into pt_out.
-fn q_unprotect(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: i64,
-               hp_key: QKey&, aead_key: QKey&, first_out: u8&, pn_out: u64&, pt_out: u8[:]) -> i64 {
-    if !hp_key.ready || !aead_key.ready { return -1; }
+fn q_unprotect_masked(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: i64,
+                      mask: const u8[:], aead_key: QKey&, first_out: u8&, pn_out: u64&, pt_out: u8[:]) -> i64 {
+    if !aead_key.ready || mask.len < 5 { return -1; }
     if pn_off + 20 > pkt.len || (pkt[0] & 0x40) == 0 { return -1; }
-    var mask: u8[5] = [0; 5];
-    if tls_hp_mask(hp_key.hp, hp_key.cid, pkt[pn_off + 4..pn_off + 20], mask[..]) == 0 { return -1; }
     let first = pkt[0] ^ (mask[0] & (if is_long { 0x0f } else { 0x1f }));
     let pnl = ((first & 3) as i64) + 1;
     let hdr_len = pn_off + pnl;
@@ -168,6 +165,18 @@ fn q_unprotect(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: i64,
     first_out = first;
     pn_out = pn;
     return pt_len;
+}
+
+// Unprotects one QUIC packet (RFC 9001 §5.4 + §5.3).
+// Returns decrypted payload length >= 0, -1 to discard packet, or -2 for non-zero reserved bits (PROTOCOL_VIOLATION).
+// Leaves pkt unmodified; writes unmasked first byte, decoded full pn, and decrypted payload into pt_out.
+fn q_unprotect(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: i64,
+               hp_key: QKey&, aead_key: QKey&, first_out: u8&, pn_out: u64&, pt_out: u8[:]) -> i64 {
+    if !hp_key.ready || !aead_key.ready { return -1; }
+    if pn_off + 20 > pkt.len || (pkt[0] & 0x40) == 0 { return -1; }
+    var mask: u8[5] = [0; 5];
+    if tls_hp_mask(hp_key.hp, hp_key.cid, pkt[pn_off + 4..pn_off + 20], mask[..]) == 0 { return -1; }
+    return q_unprotect_masked(pkt, pn_off, is_long, largest_pn, mask[..], aead_key, first_out, pn_out, pt_out);
 }
 
 // Protects one QUIC packet in-place: out[0..hdr_len] has unmasked header (with pn at pn_off..pn_off+pnl),

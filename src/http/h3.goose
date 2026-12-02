@@ -1232,6 +1232,7 @@ fn h3_fast_bidi(qi: i64, h: i64, qsi: i64, sid: u64, fin: bool) -> bool {
         var seen_reg = false;
         var got_ae = false;
         var ae_br = false;
+        var ae_gz = false;
         h3f_uri.clear();
         h3f_host.clear();
         h3f_ua.clear();
@@ -1258,7 +1259,7 @@ fn h3_fast_bidi(qi: i64, h: i64, qsi: i64, sid: u64, fin: bool) -> bool {
                     // QPACK static 31 = "accept-encoding: gzip, deflate, br"
                     if got_ae { return false; }
                     got_ae = true;
-                    seen_reg = true; reg_hdrs++; hsum += 28; ae_br = true;
+                    seen_reg = true; reg_hdrs++; hsum += 28; ae_br = true; ae_gz = true;
                 } else {
                     return false;
                 }
@@ -1287,7 +1288,7 @@ fn h3_fast_bidi(qi: i64, h: i64, qsi: i64, sid: u64, fin: bool) -> bool {
                     if got_ae { return false; }
                     got_ae = true;
                     seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
-                    if pf_ae_has_br(vl) { ae_br = true; }
+                    pf_ae_scan(vl, ae_br, ae_gz);
                 } else if nidx == 29 || nidx == 72 {
                     seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
                 } else {
@@ -1317,7 +1318,7 @@ fn h3_fast_bidi(qi: i64, h: i64, qsi: i64, sid: u64, fin: bool) -> bool {
                 } else if nm == "accept-encoding" {
                     if got_ae { return false; }
                     got_ae = true;
-                    if pf_ae_has_br(vl) { ae_br = true; }
+                    pf_ae_scan(vl, ae_br, ae_gz);
                 } else if nm == "accept" || nm == "accept-language" {
                     // Harmless
                 } else {
@@ -1330,7 +1331,7 @@ fn h3_fast_bidi(qi: i64, h: i64, qsi: i64, sid: u64, fin: bool) -> bool {
             if hsum > hlimit || reg_hdrs > max_hdrs { return false; }
         }
         if !got_method || !got_scheme || !got_path || !got_host { return false; }
-        slot = pf_fr_lookup_enc(qc0.addr, qc0.ssl_srv, ae_br, h3f_host[..], h3f_uri[..]);
+        slot = pf_fr_lookup_enc(qc0.addr, qc0.ssl_srv, ae_br, ae_gz, h3f_host[..], h3f_uri[..]);
         if slot < 0 { return false; }
         let s0 = slot & 255;
         if reg_hdrs > pf_fr_meta[s0].max_headers { return false; }
@@ -1379,12 +1380,11 @@ fn h3_fast_bidi(qi: i64, h: i64, qsi: i64, sid: u64, fin: bool) -> bool {
             }
             let _ = q_stream_write(qi, qsi, h3f_tx[..wp + blen], true);
         } else {
-            let _ = q_stream_write(qi, qsi, h3f_tx[..wp], false);
             if m.kind == 1 {
-                let _ = q_stream_write(qi, qsi, hc_text[m.body_off..m.body_off + blen], true);
+                let _ = q_stream_write2(qi, qsi, h3f_tx[..wp], hc_text[m.body_off..m.body_off + blen], true);
             } else {
                 let fe .= fc_ents[m.fc_ent];
-                let _ = q_stream_write(qi, qsi, fc_data.items[fe.off..fe.off + blen], true);
+                let _ = q_stream_write2(qi, qsi, h3f_tx[..wp], fc_data.items[fe.off..fe.off + blen], true);
             }
         }
     }
@@ -1936,8 +1936,9 @@ fn h3_drive_stream(hs: i64) {
 }
 
 fn h3_run_posted() {
+    q_promote_next();
     var rounds = 0;
-    while (h3_wakes.len > 0 || q_pending()) && rounds < 64 {
+    while (h3_wakes.len > 0 || q_has_immediate()) && rounds < 64 {
         rounds++;
         if h3_wakes.len > 0 {
             var batch: H3Wake[>..<] = [];

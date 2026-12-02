@@ -568,6 +568,23 @@ fn t13_maybe_tx_rekey(t: T13&) -> bool {
     return true;
 }
 
+// Checks whether plain_len bytes of TLS 1.3 records fit atomically into a single io_uring TX slot without EAGAIN.
+fn tl_fast_can_fit(ti: i32, plain_len: i64) -> bool {
+    if ti < 0 || ti >= t13_pool.len { return false; }
+    let t .= t13_pool[ti];
+    if t.err || t.shut || t.wlen > 0 || t.wskip || t.ur_id < 0 { return false; }
+    let rmax: i64 = t.rec_max;
+    if rmax <= 0 || plain_len <= 0 { return false; }
+    let nrec = (plain_len + rmax - 1) / rmax;
+    if t.cid != 3 && t.tx_seq + (nrec as u64) >= T13_GCM_REKEY { return false; }
+    if t.tx_seq + (nrec as u64) >= t13_seq_limit(t.cid) { return false; }
+    let wire_need = plain_len + nrec * 22;
+    if wire_need > UR_TX_SZ_G { return false; }
+    var slot: i32 = -1;
+    var off: i32 = 0;
+    return ur_conn_tx_reserve(t.ur_id, wire_need, slot, off) > 0;
+}
+
 fn tl_fast_write(ti: i32, a: const u8[:]) -> i64 {
     if ti < 0 || ti >= t13_pool.len { return -5; }
     var t .= t13_pool[ti];

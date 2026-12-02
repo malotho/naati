@@ -1086,7 +1086,9 @@ fn hc_finalize_fast() {
             && L.rip_n == 0 && L.lr_n == 0 && L.lc_n == 0
             && L.ac_n == 0 && !(L.ab_has_realm && L.ab_has_file) && L.ar_uri.len == 0
             && L.mir_n == 0 && L.try_n == 0 && L.lmt_loc < 0
-            && L.eh_n == 0 && L.gzs == 0 && L.slice == 0 && !L.internal
+            && L.eh_n == 0 && L.slice == 0 && !L.internal
+            && (L.gzs != 1 || (L.gz_dis_n == 0 && !L.gz_msie6 && L.gz_http_version <= 1001))
+            && (L.brs != 1 || L.gz_http_version <= 1001)
             && !L.sl_has && !L.sl_md5_has && L.sl_secret.len == 0
             && simple_log;
     }

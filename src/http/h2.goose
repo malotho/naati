@@ -119,6 +119,7 @@ struct H2Frame {
     stream: i64 = -1, sgen: u32 = 0,        // -1: a control frame
     kind: i64 = 0,                          // 0 control, 1 headers, 2 data
     dlen: i64 = 0,                          // DATA payload length (window accounting)
+    last_hdr_off: i32 = 0,                  // byte offset within fr.off of the final packed DATA frame header
     blocked: bool = false, fin: bool = false,
     rank: i64 = 0, relw: f64 = 0.0,
     seq: i64 = 0,
@@ -496,6 +497,8 @@ var h2f_host: u8[..128] = [];
 var h2f_ua: u8[..256] = [];
 var h2f_ref: u8[..256] = [];
 var h2f_huff: u8[512] = [0; 512];
+var h2f_dname: u8[256] = [0; 256];
+var h2f_dval: u8[256] = [0; 256];
 // Per-burst deterministic HPACK repeat memo (valid strictly within one h2_read_handler pass).
 var h2f_prev_h: i64 = -1;
 var h2f_prev_slot: i64 = -1;
@@ -512,16 +515,22 @@ fn h2f_out_flush(h: i64) {
     let flen = h2f_out_len;
     h2f_out_len = 0;
     h2f_out_h = -1;
+    if h2_conns.items[h].out >= 0 {
+        if h2_send_output_queue(h) < 0 { return; }
+    }
     var cc .= h2_tcp(h);
     if cc.err { return; }
-    let n = cn_write(cc, h2f_out[..flen]);
-    if n == flen { return; }
-    if n < 0 && -n != E_AGAIN {
-        hl_conn_error(cc, 7, -n, "writev() failed", ACT_H2);
-        cc.err = true;
-        return;
+    var off: i64 = 0;
+    if h2_conns.items[h].out < 0 {
+        let n = cn_write(cc, h2f_out[..flen]);
+        if n == flen { return; }
+        if n < 0 && -n != E_AGAIN {
+            hl_conn_error(cc, 7, -n, "writev() failed", ACT_H2);
+            cc.err = true;
+            return;
+        }
+        if n > 0 { off = n; }
     }
-    let off = if n > 0 { n } else { 0 };
     let rem = flen - off;
     // Avoid double-counting spilled bytes when h2_frame_done() later accounts for the queued frame.
     h2_conns.items[h].total_bytes -= rem;
@@ -531,6 +540,8 @@ fn h2f_out_flush(h: i64) {
     h2_frames.items[f].blocked = true;
     h2_frames.items[f].next = h2_conns.items[h].out;
     h2_conns.items[h].out = f;
+    h2_conns.items[h].wblocked = true;
+    if cc.ur_id >= 0 { ur_conn_want_tx_wake(cc.ur_id); }
 }
 
 // ngx_http_v2_queue_frame: ahead of newer frames of lower priority, never ahead of blocked or control frames.
@@ -617,7 +628,7 @@ fn h2_frame_done(h: i64, f: i64) {
     var c .= h2_conns.items[h];
     c.total_bytes += fr.len;
     if fr.kind != 0 {
-        c.payload_bytes += fr.len - 9;
+        c.payload_bytes += if fr.kind == 2 { fr.dlen } else { fr.len - 9 };
         if fr.kind == 2 { c.send_queued -= fr.dlen; }
         let s = fr.stream;
         if s >= 0 && h2_streams.items[s].live && h2_streams.items[s].gen == fr.sgen {
@@ -700,6 +711,11 @@ fn h2_send_output_queue(h: i64) -> i64 {
                 want = written;
                 n = written;
             }
+        } else if cc.ssl != 0 && (h2_frames.items[h2_order[i]].len - h2_frames.items[h2_order[i]].pos) >= 16384 {
+            // Large queued TLS frame (>= 1 full 16 KiB TLS record): seal directly without h2_scratch copy.
+            let fr .= h2_frames.items[h2_order[i]];
+            want = fr.len - fr.pos;
+            n = cn_write(cc, hn_mem.items[fr.off + fr.pos..fr.off + fr.len]);
         } else {
             // gather up to 256 KB of frames into one write
             h2_scratch.clear();
@@ -823,47 +839,62 @@ fn h2_room(c: Conn&) -> i64 {
 }
 
 // DATA frames for take bytes of a then b (ngx_http_v2_send_chain).
+// Packs up to 16 chunks (<= 65536 payload bytes) into one contiguous H2Frame to avoid per-chunk allocations and h2_scratch copies.
 fn h2_data(c: Conn&, a: const u8[:], b: const u8[:], take: i64) {
     let s = c.h2s;
     let h = h2_streams.items[s].h2;
     var fs = hc_locs[cq(c).loc].h2_chunk;
     if h2_conns.items[h].frame_size < fs { fs = h2_conns.items[h].frame_size; }
     let sid = h2_streams.items[s].id;
+    let batch_max = if fs * 16 < 65536 { fs * 16 } else { 65536 };
     var done: i64 = 0;
     while done < take {
-        var len = take - done;
-        if len > fs { len = fs; }
-        let f = h2_frame_alloc(h, 9 + len, 2, s);
-        let off = h2_frames.items[f].off;
-        h2_put_head_mem(off, len, F_DATA, 0, sid);
-        // bytes [done, done + len) of a ++ b directly into the frame slice
-        var dst = off + 9;
-        var from = done;
-        let to = done + len;
-        if from < a.len {
-            let e = if to < a.len { to } else { a.len };
-            let n1 = e - from;
-            hn_mem.items[dst..dst + n1].move_from(a[from..e]);
-            dst += n1;
-            from = e;
+        var btake = take - done;
+        if btake > batch_max { btake = batch_max; }
+        let n_chunks = (btake + fs - 1) / fs;
+        let wire_len = btake + n_chunks * 9;
+        let f = h2_frame_alloc(h, wire_len, 2, s);
+        let base_off = h2_frames.items[f].off;
+        var wp = base_off;
+        var last_hoff: i64 = 0;
+        var bdone: i64 = 0;
+        while bdone < btake {
+            var len = btake - bdone;
+            if len > fs { len = fs; }
+            last_hoff = wp - base_off;
+            h2_put_head_mem(wp, len, F_DATA, 0, sid);
+            wp += 9;
+            // bytes [done + bdone, done + bdone + len) of a ++ b directly into the packed frame slice
+            var from = done + bdone;
+            let to = from + len;
+            if from < a.len {
+                let e = if to < a.len { to } else { a.len };
+                let n1 = e - from;
+                hn_mem.items[wp..wp + n1].move_from(a[from..e]);
+                wp += n1;
+                from = e;
+            }
+            if from < to {
+                let n2 = to - from;
+                hn_mem.items[wp..wp + n2].move_from(b[from - a.len..to - a.len]);
+                wp += n2;
+            }
+            bdone += len;
         }
-        if from < to {
-            let n2 = to - from;
-            hn_mem.items[dst..dst + n2].move_from(b[from - a.len..to - a.len]);
-        }
-        h2_frames.items[f].dlen = len;
+        h2_frames.items[f].dlen = btake;
+        h2_frames.items[f].last_hdr_off = last_hoff as! i32;
         h2_queue_frame(h, f);
         var hc .= h2_conns.items[h];
-        hc.send_window -= len;
-        hc.send_queued += len;
+        hc.send_window -= btake;
+        hc.send_queued += btake;
         var st .= h2_streams.items[s];
-        st.send_window -= len;
+        st.send_window -= btake;
         st.queued++;
         st.last_df = f;
         st.last_seq = h2_frames.items[f].seq;
-        st.hsize += 9;
-        c.sent += 9;
-        done += len;
+        st.hsize += n_chunks * 9;
+        c.sent += n_chunks * 9;
+        done += btake;
     }
     h2_post(h);
 }
@@ -1252,7 +1283,8 @@ fn h2_finish(c: Conn&) {
     let lf = st3.last_df;
     if lf >= 0 && !st3.fin_sep && h2_frames.items[lf].seq == st3.last_seq && h2_frames.items[lf].pos == 0 && !h2_frames.items[lf].blocked && h2_frames.items[lf].stream == s {
         var fr .= h2_frames.items[lf];
-        hn_mem.items[fr.off + 4] = hn_mem.items[fr.off + 4] | (FL_END_STREAM as! u8);
+        let fh_off = fr.off + fr.last_hdr_off + 4;
+        hn_mem.items[fh_off] = hn_mem.items[fh_off] | FL_END_STREAM;
         fr.fin = true;
         st3.fin_q = true;
         h2_post(h);
@@ -1504,18 +1536,16 @@ checkfree inline fn h2f_clean_val(v: const u8[:]) -> bool {
     return true;
 }
 
-// Cold dynamic-table HPACK lookup helper using fixed stack buffers (zero global-stack watermarks in h2_fast_headers).
+// Cold dynamic-table HPACK lookup helper using reusable module buffers (zero stack zeroing in h2_fast_headers).
 fn h2f_dyn_hdr(h: i64, idx: i64, is_tls: bool, large_size: i64,
                hsum: i64&, reg_hdrs: i64&,
                got_method: bool&, got_scheme: bool&, got_path: bool&, got_host: bool&,
-               got_ua: bool&, got_ref: bool&, seen_reg: bool&, got_ae: bool&, ae_br: bool&) -> bool {
-    var nbuf: u8[256] = [0; 256];
-    var vbuf: u8[256] = [0; 256];
+               got_ua: bool&, got_ref: bool&, seen_reg: bool&, got_ae: bool&, ae_br: bool&, ae_gz: bool&) -> bool {
     var nlen: i64 = 0;
     var vlen: i64 = 0;
-    if !h2_hp_get_fixed(h2_conns.items[h].hp, idx - H2_STATIC_N - 1, nbuf[..], nlen, vbuf[..], vlen) { return false; }
-    let nm = nbuf[..nlen];
-    let vl = vbuf[..vlen];
+    if !h2_hp_get_fixed(h2_conns.items[h].hp, idx - H2_STATIC_N - 1, h2f_dname[..], nlen, h2f_dval[..], vlen) { return false; }
+    let nm = h2f_dname[..nlen];
+    let vl = h2f_dval[..vlen];
     if nm.len == 0 || nm.len > large_size || vl.len > large_size || !h2f_clean_val(vl) { return false; }
     hsum += nm.len + vl.len;
     if nm[0] == ':' {
@@ -1548,7 +1578,7 @@ fn h2f_dyn_hdr(h: i64, idx: i64, is_tls: bool, large_size: i64,
         } else if nm == "accept-encoding" {
             if got_ae { return false; }
             got_ae = true;
-            if pf_ae_has_br(vl) { ae_br = true; }
+            pf_ae_scan(vl, ae_br, ae_gz);
         } else if nm == "accept" || nm == "accept-language" {
             // Harmless
         } else { return false; }
@@ -1560,13 +1590,24 @@ fn h2f_dyn_hdr(h: i64, idx: i64, is_tls: bool, large_size: i64,
 // Performs read-only HPACK decoding (zero Conn / Req / H2Stream / H2Frame / hn_mem allocations).
 // Returns next buffer offset >= 0 on hit, or -1 (with ZERO side effects) to fall back to standard h2_s_headers.
 fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
-    let c0 .= h2_conns.items[h];
-    if c0.goaway || c0.out >= 0 || (h2f_out_len > 0 && h2f_out_h != h) { return -1; }
-    if (c0.flags & (FL_END_STREAM | FL_END_HEADERS | FL_PADDED | FL_PRIORITY)) != (FL_END_STREAM | FL_END_HEADERS) { return -1; }
-    let flen = c0.length;
+    if h2_conns.items[h].goaway || (h2f_out_len > 0 && h2f_out_h != h) { return -1; }
+    if (h2_conns.items[h].flags & (FL_END_STREAM | FL_END_HEADERS | FL_PADDED | FL_PRIORITY)) != (FL_END_STREAM | FL_END_HEADERS) { return -1; }
+    let flen = h2_conns.items[h].length;
     if flen <= 0 || end - pos0 < flen { return -1; }
-    let sid = c0.sid;
-    if sid <= 0 || (sid & 1) == 0 || sid <= c0.last_sid { return -1; }
+    let sid = h2_conns.items[h].sid;
+    if sid <= 0 || (sid & 1) == 0 || sid <= h2_conns.items[h].last_sid { return -1; }
+    if h2_conns.items[h].out >= 0 {
+        if h2_conns.items[h].processing > 0 {
+            if h2f_out_len > 0 || h2_send_output_queue(h) != 0 || !h2_conns.items[h].live || h2_conns.items[h].out >= 0 {
+                return -1;
+            }
+        } else if h2_conns.items[h].qbytes >= H2_QMAX {
+            if h2f_out_len > 0 { h2f_out_flush(h); }
+            let _ = h2_send_output_queue(h);
+            if !h2_conns.items[h].live || h2_tcp(h).err || h2_conns.items[h].qbytes >= H2_QMAX { return -1; }
+        }
+    }
+    let c0 .= h2_conns.items[h];
     let S .= h2_srv(h);
     if c0.processing >= S.h2_streams || c0.new_streams >= 2 * S.h2_streams { return -1; }
     let L0 .= h2_loc(h);
@@ -1598,6 +1639,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
         var seen_reg = false;
         var got_ae = false;
         var ae_br = false;
+        var ae_gz = false;
         h2f_uri.clear();
         h2f_host.clear();
         h2f_ua.clear();
@@ -1644,13 +1686,15 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                     got_scheme = true;
                     hsum += 12;
                 } else if idx == 16 {
+                    // HPACK static 16 = "accept-encoding: gzip, deflate"
                     if got_ae { return -1; }
                     got_ae = true;
+                    ae_gz = true;
                     seen_reg = true;
                     reg_hdrs++;
                     hsum += 28;
                 } else if idx > H2_STATIC_N {
-                    if !h2f_dyn_hdr(h, idx, is_tls, lsize, hsum, reg_hdrs, got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br) {
+                    if !h2f_dyn_hdr(h, idx, is_tls, lsize, hsum, reg_hdrs, got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
                         return -1;
                     }
                 } else {
@@ -1720,7 +1764,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                     if got_ae { return -1; }
                     got_ae = true;
                     seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
-                    if pf_ae_has_br(vl) { ae_br = true; }
+                    pf_ae_scan(vl, ae_br, ae_gz);
                 } else if nidx == 19 || nidx == 17 {
                     seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
                 } else {
@@ -1733,7 +1777,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
             if hsum > hlimit || reg_hdrs > max_hdrs { return -1; }
         }
         if !got_method || !got_scheme || !got_path || !got_host { return -1; }
-        slot = pf_fr_lookup_enc(tcp0.addr, tcp0.ssl_srv, ae_br, h2f_host[..], h2f_uri[..]);
+        slot = pf_fr_lookup_enc(tcp0.addr, tcp0.ssl_srv, ae_br, ae_gz, h2f_host[..], h2f_uri[..]);
         if slot < 0 { return -1; }
         let s0 = slot & 255;
         let m0 .= pf_fr_meta[s0];
@@ -1765,7 +1809,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     let hflags: u8 = if blen == 0 { FL_END_HEADERS | FL_END_STREAM } else { FL_END_HEADERS };
     // Zero-copy direct ur_tx_arena write for plain H2 (h2c) over io_uring (skips h2f_out copy completely!).
     var wrote_direct = false;
-    if !is_tls && tcp0.ur_id >= 0 && h2f_out_len == 0 {
+    if !is_tls && tcp0.ur_id >= 0 && h2f_out_len == 0 && h2_conns.items[h].out < 0 {
         var tx_slot: i32 = -1;
         var tx_off: i32 = 0;
         var tx_avail: i64 = 0;
@@ -1801,10 +1845,12 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
         }
     }
     if !wrote_direct {
-        let flim: i64 = if is_tls { 16384 } else { 65536 };
+        let flim: i64 = 65536;
         if h2f_out_len > 0 && h2f_out_len + total_wire > flim {
             h2f_out_flush(h);
-            if h2_tcp(h).err || h2_conns.items[h].out >= 0 { return -1; }
+            if h2_tcp(h).err || (h2_conns.items[h].out >= 0 && (h2_conns.items[h].processing > 0 || h2_conns.items[h].qbytes >= H2_QMAX)) {
+                return -1;
+            }
         }
         if h2f_out.len < h2f_out_len + total_wire { h2f_out_ensure(h2f_out_len + total_wire); }
         h2f_out_h = h;

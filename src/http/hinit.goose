@@ -96,11 +96,12 @@ fn hi_open_listeners() -> bool {
 // "listen ... rcvbuf= sndbuf=" (ngx_configure_listening_sockets): on every listening socket, each start and reload
 fn hi_sockopts() {
     for &s in hc_socks {
-        if s.sndbuf == -1 && s.rcvbuf == -1 { continue; }
+        if s.sndbuf == -1 && s.rcvbuf == -1 && !s.quic { continue; }
         let n = if s.rp_n > 0 { s.rp_n } else { 1 };
         for k in n {
             let fd = (if s.rp_n > 0 { hc_rpfds[s.rp_start + k] } else { s.fd }) as i32;
             if fd < 0 { continue; }
+            if s.quic { let _ = sio_udp_df(fd); }
             if s.rcvbuf != -1 && hio_rcvbuf(fd, s.rcvbuf as i32) < 0 { hi_sockopt_alert("SO_RCVBUF", s, s.rcvbuf); }
             if s.sndbuf != -1 && hio_sndbuf(fd, s.sndbuf as i32) < 0 { hi_sockopt_alert("SO_SNDBUF", s, s.sndbuf); }
         }
