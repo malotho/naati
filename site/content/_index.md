@@ -35,8 +35,8 @@ layout: hextra-home
   >}}
   {{< hextra/feature-card
     title="Built for Speed"
-    subtitle="Native Linux io_uring, TLS 1.3, QUIC/HTTP/3 with UDP GSO, built-in brotli_static, and LTO/PGO builds."
-    link="docs/architecture/overview"
+    subtitle="Native Linux io_uring, TLS 1.3, QUIC/HTTP/3 with UDP GSO, built-in brotli_static, and LTO/PGO builds. Verified up to 3.1× static, 7.8× TLS HTTP/2, and 29× pipelined over tuned NGINX 1.30.8."
+    link="docs/perf/own-infrastructure"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(16, 185, 129, 0.14), hsla(0, 0%, 100%, 0));"
   >}}
   {{< hextra/feature-card

@@ -5,7 +5,7 @@ weight: 4
 
 This page summarizes what **naati** improves over stock NGINX 1.30.8 and planned areas of future work.
 
-*(Published performance results come exclusively from the independent [HttpArena](https://github.com/MDA2AV/HttpArena) submission; see [Benchmarks & Methodology]({{< relref "/docs/architecture/benchmarks" >}}).)*
+*(See [Own Infrastructure Benchmarks]({{< relref "/docs/perf/own-infrastructure" >}}) for bare-metal A/B results against NGINX 1.30.8 and [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}) for independent [HttpArena](https://github.com/http-arena/HttpArena) and Web Frameworks Benchmark submissions.)*
 
 ## Improvements Over NGINX 1.30.8
 
@@ -22,7 +22,7 @@ This page summarizes what **naati** improves over stock NGINX 1.30.8 and planned
 
 ## Roadmap
 
-1. **HttpArena `Infrastructure` Submission:** Publish official multi-core Linux results via [HttpArena](https://github.com/MDA2AV/HttpArena).
+1. **Third-Party Benchmark Publication:** Publish official independent results on [HttpArena](https://github.com/http-arena/HttpArena/pull/1906) (`Infrastructure`) and [Web Frameworks Benchmark](https://github.com/the-benchmarker/web-frameworks/pull/10507).
 2. **IPv6 Upstreams, Resolver & QUIC:** Full IPv6 support for `proxy_pass` / `fastcgi_pass` / stream / mail upstreams, AAAA resolver connections, `ip6.arpa` mail PTR lookups, and IPv6 `listen ... quic`.
 3. **Zero-Downtime Live Binary Upgrade (`SIGUSR2` / `SIGWINCH`):** `.oldbin` pidfile management and inherited listening sockets for in-place binary upgrades, including bidirectional upgrades with NGINX.
 4. **Listen Port Ranges & `disable_symlinks`:** `listen addr:port1-port2` port-range syntax and full `disable_symlinks on|if_not_owner` support (currently fail-closed at `-t`).

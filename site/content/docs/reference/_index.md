@@ -1,6 +1,6 @@
 ---
 title: Reference
-weight: 6
+weight: 7
 ---
 
 Concise lookup reference for CLI flags, process signals, container environment variables, and source build options.

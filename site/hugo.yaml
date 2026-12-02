@@ -26,20 +26,23 @@ menu:
     - name: Directives
       pageRef: /docs/compatibility/directives-index
       weight: 3
+    - name: Benchmarks
+      pageRef: /docs/perf
+      weight: 4
     - name: Discord ↗
       url: "https://discord.gg/NRCjycufmC"
-      weight: 4
-    - name: Search
       weight: 5
+    - name: Search
+      weight: 6
       params:
         type: search
     - name: GitHub
-      weight: 6
+      weight: 7
       url: "https://github.com/malotho/naati"
       params:
         icon: github
     - name: X
-      weight: 7
+      weight: 8
       url: "https://x.com/naatiproxy"
       params:
         icon: x-twitter

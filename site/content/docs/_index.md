@@ -15,5 +15,6 @@ It runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags (`-t`, 
   {{< card link="compatibility/directives-index" title="Directives Index" subtitle="Instant searchable reference of every directive built into naati." icon="search" >}}
   {{< card link="guides" title="Production Guides" subtitle="Recipes for reverse proxying, TLS/kTLS, gRPC, caching, load balancing, stream, and mail." icon="book-open" >}}
   {{< card link="operations" title="Operations & Tuning" subtitle="Systemd, zero-downtime reloads, log rotation, tuning, and troubleshooting." icon="cog" >}}
-  {{< card link="architecture" title="Architecture, Improvements & Security" subtitle="System overview, security model, improvements over NGINX, and HttpArena benchmarking policy." icon="shield-check" >}}
+  {{< card link="perf" title="Performance & Benchmarks" subtitle="Bare-metal own-infrastructure benchmarks against NGINX 1.30.8 and third-party submissions." icon="chart-bar" >}}
+  {{< card link="architecture" title="Architecture, Improvements & Security" subtitle="System overview, security model, and improvements over NGINX 1.30.8." icon="shield-check" >}}
 {{< /cards >}}

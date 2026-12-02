@@ -1,0 +1,22 @@
+---
+title: Performance & Benchmarks
+weight: 5
+aliases:
+  - /docs/architecture/benchmarks/
+---
+
+**naati** separates self-hosted bare-metal benchmarks from independent third-party benchmark suites so readers can always tell who ran each measurement, on what hardware, and with which compiler and configuration flags.
+
+{{< cards >}}
+  {{< card link="own-infrastructure" title="Own Infrastructure" subtitle="Dedicated bare-metal Linux benchmarks: matched NGINX 1.30.8 vs naati v0.1.1 A/B suites and self-hosted HttpArena harness runs." icon="server" >}}
+  {{< card link="third-party" title="Third-Party Benchmarks" subtitle="Independent external benchmark submissions and published leaderboards (HttpArena & Web Frameworks Benchmark)." icon="globe-alt" >}}
+{{< /cards >}}
+
+## Fair Comparison Principles
+
+Every benchmark published under [Own Infrastructure]({{< relref "/docs/perf/own-infrastructure" >}}) follows strict apples-to-apples rules:
+
+1. **Matched toolchains and flags:** Reference NGINX 1.30.8 (`tools/modules.conf`) and **naati** are built with the exact same compiler and optimization flags (both `-O2`, or both Clang `-O3 -march=native -flto=thin` with binary hardening).
+2. **Matched `nginx.conf`:** Identical worker count, `reuseport`, `open_file_cache`, `access_log`, and keepalive settings on every A/B run.
+3. **Physical-core isolation & interleaved rounds:** Server and load generator are pinned to separate physical cores (`taskset`), running interleaved rounds (`A/B/A/B`) on bare-metal Linux to eliminate virtualization noise and thermal drift.
+4. **Full reporting:** Ties, client-capped runs, and workloads where NGINX leads (such as `h2proxy`) are reported alongside wins, together with full hardware metadata and reproduction scripts.
