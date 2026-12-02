@@ -68,9 +68,21 @@ Identical tuned config on both servers (`access_log off`, `open_file_cache max=1
 
 ---
 
-## Own Infrastructure: Self-Hosted HttpArena Harness
+## Own Infrastructure: Self-Hosted HttpArena Infrastructure Harness
 
-A full multi-core bare-metal run of **[HttpArena](https://github.com/http-arena/HttpArena)**'s open-source `scripts/benchmark.sh` across all 9 scored Infrastructure profiles (`baseline`, `pipelined`, `limited-conn`, `json-tls`, `static-tls`, `baseline-h2`, `static-h2`, `baseline-h3`, `static-h3`) against the full Infrastructure field is scheduled next and will be published here and on [docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/).
+Executed using **[HttpArena](https://github.com/http-arena/HttpArena)**'s open-source `scripts/benchmark.sh` (`gcannon`, `wrk`, `h2load`, `h2load-h3`; `RUNS=3 × 5 s`; `lo mtu 1500`; 50/50 physical-core + SMT split) on dedicated Vultr Bare Metal **`vbm-6c-32gb`** (**Intel Xeon E-2286G** @ 4.00 GHz, 6c/12t, 32 GiB RAM, Ubuntu 24.04.5 LTS, **Linux `6.17.0-22-generic`** — exact HttpArena kernel, `3c/6t` server vs `3c/6t` loadgen) head-to-head against HttpArena's Top-3 Infrastructure entries (`okena` #1, `agensio` #2, `nginx` `1.31.4 -O3` #3):
+
+| Rank | Server | Lang | Raw `/9,000` | `+Mem /13,500` | `baseline` | `pipelined` | `limited-conn` | `json-tls` | `static-tls` | `baseline-h2` | `static-h2` | `baseline-h3` | `static-h3` |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **#1** | **okena** | x86-64 Asm | **8,337** | **11,763** | 515,514 | 3,670,832 | 418,650 | **170,265** | **121,248** | **2,886,935** | **314,894** | **974,831** | **144,179** |
+| **#2** | **naati-tuned** | **Goose** | **7,033** | **8,388** | **603,834** | 6,965,075 | **437,421** | 149,704 | 111,937 | 2,036,366 | 133,649 | 791,933 | 41,834 |
+| **#3** | **agensio** | C++ | **6,869** | **10,227** | 418,692 | 684,589 | 373,082 | 147,748 | 108,248 | 2,437,507 | 265,006 | 921,740 | 120,059 |
+| **#4** | **naati** *(PR `#1906`)* | **Goose** | **6,857** | **8,200** | 518,392 | **6,974,876** | 427,403 | 148,961 | 109,272 | 2,035,255 | 134,462 | 803,926 | 41,554 |
+| **#5** | **nginx** *(1.31.4 `-O3`)* | C | **4,489** | **5,188** | 399,331 | 483,364 | 346,156 | 123,443 | 88,435 | 350,002 | 107,255 | 680,243 | 50,822 |
+
+- `naati-tuned` (`v0.1.1`, `make pgo` Clang two-stage PGO + ThinLTO, inline buffered small-POST `/baseline11`, `gzip_static on`, `backlog=65535`) finished **#2 overall**, beating C++ `agensio` (`6,869`) and tuned NGINX `1.31.4` (`4,489`, winning 8/9 profiles; NGINX led `static-h3` at `50.8k` vs `41.8k`), and beating x86-64 Assembly `okena` on all 3 HTTP/1.1 connection profiles (`baseline` +17%, `pipelined` 1.90×, `limited-conn` +4.5%).
+- `1,286` of the `1,304`-point gap to `okena` sits in `static-h2` (`-576 pts`) and `static-h3` (`-710 pts`); across the other 7 profiles combined, `naati-tuned` scores `6,319` vs `okena` `6,337`.
+- Self-hosted 6-core bare-metal run (not an official `http-arena.com` 64-core Threadripper run); see full per-profile points and latency breakdown on [docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/).
 
 ---
 

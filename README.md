@@ -66,6 +66,20 @@ Install the native `.deb` / `.rpm` release package (`naati`) for `/usr/sbin/naat
 
 **naati** separates **Own Infrastructure** bare-metal measurements ([docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/)) from independent **Third-Party Benchmarks** ([docs/perf/third-party](https://malotho.github.io/naati/docs/perf/third-party/)).
 
+### Self-Hosted HttpArena Infrastructure Harness (Top-3 Podium Head-to-Head)
+
+Measured using **[HttpArena](https://github.com/http-arena/HttpArena)**'s exact `scripts/benchmark.sh` (`gcannon`, `wrk`, `h2load`, `h2load-h3`, all 9 scored Infrastructure profiles, `RUNS=3 × 5 s`) on dedicated Vultr Bare Metal **`vbm-6c-32gb`** (**Intel Xeon E-2286G** @ 4.00 GHz, 6c/12t, 32 GiB RAM, Ubuntu 24.04.5 LTS, **Linux `6.17.0-22-generic`**, `3c/6t` server vs `3c/6t` loadgen):
+
+| Rank | Server | Lang | Raw `/9,000` | `baseline` | `pipelined` | `limited-conn` | `json-tls` | `static-tls` | `baseline-h2` | `static-h2` | `baseline-h3` | `static-h3` |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **#1** | **okena** | x86-64 Asm | **8,337** | 515.5k | 3.67M | 418.7k | **170.3k** | **121.2k** | **2.89M** | **314.9k** | **974.8k** | **144.2k** |
+| **#2** | **naati-tuned** | **Goose** | **7,033** | **603.8k** | 6.97M | **437.4k** | 149.7k | 111.9k | 2.04M | 133.6k | 791.9k | 41.8k |
+| **#3** | **agensio** | C++ | **6,869** | 418.7k | 684.6k | 373.1k | 147.7k | 108.2k | 2.44M | 265.0k | 921.7k | 120.1k |
+| **#4** | **naati** *(PR `#1906`)* | **Goose** | **6,857** | 518.4k | **6.97M** | 427.4k | 149.0k | 109.3k | 2.04M | 134.5k | 803.9k | 41.6k |
+| **#5** | **nginx** *(1.31.4 `-O3`)* | C | **4,489** | 399.3k | 483.4k | 346.2k | 123.4k | 88.4k | 350.0k | 107.3k | 680.2k | 50.8k |
+
+`naati-tuned` (`v0.1.1`, Clang two-stage PGO) placed **#2 overall** — beating C++ `agensio`, beating tuned NGINX `1.31.4` on 8/9 profiles (**+56.7% composite**; NGINX led `static-h3`), and beating x86-64 Assembly `okena` on all 3 HTTP/1.1 connection profiles (`baseline` +17%, `pipelined` 1.90×, `limited-conn` +4.5%).
+
 ### Bare-Metal Drop-In A/B: `naati v0.1.1` vs NGINX `1.30.8`
 
 Measured on a dedicated Vultr Bare Metal host (`vbm-4c-32gb`, Intel Xeon E3-1270 v6 @ 3.80 GHz, 4c/8t, 32 GiB RAM, Ubuntu 24.04 LTS, Linux `6.8.0-151-generic`, OpenSSL `3.0.13`) with **matched Clang `18.1.3` `-O3 -march=native -flto=thin`** builds, identical `nginx.conf`, separate physical cores (`CPU 0` server vs `CPU 1` load generator), 5 interleaved rounds × 6 s (medians):

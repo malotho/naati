@@ -125,6 +125,48 @@ bench/grpc.sh 5 30000 refmin build/sbin/nginx
 
 ## Self-Hosted HttpArena Infrastructure Harness Run
 
-In addition to the drop-in NGINX A/B suite above, we are preparing a full self-hosted multi-core bare-metal run of **[HttpArena](https://github.com/http-arena/HttpArena)**'s open-source `scripts/benchmark.sh` harness across all **9 scored Infrastructure profiles** (`baseline`, `pipelined`, `limited-conn`, `json-tls`, `static-tls`, `baseline-h2`, `static-h2`, `baseline-h3`, `static-h3`) against the full Infrastructure field (`okena`, `agensio`, `nginx`, `fit`, `h2o`, `varnish`, `caddy`, `veil`, `vinyl-cache`) using HttpArena's exact load generators (`gcannon`, `wrk`, `h2load`, `h2load-h3`) and composite scoring formula.
+We ran **[HttpArena](https://github.com/http-arena/HttpArena)**'s exact open-source benchmark driver (`scripts/benchmark.sh`) and load generators (`gcannon`, `wrk`, `h2load`, `h2load-h3`) head-to-head against the **Top 3 entries on HttpArena's official Infrastructure leaderboard** — **`okena`** (#1, x86-64 Assembly), **`agensio`** (#2, C++), and **`nginx`** (#3, C, NGINX `1.31.4` `-O3 -march=native`) — alongside both **`naati`** (exact PR `#1906` build) and **`naati-tuned`** (`v0.1.1` Clang two-stage PGO) on the same dedicated bare-metal server.
 
-Complete results, composite scores, and raw run artifacts from that bare-metal run will be published in this section as soon as the run completes.
+### Test Environment
+
+| Component | Specification |
+|---|---|
+| **Provider / Plan** | Vultr Bare Metal `vbm-6c-32gb` (dedicated physical host, Atlanta) |
+| **CPU** | Intel Xeon E-2286G @ 4.00 GHz (6 physical cores / 12 threads, turbo 4.90 GHz) |
+| **RAM** | 32 GiB |
+| **OS / Kernel** | Ubuntu 24.04.5 LTS, **Linux `6.17.0-22-generic`** (same kernel version as HttpArena's official host) |
+| **Core Isolation** | 50/50 physical-core + SMT split: `3c/6t` (`0,1,2,6,7,8`) server vs `3c/6t` (`3,4,5,9,10,11`) load generator (`THREADS=6`) |
+| **Harness & Profiles** | Exact HttpArena `scripts/benchmark.sh` (`RUNS=3 × 5 s`, best run kept, `lo mtu 1500`, `somaxconn=65535`, `rmem_max/wmem_max=7.5 MB`, kernel cache drop) across all **9 scored Infrastructure profiles** |
+| **Entries Tested** | `okena` (`6855d0b`), `agensio` (`v0.1.0-alpha.23`), `nginx` (`1.31.4` `-O3 -march=native` + `ngx_brotli`), `naati` (PR `#1906`: `v0.1.0`, `make release` Clang `-O3 -march=native -flto=thin`), `naati-tuned` (`v0.1.1`, `make pgo` Clang two-stage PGO + ThinLTO, inline fast-path small-POST `/baseline11`, `gzip_static on`, `backlog=65535`) |
+
+*Methodology note: Vultr's default `/etc/hosts` mapped `::1 localhost` ahead of IPv4, causing `h2load-h3` to send QUIC packets only to `[::1]:8443` against IPv4-only listeners (`nginx` and `naati`). Commenting out `::1 localhost` in `/etc/hosts` matched HttpArena's IPv4 loopback resolution so all 5 servers ran all 9 profiles cleanly.*
+
+### HttpArena Infrastructure Composite Leaderboard (9 Scored Profiles)
+
+Scored using HttpArena's exact [composite formula](https://http-arena.com/docs/scoring/composite-score/): each profile averages RPS across its scored connection counts (`256c` + `1024c` for H2), normalizes `0–1,000` against the field leader (weight `1` each, max **`9,000`** raw), with an optional `+500`/profile memory efficiency bonus (`sqrt(rps) / memoryMB`, max **`13,500`**).
+
+| Rank | Server | Lang | Raw `/9,000` | `+Mem /13,500` | `baseline` | `pipelined` | `limited-conn` | `json-tls` | `static-tls` | `baseline-h2` (avg) | `static-h2` (avg) | `baseline-h3` | `static-h3` |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **#1** | **okena** | x86-64 Asm | **8,337** | **11,763** | 515,514 | 3,670,832 | 418,650 | **170,265** | **121,248** | **2,886,935** | **314,894** | **974,831** | **144,179** |
+| **#2** | **naati-tuned** | **Goose** | **7,033** | **8,388** | **603,834** | 6,965,075 | **437,421** | 149,704 | 111,937 | 2,036,366 | 133,649 | 791,933 | 41,834 |
+| **#3** | **agensio** | C++ | **6,869** | **10,227** | 418,692 | 684,589 | 373,082 | 147,748 | 108,248 | 2,437,507 | 265,006 | 921,740 | 120,059 |
+| **#4** | **naati** *(PR `#1906`)* | **Goose** | **6,857** | **8,200** | 518,392 | **6,974,876** | 427,403 | 148,961 | 109,272 | 2,035,255 | 134,462 | 803,926 | 41,554 |
+| **#5** | **nginx** *(1.31.4 `-O3`)* | C | **4,489** | **5,188** | 399,331 | 483,364 | 346,156 | 123,443 | 88,435 | 350,002 | 107,255 | 680,243 | 50,822 |
+
+### Per-Profile Normalized Points (`0–1,000` each) & Tail Latency Highlights
+
+| Server | Raw `/9,000` | `baseline` | `pipelined` | `limited-conn` | `json-tls` | `static-tls` | `baseline-h2` | `static-h2` | `baseline-h3` | `static-h3` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **okena** | **8,337** | 854 | 526 | 957 | **1,000** | **1,000** | **1,000** | **1,000** | **1,000** | **1,000** |
+| **naati-tuned** | **7,033** | **1,000** | 999 | **1,000** | 879 | 923 | 705 | 424 | 812 | 290 |
+| **agensio** | **6,869** | 693 | 98 | 853 | 868 | 893 | 844 | 842 | 946 | 833 |
+| **naati** *(PR `#1906`)* | **6,857** | 859 | **1,000** | 977 | 875 | 901 | 705 | 427 | 825 | 288 |
+| **nginx** *(1.31.4 `-O3`)* | **4,489** | 661 | 69 | 791 | 725 | 729 | 121 | 341 | 698 | 352 |
+
+Key findings from the 9-profile run:
+- **`naati-tuned` finished #2 overall (`7,033 / 9,000`)**, ahead of C++ **`agensio`** (`6,869`) and **+56.7% ahead of tuned NGINX `1.31.4`** (`4,489`).
+- **Beat tuned NGINX `1.31.4` on 8 of 9 profiles** — `pipelined` **14.4×** (`6.97M` vs `483k`, p99 `10.2 ms` vs `223.9 ms`), `baseline-h2` **5.82×** (`2.04M` vs `350k`), `baseline` **+51%** (`603.8k` vs `399.3k`, p99 `7.42 ms` vs `17.30 ms`), `static-tls` **+27%**, `limited-conn` **+26%** (`13.7 ms` vs `35.9 ms` p99), `static-h2` **+25%**, `json-tls` **+21%**, `baseline-h3` **+18%** — while NGINX led on `static-h3` (`50.8k` vs `41.8k`).
+- **Beat `okena` (hand-written x86-64 assembly) on all 3 HTTP/1.1 connection profiles** (`baseline` **+17%**, `pipelined` **1.90×**, `limited-conn` **+4.5%** with **46% lower p99 latency**: `13.7 ms` vs `25.6 ms`).
+- **Where the remaining gap to #1 lives:** `1,286` of the `1,304`-point gap behind `okena` sits in just two profiles — `static-h2` (`-576 pts`) and `static-h3` (`-710 pts`), where assets larger than `32 KiB` (`app.js.br`, `hero.webp`, `vendor.js.br`) bypass the small-file fast path and H3 large-file stream pacing lags `okena`/`agensio`. Across the other 7 profiles combined, `naati-tuned` scores `6,319` vs `okena`'s `6,337` (`0.28%` apart).
+
+*Note: This is a self-hosted 6-core bare-metal execution of HttpArena's public harness rather than an official `http-arena.com` 64-core Threadripper run. See [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}) for official PR `#1906` status.*
