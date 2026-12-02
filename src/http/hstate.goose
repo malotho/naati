@@ -23,6 +23,7 @@ let CS_HFLUSH = 8;      // closing: responses of earlier pipelined requests (hel
 let CS_H2 = 20;        // an HTTP/2 connection (http/h2.goose): frames in and out, its streams are connections of their own
 let CS_H2HDR = 21;     // an HTTP/2 stream whose header block is still being received
 let CS_H3HDR = 22;     // an HTTP/3 stream whose header block is still being received / QPACK-blocked
+let CS_H2BODY = 23;    // an HTTP/2 stream parked waiting for inline request body DATA(END_STREAM)
 
 struct Conn {
     fd: i32 = -1, gen: u32 = 0, st: i64 = 0,

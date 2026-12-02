@@ -23,6 +23,7 @@ let RC_DECLINED = -5;
 let RC_REDIRECT = -10;     // internal redirect: run the phases again from server rewrite
 let RC_NAMED = -11;        // named location: run the phases again from the location rewrite phase
 let RC_412 = -12;          // not_modified filter wants 412 (ngx_http_filter_finalize_request)
+let RC_H2BODY = -13;       // HTTP/2 content handler parked waiting for inline DATA(END_STREAM)
 
 // ---- the response being produced ----
 var ho_buf: u8[>..<] = [];

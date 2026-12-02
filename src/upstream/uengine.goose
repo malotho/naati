@@ -1387,6 +1387,7 @@ fn up_client_run(idx: i64, rc0: i64) {
     }
     // the phases of a redirected request wait (auth_request subrequest, auth_delay, limit_req), as in hn_run_rc
     if rc == RC_SUBWAIT { c.st = CS_SUBWAIT; return; }
+    if rc == RC_H2BODY { c.st = CS_H2BODY; h2_body_wait_park(idx, hc_locs[r.loc].client_body_timeout); return; }
     if rc == RC_AGAIN { c.st = CS_DELAY; hn_timer(c, idx, r.wake_ms); return; }
     if rc == RC_OK && r.filter_finalize { c.close_when_sent = true; }
     if !ho_made { hn_close_request(idx, 0); return; }
@@ -1958,7 +1959,7 @@ fn up_body_start(idx: i64, ui: i64) -> i64 {
         }
     }
     // an HTTP/2 or HTTP/3 body declared empty still ends with END_STREAM / FIN
-    if c.h2s >= 0 && r.content_length_n == 0 && !h2_streams.items[c.h2s].in_closed { return h2_body_start(idx, ui); }
+    if c.h2s >= 0 && r.content_length_n == 0 && (!h2_streams.items[c.h2s].in_closed || h2_streams.items[c.h2s].has_preread) { return h2_body_start(idx, ui); }
     if c.h3s >= 0 && r.content_length_n == 0 && (!h3_streams.items[c.h3s].in_closed || h3_streams.items[c.h3s].has_preread) { return h3_body_start(idx, ui); }
     if r.content_length_n <= 0 && !r.chunked {
         u.cb_done = true;

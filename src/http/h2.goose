@@ -141,6 +141,7 @@ struct H2Stream {
     initialized: bool = false, waiting: bool = false, blocked: bool = false, exhausted: bool = false,
     in_closed: bool = false, out_closed: bool = false, rst_sent: bool = false, no_flow_control: bool = false,
     skip_data: bool = false, seen_regular: bool = false, pending_run: bool = false,
+    body_wait: bool = false, body_wait_tried: bool = false, bw_unarmed: bool = false,
     fin_q: bool = false,                    // the frame with END_STREAM is queued
     fin_sep: bool = false,                  // END_STREAM goes in a frame of its own (an unbuffered upstream response)
     // pseudo-headers: arena strings of the request
@@ -187,6 +188,7 @@ struct H2Conn {
     settings_ack: bool = false, table_update: bool = false, blocked: bool = false, goaway: bool = false,
     wblocked: bool = false,                 // the socket refused output: frames wait for EPOLLOUT
     posted: bool = false, need_hc: bool = false,
+    bw_unarmed: i64 = 0,                    // CS_H2BODY streams waiting for DATA within current h2_read_handler pass
 }
 var h2_conns = slot_pool<H2Conn> {};
 var h2_ix = slice_pool<i64> {};
@@ -974,6 +976,17 @@ var h2_srv_off: u8[..16] = [];
 var h2_ar_hp: u8[..32] = [];
 var h2_date_sec: i64 = -1;
 var h2_date_hp: u8[..48] = [];
+var h2_ct_raw: u8[..64] = [];
+var h2_ct_hp: u8[..80] = [];
+var h2_trl_k: u8[..32] = [];
+var h2_trl_v: u8[..32] = [];
+var h2_trl_hp: u8[..80] = [];
+// Zero-copy view of a complete DATA(END_STREAM) frame immediately following HEADERS in h2_rbuf.
+// Valid only synchronously during h2_run_request(s); any unconsumed bytes spill to st.pr_off on return.
+var h2_inline_s: i64 = -1;
+var h2_inline_from_pr: bool = false;
+var h2_inline_pos: i64 = 0;
+var h2_inline_len: i64 = 0;
 
 struct H2LocRet { ready: bool = false, ct_off: i64 = 0, ct_len: i64 = 0, blen: i64 = 0, hp: u8[..80] = [] }
 var h2_loc_ret: H2LocRet[>..<] = [];
@@ -1120,9 +1133,11 @@ fn h2_header_filter(r: Req&) {
     if r.o_date == -1 { h2_hb.append(h2_date_hp[..]); }
     if r.o_ctype.len > 0 {
         let ct = rq_s(r, r.o_ctype);
-        if no_crlf_nul(ct) {
-            h2_hb.push(64 + 31);
+        if r.o_charset.len == 0 && ct.len <= 64 && h2_ct_raw.len == ct.len && h2_ct_raw[..] == ct {
+            h2_hb.append(h2_ct_hp[..]);
+        } else if no_crlf_nul(ct) {
             if r.o_charset.len > 0 {
+                h2_hb.push(64 + 31);
                 let cs = rq_s(r, r.o_charset);
                 if no_crlf_nul(cs) {
                     h2_tmpv.clear();
@@ -1131,7 +1146,15 @@ fn h2_header_filter(r: Req&) {
                 } else {
                     h2_string_encode(h2_hb, ct, false);
                 }
+            } else if ct.len <= 64 {
+                h2_tmpv.clear();
+                h2_tmpv.push(64 + 31);
+                h2_string_encode(h2_tmpv, ct, false);
+                h2_ct_raw.clear(); h2_ct_raw.append(ct);
+                h2_ct_hp.clear(); h2_ct_hp.append(h2_tmpv);
+                h2_hb.append(h2_ct_hp[..]);
             } else {
+                h2_hb.push(64 + 31);
                 h2_string_encode(h2_hb, ct, false);
             }
         }
@@ -1265,18 +1288,54 @@ fn h2_finish(c: Conn&) {
             h2_tmpv.clear();
             http_eval_cv(r, t.value, h2_tmpv);
             if h2_tmpv.len == 0 { continue; }
-            oh_push(r, hs(t.name), h2_tmpv);
-            h2_hb.push(0);
-            h2_string_encode(h2_hb, hs(t.name), true);
-            h2_string_encode(h2_hb, h2_tmpv, false);
+            let tn = hs(t.name);
+            if !L.alog_off || L.post_action.len > 0 || i + 1 < L.trl_n { oh_push(r, tn, h2_tmpv); }
+            if tn.len <= 32 && h2_tmpv.len <= 32 && h2_trl_k.len == tn.len && h2_trl_v.len == h2_tmpv.len
+                && h2_trl_k[..] == tn && h2_trl_v[..] == h2_tmpv[..] {
+                h2_hb.append(h2_trl_hp[..]);
+            } else if tn.len <= 32 && h2_tmpv.len <= 32 {
+                h2_tmpn.clear();
+                h2_tmpn.push(0);
+                h2_string_encode(h2_tmpn, tn, true);
+                h2_string_encode(h2_tmpn, h2_tmpv, false);
+                h2_trl_k.clear(); h2_trl_k.append(tn);
+                h2_trl_v.clear(); h2_trl_v.append(h2_tmpv);
+                h2_trl_hp.clear(); h2_trl_hp.append(h2_tmpn);
+                h2_hb.append(h2_trl_hp[..]);
+            } else {
+                h2_hb.push(0);
+                h2_string_encode(h2_hb, tn, true);
+                h2_string_encode(h2_hb, h2_tmpv, false);
+            }
         }
         if h2_hb.len > 0 {
+            var st2 .= h2_streams.items[s];
+            let lf = st2.last_df;
+            let twire = 9 + h2_hb.len;
+            if lf >= 0 && !st2.fin_sep && h2_hb.len <= h2_conns.items[h].frame_size
+                && h2_frames.items[lf].seq == st2.last_seq && h2_frames.items[lf].pos == 0
+                && !h2_frames.items[lf].blocked && h2_frames.items[lf].stream == s
+                && h2_frames.items[lf].len + twire <= h2_frames.items[lf].cap {
+                var fr .= h2_frames.items[lf];
+                let dst = fr.off + fr.len;
+                h2_put_head_mem(dst, h2_hb.len, F_HEADERS, FL_END_STREAM | FL_END_HEADERS, st2.id);
+                hn_mem.items[dst + 9..dst + twire].move_from(h2_hb[..]);
+                fr.len += twire;
+                fr.fin = true;
+                h2_conns.items[h].qbytes += twire;
+                h2_conns.items[h].payload_bytes += h2_hb.len;
+                st2.fin_q = true;
+                st2.hsize += twire;
+                c.sent += twire;
+                h2_post(h);
+                return;
+            }
             let f = h2_headers_frame(h, s, 0, true);
             h2_queue_frame(h, f);
-            var st2 .= h2_streams.items[s];
-            st2.queued++;
-            st2.fin_q = true;
-            st2.hsize += h2_frames.items[f].len;
+            var st_t .= h2_streams.items[s];
+            st_t.queued++;
+            st_t.fin_q = true;
+            st_t.hsize += h2_frames.items[f].len;
             c.sent += h2_frames.items[f].len;
             h2_post(h);
             return;
@@ -1485,6 +1544,16 @@ fn h2_s_data(h: i64, pos0: i64, end: i64) -> i64 {
         let n2 = h2_get_node(h, sid, false);
         if n2 < 0 || h2_nodes.items[n2].stream != s || !h2_streams.items[s].live { return h2_s_skip_padded(h, pos, end); }
     }
+    if size > h2_streams.items[s].recv_window && h2_streams.items[s].body_wait {
+        let fci = h2_streams.items[s].fc;
+        h2_streams.items[s].body_wait = false;
+        h2_body_wait_clear(s);
+        hn_conns.items[fci].st = CS_READ;
+        hn_continue_content(fci);
+        if !h2_conns.items[h].live { return -1; }
+        let n2 = h2_get_node(h, sid, false);
+        if n2 < 0 || h2_nodes.items[n2].stream != s || !h2_streams.items[s].live { return h2_s_skip_padded(h, pos, end); }
+    }
     if size > h2_streams.items[s].recv_window && !h2_streams.items[s].rb_on && h2_body_will_buffer(s) {
         // NGINX reads the body as the request starts (the window of a buffered body opens at once): the request
         // that waits for this event to start its upstream starts reading the body now, into the bounded body store
@@ -1532,16 +1601,25 @@ fn h2_s_read_data(h: i64, pos0: i64, end: i64) -> i64 {
     c.payload_bytes += size;
     if h2_streams.items[s].rb_on {
         h2_body_data(s, pos, size, h2_streams.items[s].in_closed);
+    } else if h2_streams.items[s].body_wait {
+        if !h2_body_wait_deliver(h, s, pos, size, h2_streams.items[s].in_closed) || !h2_conns.items[h].live { return -1; }
     } else if size > 0 {
         var st .= h2_streams.items[s];
-        if !st.has_preread {
-            st.has_preread = true;
-            hn_grow(st.pr_off, st.pr_cap, hc_srvs[r.srv].h2_preread);
-            st.pr_len = 0;
-        }
-        if size > st.pr_cap - st.pr_len {
+        let lim = hc_srvs[r.srv].h2_preread;
+        if size > lim - st.pr_len {
             hl_conn_error(h2_tcp(h), 2, -1, "http2 preread buffer is full", ACT_H2);
             return h2_conn_error(h, H2_INTERNAL_ERROR);
+        }
+        let need = st.pr_len + size;
+        if !st.has_preread {
+            st.has_preread = true;
+            st.pr_len = 0;
+            hn_grow(st.pr_off, st.pr_cap, need);
+        } else if need > st.pr_cap {
+            var cap = st.pr_cap * 2;
+            if cap < need { cap = need; }
+            if cap > lim { cap = lim; }
+            hn_grow(st.pr_off, st.pr_cap, cap);
         }
         hn_mem.items[st.pr_off + st.pr_len..st.pr_off + st.pr_len + size].move_from(h2_rbuf[pos..pos + size]);
         st.pr_len += size;
@@ -2327,7 +2405,8 @@ recursive fn h2_s_process_header(h: i64, pos: i64, end: i64) -> i64 {
     return h2_s_header_complete(h, pos, end);
 }
 
-fn h2_s_header_complete(h: i64, pos: i64, end: i64) -> i64 {
+fn h2_s_header_complete(h: i64, pos0: i64, end: i64) -> i64 {
+    var pos = pos0;
     var c .= h2_conns.items[h];
     if c.length > 0 {
         if end - pos > 0 { c.st = S_HEADER_BLOCK; return pos; }
@@ -2340,6 +2419,9 @@ fn h2_s_header_complete(h: i64, pos: i64, end: i64) -> i64 {
         c.stream = -1;
         if s >= 0 && h2_streams.items[s].live && !h2_streams.items[s].pending_run {
             if h2_streams.items[s].rb_on { h2_body_data(s, 0, 0, true); }
+            else if h2_streams.items[s].body_wait {
+                if !h2_body_wait_deliver(h, s, 0, 0, true) { return -1; }
+            }
             else if h2_streams.items[s].initialized { h2_wake(s); }
         }
         if !h2_conns.items[h].live { return -1; }
@@ -2348,7 +2430,56 @@ fn h2_s_header_complete(h: i64, pos: i64, end: i64) -> i64 {
     }
     if s >= 0 {
         let np = pos + c.padding;
-        if !h2_streams.items[s].in_closed && end - np >= 9 && h2_rbuf[np + 3] == F_WINDOW_UPDATE {
+        var inline_data = false;
+        var dpos: i64 = 0;
+        var dlen: i64 = 0;
+        if !h2_streams.items[s].in_closed && c.padding == 0 && end - pos >= 9 {
+            let dhead = h2_u32(h2_rbuf, pos);
+            if (dhead & 0xff) == F_DATA {
+                let dflags = h2_rbuf[pos + 4] as i64;
+                let dsid = h2_u32(h2_rbuf, pos + 5) & 0x7fffffff;
+                let dl = dhead >> 8;
+                let st_id = h2_streams.items[s].id;
+                let pr_lim = hc_srvs[cq(hn_conns.items[h2_streams.items[s].fc]).srv].h2_preread;
+                if dsid == st_id && (dflags & (FL_END_STREAM | FL_PADDED)) == FL_END_STREAM
+                    && dl <= H2_LOCAL_MAX_FRAME_SIZE && dl <= pr_lim && end - (pos + 9) >= dl
+                    && dl <= h2_conns.items[h].recv_window && dl <= h2_streams.items[s].recv_window {
+                    var hc .= h2_conns.items[h];
+                    hc.recv_window -= dl;
+                    if hc.recv_window < H2_MAX_WINDOW / 4 {
+                        h2_send_window_update(h, 0, H2_MAX_WINDOW - hc.recv_window);
+                        h2_conns.items[h].recv_window = H2_MAX_WINDOW;
+                    }
+                    h2_conns.items[h].payload_bytes += dl;
+                    h2_streams.items[s].recv_window -= dl;
+                    h2_streams.items[s].in_closed = true;
+                    dpos = pos + 9;
+                    dlen = dl;
+                    pos += 9 + dl;
+                    inline_data = true;
+                }
+            }
+        }
+        if inline_data {
+            h2_inline_s = s;
+            h2_inline_from_pr = false;
+            h2_inline_pos = dpos;
+            h2_inline_len = dlen;
+            h2_run_request(s);
+            let leftover = h2_inline_s == s;
+            h2_inline_s = -1;
+            if leftover && h2_conns.items[h].live && h2_streams.items[s].live && !h2_streams.items[s].skip_data && dlen > 0 {
+                let rr .= cq(hn_conns.items[h2_streams.items[s].fc]);
+                if rr.content_length_n >= 0 || rr.chunked {
+                    var st2 .= h2_streams.items[s];
+                    st2.has_preread = true;
+                    st2.pr_len = 0;
+                    hn_grow(st2.pr_off, st2.pr_cap, dlen);
+                    hn_mem.items[st2.pr_off..st2.pr_off + dlen].move_from(h2_rbuf[dpos..dpos + dlen]);
+                    st2.pr_len = dlen;
+                }
+            }
+        } else if !h2_streams.items[s].in_closed && end - np >= 9 && h2_rbuf[np + 3] == F_WINDOW_UPDATE {
             let wsid = h2_u32(h2_rbuf, np + 5) & 0x7fffffff;
             if wsid == 0 || wsid == h2_streams.items[s].id {
                 h2_streams.items[s].pending_run = true;
@@ -3105,13 +3236,13 @@ fn h2_run_request(s: i64) {
             h2_stream_fail(fci, 400);
             return;
         }
-        if r.content_length_n > 0 && st.in_closed {
+        if r.content_length_n > 0 && st.in_closed && h2_inline_s != s {
             h2_req_log(fci, "client prematurely closed stream");
             h2_streams.items[s].skip_data = true;
             h2_stream_fail(fci, 400);
             return;
         }
-    } else if !st.in_closed {
+    } else if !st.in_closed || h2_inline_s == s {
         r.chunked = true;
     }
     if r.method == M_CONNECT { h2_req_log(fci, "client sent CONNECT method"); h2_stream_fail(fci, 405); return; }
@@ -3124,6 +3255,210 @@ fn h2_run_request(s: i64) {
 
 // ---------------------------------------------------------------- request bodies (ngx_http_v2_read_request_body)
 fn h2_discard(c: Conn&) { h2_streams.items[c.h2s].skip_data = true; }
+
+// Synchronously consumes an inline HTTP/2 request body when DATA(END_STREAM) is already available in h2_rbuf
+// or buffered in st.pr_off. Returns false without consuming on any length mismatch or size violation.
+fn h2_take_inline_body(r: Req&, out: u8[>..<]&) -> bool {
+    let c .= hn_conns.items[r.conn];
+    if c.h2s < 0 || h2_inline_s != c.h2s || r.sr >= 0 { return false; }
+    let blen = h2_inline_len;
+    if r.content_length_n >= 0 && blen != r.content_length_n { return false; }
+    let L .= hc_locs[r.loc];
+    if L.client_max_body_size > 0 && blen > L.client_max_body_size { return false; }
+    out.clear();
+    if blen > 0 {
+        if h2_inline_from_pr {
+            let st .= h2_streams.items[c.h2s];
+            out.append(hn_mem.items[st.pr_off..st.pr_off + blen]);
+        } else {
+            out.append(h2_rbuf[h2_inline_pos..h2_inline_pos + blen]);
+        }
+    }
+    if h2_inline_from_pr { h2_preread_free(c.h2s); }
+    r.head_len += blen;
+    h2_streams.items[c.h2s].skip_data = true;
+    h2_inline_s = -1;
+    h2_inline_from_pr = false;
+    return true;
+}
+
+// Parks an HTTP/2 stream waiting for its request body without allocating UpCtx/preread.
+// Returns RC_H2BODY if parked, or 0 if caller should fall back to standard async body reader.
+fn h2_wait_inline_body(r: Req&) -> i64 {
+    let c .= hn_conns.items[r.conn];
+    if c.h2s < 0 || r.sr >= 0 { return 0; }
+    var st .= h2_streams.items[c.h2s];
+    if st.body_wait_tried || st.in_closed || st.rb_on || st.skip_data || st.has_preread { return 0; }
+    let lim = hc_srvs[r.srv].h2_preread;
+    if r.content_length_n >= 0 && r.content_length_n > lim { return 0; }
+    let L .= hc_locs[r.loc];
+    if L.client_max_body_size > 0 && r.content_length_n > L.client_max_body_size { return 0; }
+    st.body_wait_tried = true;
+    st.body_wait = true;
+    return RC_H2BODY;
+}
+
+// Defers arming client_body_timeout while inside h2_read_handler so streams whose DATA arrives in the same read
+// avoid timer-heap insert/remove churn; any still-parked streams are armed when h2_read_handler finishes.
+fn h2_body_wait_park(fci: i64, timeout: i64) {
+    let s = hn_conns.items[fci].h2s;
+    if s < 0 { hn_timer(hn_conns.items[fci], fci, timeout); return; }
+    let h = h2_streams.items[s].h2;
+    if h2_conns.items[h].blocked {
+        if !h2_streams.items[s].bw_unarmed {
+            h2_streams.items[s].bw_unarmed = true;
+            h2_conns.items[h].bw_unarmed++;
+        }
+        return;
+    }
+    hn_timer(hn_conns.items[fci], fci, timeout);
+}
+
+fn h2_body_wait_clear(s: i64) {
+    var st .= h2_streams.items[s];
+    if st.bw_unarmed {
+        st.bw_unarmed = false;
+        h2_conns.items[st.h2].bw_unarmed--;
+    } else {
+        hn_untimer(hn_conns.items[st.fc]);
+    }
+}
+
+fn h2_arm_body_timers(h: i64) {
+    var list: i64[>..<] = [];
+    h2_conn_streams(h, list);
+    for s in list {
+        var st .= h2_streams.items[s];
+        if !st.live || !st.bw_unarmed { continue; }
+        st.bw_unarmed = false;
+        h2_conns.items[h].bw_unarmed--;
+        let fci = st.fc;
+        var fc .= hn_conns.items[fci];
+        if fc.st == CS_H2BODY && fc.deadline == 0 {
+            hn_timer(fc, fci, hc_locs[cq(fc).loc].client_body_timeout);
+        }
+    }
+    if h2_conns.items[h].bw_unarmed < 0 { h2_conns.items[h].bw_unarmed = 0; }
+}
+
+// Delivers DATA bytes to a stream parked in CS_H2BODY (h2_wait_inline_body).
+// On single-frame END_STREAM, resumes content handler zero-copy from h2_rbuf and closes the stream inline.
+// Returns false if a connection-level HTTP/2 error closed the connection.
+fn h2_body_wait_deliver(h: i64, s: i64, pos: i64, size: i64, last: bool) -> bool {
+    let fci = h2_streams.items[s].fc;
+    var fc .= hn_conns.items[fci];
+    var r .= cq(fc);
+    let lim = hc_srvs[r.srv].h2_preread;
+    if last && !h2_streams.items[s].has_preread {
+        h2_streams.items[s].body_wait = false;
+        h2_body_wait_clear(s);
+        fc.st = CS_READ;
+        h2_inline_s = s;
+        h2_inline_from_pr = false;
+        h2_inline_pos = pos;
+        h2_inline_len = size;
+        hn_continue_content(fci);
+        let leftover = h2_inline_s == s;
+        h2_inline_s = -1;
+        if leftover && h2_conns.items[h].live && h2_streams.items[s].live && !h2_streams.items[s].skip_data {
+            if size > 0 {
+                let rr .= cq(hn_conns.items[fci]);
+                if rr.content_length_n >= 0 || rr.chunked {
+                    var st2 .= h2_streams.items[s];
+                    st2.has_preread = true;
+                    st2.pr_len = 0;
+                    hn_grow(st2.pr_off, st2.pr_cap, size);
+                    hn_mem.items[st2.pr_off..st2.pr_off + size].move_from(h2_rbuf[pos..pos + size]);
+                    st2.pr_len = size;
+                }
+            }
+            h2_kick(fci, s);
+        }
+        return true;
+    }
+    if size > 0 {
+        var st .= h2_streams.items[s];
+        if size > lim - st.pr_len {
+            st.body_wait = false;
+            h2_body_wait_clear(s);
+            fc.st = CS_READ;
+            hn_continue_content(fci);
+            if h2_conns.items[h].live && h2_streams.items[s].live && !h2_streams.items[s].skip_data {
+                if h2_body_will_buffer(s) {
+                    // Temporarily hide in_closed so h2_body_start drains preread without finalizing before h2_body_data.
+                    let was_closed = h2_streams.items[s].in_closed;
+                    if was_closed { h2_streams.items[s].in_closed = false; }
+                    let early_err = h2_body_early(s);
+                    if h2_streams.items[s].live { h2_streams.items[s].in_closed = was_closed; }
+                    if early_err { h2_wake(s); return true; }
+                }
+                if h2_streams.items[s].live && h2_streams.items[s].rb_on {
+                    h2_body_data(s, pos, size, last);
+                    return true;
+                }
+                if h2_streams.items[s].live && !h2_streams.items[s].skip_data {
+                    hl_conn_error(h2_tcp(h), 2, -1, "http2 preread buffer is full", ACT_H2);
+                    let _ = h2_conn_error(h, H2_INTERNAL_ERROR);
+                    return false;
+                }
+            }
+            return true;
+        }
+        let need = st.pr_len + size;
+        if !st.has_preread {
+            st.has_preread = true;
+            st.pr_len = 0;
+            hn_grow(st.pr_off, st.pr_cap, need);
+        } else if need > st.pr_cap {
+            var cap = st.pr_cap * 2;
+            if cap < need { cap = need; }
+            if cap > lim { cap = lim; }
+            hn_grow(st.pr_off, st.pr_cap, cap);
+        }
+        hn_mem.items[st.pr_off + st.pr_len..st.pr_off + st.pr_len + size].move_from(h2_rbuf[pos..pos + size]);
+        st.pr_len += size;
+    }
+    if last {
+        h2_streams.items[s].body_wait = false;
+        h2_body_wait_clear(s);
+        fc.st = CS_READ;
+        h2_inline_s = s;
+        h2_inline_from_pr = true;
+        h2_inline_pos = 0;
+        h2_inline_len = h2_streams.items[s].pr_len;
+        hn_continue_content(fci);
+        let leftover = h2_inline_s == s;
+        h2_inline_s = -1;
+        h2_inline_from_pr = false;
+        if leftover && h2_conns.items[h].live && h2_streams.items[s].live {
+            h2_kick(fci, s);
+        }
+        return true;
+    }
+    // Still waiting for more DATA: unpark immediately if receive window/preread is exhausted or declared/max size exceeded
+    // so the standard async body reader sends WINDOW_UPDATE (avoiding flow-control deadlock) or fails fast with 400/413.
+    let st_now .= h2_streams.items[s];
+    let L .= hc_locs[r.loc];
+    let over_cl = r.content_length_n >= 0 && st_now.pr_len > r.content_length_n;
+    let over_max = L.client_max_body_size > 0 && st_now.pr_len > L.client_max_body_size;
+    if st_now.recv_window <= 0 || st_now.pr_len >= lim || over_cl || over_max {
+        h2_streams.items[s].body_wait = false;
+        h2_body_wait_clear(s);
+        hn_conns.items[fci].st = CS_READ;
+        hn_continue_content(fci);
+        if h2_conns.items[h].live && h2_streams.items[s].live && !h2_streams.items[s].skip_data {
+            if h2_body_will_buffer(s) {
+                let _ = h2_body_early(s);
+            }
+            h2_kick(fci, s);
+        }
+        return true;
+    }
+    if size > 0 && !h2_streams.items[s].bw_unarmed {
+        hn_timer(hn_conns.items[fci], fci, L.client_body_timeout);
+    }
+    return true;
+}
 
 fn h2_body_store(r: Req&, u: UpCtx&, data: const u8[:]) -> i64 {
     if u.nobuf {
@@ -3324,6 +3659,7 @@ fn h2_drive_stream(s: i64) {
     if fc.st == CS_FREE || fc.gen != st.fcgen || fc.h2s != s { return; }
     h2_streams.items[s].wwait = false;
     if fc.err && fc.st == CS_H2HDR { hn_close_request(st.fc, 0); return; }
+    if fc.err && fc.st == CS_H2BODY { h2_req_log(st.fc, "client prematurely closed stream"); hn_close_request(st.fc, 499); return; }
     // an upstream request that went back to the phases (error_page) starts again on the next drive
     for k in 4 {
         hn_drive(st.fc);
@@ -3344,6 +3680,10 @@ fn h2_stream_event(s: i64) {
     fc.eof = true;
     fc.rready = true;
     let h = st.h2;
+    if st.body_wait || st.bw_unarmed {
+        h2_streams.items[s].body_wait = false;
+        h2_body_wait_clear(s);
+    }
     if h2_conns.items[h].stream == s { h2_conns.items[h].stream = -1; }
     if st.node >= 0 && h2_nodes.items[st.node].stream == s {
         h2_nodes.items[st.node].stream = -1;
@@ -3455,6 +3795,7 @@ fn h2_stream_closed(idx: i64) {
         }
     }
     var hc .= h2_conns.items[h];
+    if st.bw_unarmed { h2_streams.items[s].bw_unarmed = false; hc.bw_unarmed--; }
     if hc.stream == s { hc.stream = -1; }
     if st.node >= 0 && h2_nodes.items[st.node].stream == s {
         h2_nodes.items[st.node].stream = -1;
@@ -3570,6 +3911,7 @@ fn h2_read_handler(h: i64) {
         if h2_tcp(h).err { h2_finalize(h, 0); return; }
     }
     if h2_conns.items[h].out >= 0 && h2_send_output_queue(h) < 0 { h2_finalize(h, 0); return; }
+    if h2_conns.items[h].bw_unarmed > 0 { h2_arm_body_timers(h); }
     h2_conns.items[h].blocked = false;
     h2_handle_connection(h);
 }

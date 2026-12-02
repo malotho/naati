@@ -584,6 +584,13 @@ fn hn_run(idx: i64, from: i64) {
     hn_run_rc(idx, hx_phases(cq(hn_conns.items[idx]), from));
 }
 
+// Resumes a location's content handler directly (used by CS_H2BODY when inline DATA(END_STREAM) arrives).
+fn hn_continue_content(idx: i64) {
+    ho_reset();
+    var r .= cq(hn_conns.items[idx]);
+    hn_run_rc(idx, hm_content(r, r.ch));
+}
+
 // Ends the request as ngx_http_finalize_request(r, rc0) does, or parks it when a phase handler asked for a delay.
 fn hn_run_rc(idx: i64, rc0: i64) {
     var c .= hn_conns.items[idx];
@@ -603,6 +610,12 @@ fn hn_run_rc(idx: i64, rc0: i64) {
         break;
     }
     if rc == RC_SUBWAIT { c.st = CS_SUBWAIT; if c.held > 0 { pf_flush_held(c); } return; }
+    if rc == RC_H2BODY {
+        if c.held > 0 { pf_flush_held(c); }
+        c.st = CS_H2BODY;
+        h2_body_wait_park(idx, hc_locs[r.loc].client_body_timeout);
+        return;
+    }
     if rc == RC_AGAIN {
         if c.held > 0 { pf_flush_held(c); }
         // auth_delay, limit_req: the request waits on a timer (CS_DELAY); hn_timeout continues it
@@ -634,6 +647,12 @@ fn hn_finalize(idx: i64, status: i64) {
         if rc == 444 { if c.held > 0 { c.held_after = 2; } else { c.timedout = c.h2s < 0 && c.h3s < 0; } hn_close_request(idx, 444); return; }
         if rc >= 300 || rc == 201 || rc == 204 { rc = hx_special(r, rc); continue; }
         break;
+    }
+    if rc == RC_H2BODY {
+        if c.held > 0 { pf_flush_held(c); }
+        c.st = CS_H2BODY;
+        h2_body_wait_park(idx, hc_locs[r.loc].client_body_timeout);
+        return;
     }
     if !ho_made { hn_close_request(idx, status); return; }
     r.request_complete = true;
@@ -1309,7 +1328,7 @@ fn hn_timeout(idx: i64) {
         return;
     }
     if st == CS_H2 { h2_timeout(idx); return; }
-    if st == CS_H2HDR || st == CS_H3HDR {
+    if st == CS_H2HDR || st == CS_H3HDR || st == CS_H2BODY {
         hl_req_error(cq(c), 7, 110, "client timed out");
         hn_close_request(idx, 408);
         return;
@@ -1785,7 +1804,7 @@ fn hn_drive(idx: i64) {
         if st == CS_HFLUSH { pf_hflush_event(idx); return; }
         if st == CS_UP { up_drive(idx); return; }
         if st == CS_H2 { h2_event(idx); return; }
-        if st == CS_H2HDR || st == CS_H3HDR { return; }
+        if st == CS_H2HDR || st == CS_H3HDR || st == CS_H2BODY { return; }
         if st == CS_WRITE {
             // ngx_http_test_reading while a response is pending: the client went away
             if c.rready && !cq(c).discard_body {
