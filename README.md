@@ -13,9 +13,12 @@
 <p align="center">
   <a href="https://github.com/malotho/naati/releases"><img src="https://img.shields.io/github/v/release/malotho/naati?style=flat-square" alt="Latest Release" /></a>
   <a href="https://github.com/malotho/naati/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/malotho/naati/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI" /></a>
-  <a href="https://http-arena.com/frameworks/naati/"><img src="https://img.shields.io/static/v1?label=HttpArena&amp;message=%232%20HTTP%2F1.1%20%C2%B7%20%233%20Overall&amp;color=00d084&amp;style=flat-square" alt="HttpArena Infrastructure #2 HTTP/1.1 · #3 Overall" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License" /></a>
   <a href="https://malotho.github.io/naati/"><img src="https://img.shields.io/badge/Docs-malotho.github.io%2Fnaati-0ea5e9?style=flat-square" alt="Documentation" /></a>
+  <br />
+  <a href="https://http-arena.com/#type=infrastructure&amp;tuned=0"><img src="https://img.shields.io/endpoint?url=https://http-arena.com/badge/naati/h1.json&amp;style=flat-square" alt="HTTP Arena H/1.1" /></a>
+  <a href="https://http-arena.com/board/http2/#type=infrastructure&amp;tuned=0"><img src="https://img.shields.io/endpoint?url=https://http-arena.com/badge/naati/h2.json&amp;style=flat-square" alt="HTTP Arena H/2" /></a>
+  <a href="https://http-arena.com/board/http3/#type=infrastructure&amp;tuned=0"><img src="https://img.shields.io/endpoint?url=https://http-arena.com/badge/naati/h3.json&amp;style=flat-square" alt="HTTP Arena H/3" /></a>
 </p>
 
 <p align="center">
@@ -57,16 +60,16 @@ Download verified packages and `SHA256SUMS` from [GitHub Releases](https://githu
 
 ## Performance (HttpArena)
 
-Independent 64-core benchmarks by **[HttpArena](https://http-arena.com/frameworks/naati/)** (`Infrastructure` category — snapshot `2026-12-03`, `naati v0.1.4`; live standings update continuously on [http-arena.com](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) as new submissions run):
+Independent 64-core benchmarks by **[HttpArena](https://http-arena.com/frameworks/naati/)** (`Infrastructure` category — live rank badges above auto-update from `http-arena.com`; highlights below reflect the `2026-12-03` snapshot of `naati v0.1.4` on the [live Infrastructure board](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0)):
 
-- **Standings & Medals:** [**🥈 #2 HTTP/1.1**](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) · [**🥉 #3 Overall**](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) · [**🥇 #1 Pipelined**](https://http-arena.com/frameworks/naati/) (`43M req/s`) · [**🥉 #3 HTTP/3**](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0) — **8 official Infrastructure medals** (`🥇 1 · 🥈 3 · 🥉 4`).
-- **Scale & Protocols:** Only Infrastructure server holding **1,000,000 concurrent connections** (`CON-1M` & `CON-1M-TLS`, sub-ms p99), plus **Unary gRPC** (`~6.5M req/s`, [gRPC board](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)) and **96.9% HTTP/1.1 compliance** ([`naati` report](https://http-arena.com/frameworks/naati/)).
+- **8 Official Achievements (`🥇 1 Gold · 🥈 3 Silver · 🥉 4 Bronze`):** [🥇 Pipelined (`#1/10`)](https://http-arena.com/board/pipelined/#type=infrastructure&tuned=0) · [🥈 HTTP/1.1 (`#2/10`)](https://http-arena.com/#type=infrastructure&tuned=0) · [🥈 Baseline (`#2/10`)](https://http-arena.com/board/baseline/#type=infrastructure&tuned=0) · [🥈 JSON TLS (`#2/8`)](https://http-arena.com/board/json-tls/#type=infrastructure&tuned=0) · [🥉 HTTP/3 (`#3/7`)](https://http-arena.com/board/http3/#type=infrastructure&tuned=0) · [🥉 Short-lived (`#3/10`)](https://http-arena.com/board/short-lived/#type=infrastructure&tuned=0) · [🥉 Baseline H/3 (`#3/7`)](https://http-arena.com/board/baseline-h3/#type=infrastructure&tuned=0) · [🥉 Static TLS (`#3/8`)](https://http-arena.com/board/static-tls/#type=infrastructure&tuned=0).
+- **Scale & Protocols:** [**🥉 #3 Overall Infrastructure**](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0), only Infrastructure server holding **1,000,000 concurrent connections** (`CON-1M` & `CON-1M-TLS`, sub-ms p99), **Unary gRPC** (`~6.5M req/s`, [gRPC board](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)), and **96.9% HTTP/1.1 compliance** ([`naati` report](https://http-arena.com/frameworks/naati/)).
 
 | Head-to-Head vs. NGINX | Highlight (`naati` vs. `nginx`) | Live on HttpArena |
 |---|---|---|
 | **Overall Composite** | **+53%** (wins 8 of 9 scored profiles) | [Overall Board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/1.1 & TLS** | **+47%** composite · **>50% less RAM** · **1.29–1.37×** TLS | [HTTP/1.1 Board](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) |
-| **Pipelined** | **10.7×** throughput (**🥇 #1 Infrastructure**) | [`naati` Page](https://http-arena.com/frameworks/naati/) |
+| **Pipelined** | **10.7×** throughput (**🥇 #1 Infrastructure**, `43M req/s`) | [Pipelined Board](https://http-arena.com/board/pipelined/#type=infrastructure&tuned=0) |
 | **HTTP/2** | **+70%** composite (**3.8×** Baseline; NGINX leads Static at `0.76×`) | [HTTP/2 Board](https://http-arena.com/board/http2/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/3** | **+62%** composite (**2.0×** Static · **1.36×** Baseline) | [HTTP/3 Board](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0) |
 
