@@ -428,6 +428,8 @@ struct HLoc {
     alog_start: i64 = 0, alog_n: i64 = 0, alog_off: bool = false, alog_set: bool = false,
     // open_log_file_cache: a cache (its node, -1 off), max, inactive (s), min_uses, valid (s)
     olc: i64 = -1, olc_max: i64 = 0, olc_inactive: i64 = 10, olc_min_uses: i64 = 1, olc_valid: i64 = 60,
+    // open_file_cache: max (0 = off), inactive (ms), valid (ms), min_uses, errors
+    ofc_max: i64 = 0, ofc_inactive: i64 = 60000, ofc_valid: i64 = 60000, ofc_min_uses: i64 = 1, ofc_errors: bool = false,
     client_max_body_size: i64 = 1048576,
     lingering_close: i64 = 1, lingering_time: i64 = 30000, lingering_timeout: i64 = 5000,
     send_timeout: i64 = 60000, client_body_timeout: i64 = 60000,
@@ -507,9 +509,11 @@ struct HLoc {
     fast_hdr: bool = false,                       // no expires, add_header/trailer, userid, gunzip, addition, sub, charset, ssi, gzip
     fast_ret: bool = false,                       // rw_start is a single constant 200 literal return
     fast_cacheable: bool = false,                 // eligible for zero-alloc H1/H2 response memoization (hfast.goose)
+    fast_dyn: bool = false,                       // eligible for zero-alloc fast-sync dynamic handler hook (hm_fast_dyn)
     fast_ret_body: HStr = HStr {},
     fast_ret_h1: HStr = HStr {},                  // "\r\nContent-Type: <default_type>\r\nContent-Length: <len>\r\n"
 }
+var hc_has_fast_dyn: bool = false;
 let HH_EMPTY_GIF = 1;
 let HH_PROXY = 2;
 let HH_FLV = 3;

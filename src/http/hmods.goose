@@ -81,6 +81,17 @@ fn hm_content(r: Req&, handler: i64) -> i64 {
     return 500;
 }
 
+// Reusable scratch buffers & zero-alloc fast-sync content hook for L.fast_dyn locations (called from H1/H2/H3 fast paths).
+var hm_fd_body: u8[>..<] = [];
+var hm_fd_ct: u8[..64] = [];
+
+fn hm_fast_dyn(srv: i64, loc: i64, method: i64, uri: const u8[:], args: const u8[:], req_body: const u8[:],
+               out_status: i64&, out_ct: u8[..64]&, out_body: u8[>..<]&) -> bool {
+    let handler = hc_locs[loc].handler;
+    if handler == 0 { return false; }
+    return false;
+}
+
 // ---------------------------------------------------------------- stub_status
 // The counters of ngx_http_stub_status_module live in one shared region (atomic words): accepted, handled,
 // requests, active, then reading, writing, waiting (the class a connection is in: Conn.sclass 1..3).

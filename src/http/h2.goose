@@ -16,6 +16,7 @@ import slice_pool;
 import core.sys;
 import core.hash;
 import core.uring;
+import tls.tio;
 import http.hsys;
 import http.hreq;
 import http.htime;
@@ -25,6 +26,7 @@ import http.hlog;
 import http.hfile;
 import http.hfast;
 import http.hout;
+import http.hmods;
 import http.h2hpack;
 import conf.http_conf;
 import conf.http_v2;
@@ -180,15 +182,17 @@ struct H2Conn {
     send_window: i64 = 0, send_queued: i64 = 0, recv_window: i64 = 0, init_window: i64 = 0, frame_size: i64 = 0,
     w_head: i64 = -1, w_tail: i64 = -1,     // waiting streams
     out: i64 = -1,                          // last_out: the newest frame
+    out_blk_prev: i64 = -1,                 // last unblocked stream frame before first blocked/control frame (-1 if none)
     qbytes: i64 = 0,                        // bytes in the queue
     ix_off: i64 = 0, ix_n: i64 = 0,         // streams_index: run of h2_ix
     dep_head: i64 = -1, dep_tail: i64 = -1,
     cl_head: i64 = -1, cl_tail: i64 = -1, closed_nodes: i64 = 0,
     last_sid: i64 = 0, lingering_time: i64 = 0,
-    settings_ack: bool = false, table_update: bool = false, blocked: bool = false, goaway: bool = false,
+    settings_ack: bool = false, blocked: bool = false, goaway: bool = false,
     wblocked: bool = false,                 // the socket refused output: frames wait for EPOLLOUT
     posted: bool = false, need_hc: bool = false,
     bw_unarmed: i64 = 0,                    // CS_H2BODY streams waiting for DATA within current h2_read_handler pass
+    pending_peer_hsize: i64 = -1,           // deferred SETTINGS_HEADER_TABLE_SIZE applied once SETTINGS_ACK queues
 }
 var h2_conns = slot_pool<H2Conn> {};
 var h2_ix = slice_pool<i64> {};
@@ -504,6 +508,15 @@ var h2f_ref: u8[..256] = [];
 var h2f_huff: u8[512] = [0; 512];
 var h2f_dname: u8[256] = [0; 256];
 var h2f_dval: u8[256] = [0; 256];
+var h2f_hp: u8[>..<] = [];
+var h2f_fhdr: u8[320] = [0; 320];
+var h2_drain_buf: u8[4096] = [0; 4096];
+// Transactional staging buffer for client HPACK incremental indexing (0x40..0x7f) in h2_fast_headers.
+// Committed to c.hp ONLY after all fast-path checks succeed (zero side effects on -1 fallback).
+var h2f_idx_sidx: i64[8] = [0; 8];
+var h2f_idx_off: i64[8] = [0; 8];
+var h2f_idx_len: i64[8] = [0; 8];
+var h2f_idx_buf: u8[1024] = [0; 1024];
 // Per-burst deterministic HPACK repeat memo (valid strictly within one h2_read_handler pass).
 var h2f_prev_h: i64 = -1;
 var h2f_prev_slot: i64 = -1;
@@ -545,6 +558,7 @@ fn h2f_out_flush(h: i64) {
     h2_frames.items[f].blocked = true;
     h2_frames.items[f].next = h2_conns.items[h].out;
     h2_conns.items[h].out = f;
+    h2_conns.items[h].out_blk_prev = -1;
     h2_conns.items[h].wblocked = true;
     if cc.ur_id >= 0 { ur_conn_want_tx_wake(cc.ur_id); }
 }
@@ -564,26 +578,38 @@ fn h2_queue_frame(h: i64, f: i64) {
     }
     h2_frames.items[f].next = o;
     if prev < 0 { c.out = f; } else { h2_frames.items[prev].next = f; }
+    if fr.blocked || fr.stream < 0 {
+        c.out_blk_prev = prev;
+    } else if prev == c.out_blk_prev {
+        c.out_blk_prev = f;
+    }
 }
 
 fn h2_queue_blocked_frame(h: i64, f: i64) {
     var c .= h2_conns.items[h];
-    var prev: i64 = -1;
-    var o = c.out;
-    while o >= 0 {
-        let x .= h2_frames.items[o];
-        if x.blocked || x.stream < 0 { break; }
-        prev = o;
-        o = x.next;
+    let prev = c.out_blk_prev;
+    if prev < 0 {
+        h2_frames.items[f].next = c.out;
+        c.out = f;
+    } else {
+        h2_frames.items[f].next = h2_frames.items[prev].next;
+        h2_frames.items[prev].next = f;
     }
-    h2_frames.items[f].next = o;
-    if prev < 0 { c.out = f; } else { h2_frames.items[prev].next = f; }
+    let fr .= h2_frames.items[f];
+    if !fr.blocked && fr.stream >= 0 { c.out_blk_prev = f; }
 }
 
 fn h2_queue_ordered_frame(h: i64, f: i64) {
     var c .= h2_conns.items[h];
-    h2_frames.items[f].next = c.out;
+    let old_out = c.out;
+    h2_frames.items[f].next = old_out;
     c.out = f;
+    let fr .= h2_frames.items[f];
+    if fr.blocked || fr.stream < 0 {
+        c.out_blk_prev = -1;
+    } else if c.out_blk_prev < 0 && (old_out < 0 || h2_frames.items[old_out].blocked || h2_frames.items[old_out].stream < 0) {
+        c.out_blk_prev = f;
+    }
 }
 
 fn h2_control(h: i64, typ: i64, flags: i64, sid: i64, payload: const u8[:]) -> i64 {
@@ -760,13 +786,21 @@ fn h2_send_output_queue(h: i64) -> i64 {
     // relink what is left, newest first (h2_order[0] is the newest)
     var head: i64 = -1;
     var tail: i64 = -1;
+    var blk_prev: i64 = -1;
+    var seen_blk = false;
     for f in h2_order {
         if f < 0 { continue; }
         h2_frames.items[f].next = -1;
         if tail < 0 { head = f; } else { h2_frames.items[tail].next = f; }
+        if !seen_blk {
+            let fr .= h2_frames.items[f];
+            if fr.blocked || fr.stream < 0 { seen_blk = true; }
+            else { blk_prev = f; }
+        }
         tail = f;
     }
     h2_conns.items[h].out = head;
+    h2_conns.items[h].out_blk_prev = blk_prev;
     if failed { h2_tcp(h).err = true; return -1; }
     var c2 .= h2_conns.items[h];
     if head >= 0 {
@@ -969,15 +1003,7 @@ fn h2_headers_frame(h: i64, s: i64, from: i64, fin: bool) -> i64 {
     return f;
 }
 
-// Pre-encoded HPACK blocks for static response headers (Server, Accept-Ranges, 1s Date, per-loc fast_ret).
-var h2_consts_ok: bool = false;
-var h2_srv_on: u8[..24] = [];
-var h2_srv_off: u8[..16] = [];
-var h2_ar_hp: u8[..32] = [];
-var h2_date_sec: i64 = -1;
-var h2_date_hp: u8[..48] = [];
-var h2_ct_raw: u8[..64] = [];
-var h2_ct_hp: u8[..80] = [];
+// Reusable trailer memo & inline DATA(END_STREAM) view.
 var h2_trl_k: u8[..32] = [];
 var h2_trl_v: u8[..32] = [];
 var h2_trl_hp: u8[..80] = [];
@@ -988,45 +1014,52 @@ var h2_inline_from_pr: bool = false;
 var h2_inline_pos: i64 = 0;
 var h2_inline_len: i64 = 0;
 
-struct H2LocRet { ready: bool = false, ct_off: i64 = 0, ct_len: i64 = 0, blen: i64 = 0, hp: u8[..80] = [] }
-var h2_loc_ret: H2LocRet[>..<] = [];
-
-fn h2_ensure_consts_date() {
-    if !h2_consts_ok {
-        h2_tmpv.clear(); h2_tmpv.push(64 + 54); h2_string_encode(h2_tmpv, "nginx/1.30.8", false);
-        h2_srv_on.clear(); h2_srv_on.append(h2_tmpv);
-        h2_tmpv.clear(); h2_tmpv.push(64 + 54); h2_string_encode(h2_tmpv, "nginx", false);
-        h2_srv_off.clear(); h2_srv_off.append(h2_tmpv);
-        h2_tmpv.clear(); h2_tmpv.push(0); h2_string_encode(h2_tmpv, "Accept-Ranges", true); h2_string_encode(h2_tmpv, "bytes", false);
-        h2_ar_hp.clear(); h2_ar_hp.append(h2_tmpv);
-        h2_consts_ok = true;
+// Encodes compact per-connection HPACK response headers for a pf_fr slot using H2Enc.
+fn h2_enc_emit_fr(h: i64, slot: i64, out: u8[>..<]&) {
+    out.clear();
+    h2_enc_begin(h, out);
+    var e .= h2_encs[h];
+    let m .= pf_fr_meta[slot];
+    let h2e .= pf_fr_h2[slot];
+    out.push(136);   // :status 200
+    let st_s = if h2e.srv_tok == 0 { "nginx" } else { "nginx/1.30.8" };
+    h2_enc_hdr(e, out, H2E_SRV, h2e.srv_tok as u64, 54, 6, st_s, true);
+    h2_enc_hdr(e, out, H2E_DATE, ht_sec as! u64, 33, 4, ht_http, true);
+    h2_enc_hdr(e, out, H2E_CT, h2e.ct_h, 31, 12, h2e.ct[..], true);
+    h2_enc_cl(e, out, m.body_len, h2e.cl[..]);
+    if h2e.lm.len > 0 {
+        h2_enc_hdr(e, out, H2E_LM, h2e.lm_sec as! u64, 44, 13, h2e.lm[..], true);
     }
-    if h2_date_sec != ht_sec {
-        h2_tmpv.clear(); h2_tmpv.push(64 + 33); h2_string_encode(h2_tmpv, ht_http, false);
-        h2_date_hp.clear(); h2_date_hp.append(h2_tmpv);
-        h2_date_sec = ht_sec;
+    if h2e.emit_vary {
+        h2_enc_hdr(e, out, H2E_VARY, 1, 59, 4, "Accept-Encoding", true);
+    }
+    if h2e.has_etag {
+        h2_write_lit_no_idx(out, 34, h2e.et[..]);
+    }
+    if h2e.ce_enc == 1 {
+        h2_enc_hdr(e, out, H2E_CE, 1, 26, 16, "br", true);
+    } else if h2e.ce_enc == 2 {
+        h2_enc_hdr(e, out, H2E_CE, 2, 26, 16, "gzip", true);
+    }
+    if h2e.has_ar {
+        h2_enc_hdr(e, out, H2E_AR, 1, 18, 13, "bytes", true);
     }
 }
 
-fn h2_ensure_fc(e: FcEnt&) {
-    if e.h2_ready { return; }
+// Encodes compact per-connection HPACK response headers for a fast_dyn 200 response using H2Enc.
+fn h2_enc_emit_dyn(h: i64, srv_tok: i64, ct: const u8[:], blen: i64, out: u8[>..<]&) {
+    out.clear();
+    h2_enc_begin(h, out);
+    var e .= h2_encs[h];
+    out.push(136);   // :status 200
+    let st_k: u64 = if srv_tok == 0 { 0 } else { 1 };
+    let st_s = if srv_tok == 0 { "nginx" } else { "nginx/1.30.8" };
+    h2_enc_hdr(e, out, H2E_SRV, st_k, 54, 6, st_s, true);
+    h2_enc_hdr(e, out, H2E_DATE, ht_sec as! u64, 33, 4, ht_http, true);
+    h2_enc_hdr(e, out, H2E_CT, hash_fast(ct), 31, 12, ct, ct.len <= 64);
     h2_tmpv.clear();
-    h2_tmpv.push(64 + 44);
-    h2_string_encode(h2_tmpv, e.lm[..], false);
-    e.h2_lm.clear(); e.h2_lm.append(h2_tmpv);
-    var cl: u8[>..] = [];
-    format(cl, e.st.size);
-    e.h2_cl_lm.clear();
-    e.h2_cl_lm.push(64 + 28);
-    e.h2_cl_lm.push(cl.len as! u8);
-    e.h2_cl_lm.append(cl);
-    e.h2_cl_lm.append(e.h2_lm[..]);
-    h2_tmpv.clear();
-    h2_tmpv.push(0);
-    h2_string_encode(h2_tmpv, "ETag", true);
-    h2_string_encode(h2_tmpv, e.et[..], false);
-    e.h2_et.clear(); e.h2_et.append(h2_tmpv);
-    e.h2_ready = true;
+    format(h2_tmpv, blen);
+    h2_enc_cl(e, out, blen, h2_tmpv[..]);
 }
 
 fn h2_emit_hb_head(r: Req&, c: Conn&, s: i64, h: i64) {
@@ -1045,65 +1078,38 @@ fn h2_emit_hb_head(r: Req&, c: Conn&, s: i64, h: i64) {
 }
 
 fn h2_fast_ret_head(r: Req&, L: HLoc&) {
-    h2_ensure_consts_date();
-    while h2_loc_ret.len <= r.loc { h2_loc_ret.push(H2LocRet {}); }
-    var lr .= h2_loc_ret[r.loc];
-    if !lr.ready || lr.ct_off != L.default_type.off || lr.ct_len != L.default_type.len || lr.blen != L.fast_ret_body.len {
-        h2_tmpv.clear();
-        h2_tmpv.push(64 + 31);
-        h2_string_encode(h2_tmpv, hs(L.default_type), false);
-        h2_tmpv.push(64 + 28);
-        var cl: u8[>..] = [];
-        format(cl, L.fast_ret_body.len);
-        h2_tmpv.push(cl.len as! u8);
-        h2_tmpv.append(cl);
-        lr.hp.clear(); lr.hp.append(h2_tmpv);
-        lr.ct_off = L.default_type.off;
-        lr.ct_len = L.default_type.len;
-        lr.blen = L.fast_ret_body.len;
-        lr.ready = true;
-    }
     var c .= rc_of(r);
     let s = c.h2s;
     let h = h2_streams.items[s].h2;
-    h2_hb.clear();
-    if h2_conns.items[h].table_update { h2_hb.push(0x20); h2_conns.items[h].table_update = false; }
-    h2_hb.push(136);   // :status 200
-    h2_hb.append(if L.server_tokens == 0 { h2_srv_off[..] } else { h2_srv_on[..] });
-    h2_hb.append(h2_date_hp[..]);
-    h2_hb.append(lr.hp[..]);
+    h2_enc_emit_dyn(h, L.server_tokens, hs(L.default_type), L.fast_ret_body.len, h2_hb);
     h2_emit_hb_head(r, c, s, h);
 }
 
 fn h2_fast_static_head(r: Req&, L: HLoc&, ent: i64) {
-    h2_ensure_consts_date();
-    var e .= fc_ents[ent];
-    h2_ensure_fc(e);
-    if !e.ct_h2_ok {
-        h2_tmpv.clear();
-        h2_tmpv.push(64 + 31);
-        h2_string_encode(h2_tmpv, e.ct_str[..], false);
-        e.ct_h2.clear(); e.ct_h2.append(h2_tmpv);
-        e.ct_h2_ok = true;
-    }
+    let e .= fc_ents[ent];
     var c .= rc_of(r);
     let s = c.h2s;
     let h = h2_streams.items[s].h2;
     h2_hb.clear();
-    if h2_conns.items[h].table_update { h2_hb.push(0x20); h2_conns.items[h].table_update = false; }
+    h2_enc_begin(h, h2_hb);
+    var enc .= h2_encs[h];
     h2_hb.push(136);   // :status 200
-    h2_hb.append(if L.server_tokens == 0 { h2_srv_off[..] } else { h2_srv_on[..] });
-    h2_hb.append(h2_date_hp[..]);
-    h2_hb.append(e.ct_h2[..]);
-    h2_hb.append(e.h2_cl_lm[..]);
-    if L.etag { h2_hb.append(e.h2_et[..]); }
-    if L.max_ranges != 0 { h2_hb.append(h2_ar_hp[..]); }
+    let st_k: u64 = if L.server_tokens == 0 { 0 } else { 1 };
+    let st_s = if L.server_tokens == 0 { "nginx" } else { "nginx/1.30.8" };
+    h2_enc_hdr(enc, h2_hb, H2E_SRV, st_k, 54, 6, st_s, true);
+    h2_enc_hdr(enc, h2_hb, H2E_DATE, ht_sec as! u64, 33, 4, ht_http, true);
+    h2_enc_hdr(enc, h2_hb, H2E_CT, hash_fast(e.ct_str[..]), 31, 12, e.ct_str[..], e.ct_str.len <= 64);
+    h2_tmpv.clear();
+    format(h2_tmpv, e.st.size);
+    h2_enc_cl(enc, h2_hb, e.st.size, h2_tmpv[..]);
+    h2_enc_hdr(enc, h2_hb, H2E_LM, e.lm_sec as! u64, 44, 13, e.lm[..], true);
+    if L.etag { h2_write_lit_no_idx(h2_hb, 34, e.et[..]); }
+    if L.max_ranges != 0 { h2_enc_hdr(enc, h2_hb, H2E_AR, 1, 18, 13, "bytes", true); }
     h2_emit_hb_head(r, c, s, h);
 }
 
 // ngx_http_v2_header_filter (the main request of a stream).
 fn h2_header_filter(r: Req&) {
-    h2_ensure_consts_date();
     var c .= rc_of(r);
     let s = c.h2s;
     let h = h2_streams.items[s].h2;
@@ -1122,59 +1128,49 @@ fn h2_header_filter(r: Req&) {
         if st == 400 { status = 12; } else if st == 404 { status = 13; } else if st == 500 { status = 14; }
     }
     h2_hb.clear();
-    if h2_conns.items[h].table_update { h2_hb.push(0x20); h2_conns.items[h].table_update = false; }
+    h2_enc_begin(h, h2_hb);
+    var enc .= h2_encs[h];
     if status != 0 { h2_hb.push((128 + status) as! u8); }
     else {
-        h2_hb.push(0x48);
+        h2_hb.push(0x08);   // Literal Without Indexing, name index 8 (:status)
         h2_hb.push(3);
         format_int(h2_hb, st, 10, 3, '0');
     }
-    if r.o_server == -1 { h2_hb.append(if L.server_tokens == 0 { h2_srv_off[..] } else { h2_srv_on[..] }); }
-    if r.o_date == -1 { h2_hb.append(h2_date_hp[..]); }
+    if r.o_server == -1 {
+        let st_k: u64 = if L.server_tokens == 0 { 0 } else { 1 };
+        let st_s = if L.server_tokens == 0 { "nginx" } else { "nginx/1.30.8" };
+        h2_enc_hdr(enc, h2_hb, H2E_SRV, st_k, 54, 6, st_s, true);
+    }
+    if r.o_date == -1 { h2_enc_hdr(enc, h2_hb, H2E_DATE, ht_sec as! u64, 33, 4, ht_http, true); }
     if r.o_ctype.len > 0 {
         let ct = rq_s(r, r.o_ctype);
-        if r.o_charset.len == 0 && ct.len <= 64 && h2_ct_raw.len == ct.len && h2_ct_raw[..] == ct {
-            h2_hb.append(h2_ct_hp[..]);
-        } else if no_crlf_nul(ct) {
+        if no_crlf_nul(ct) {
             if r.o_charset.len > 0 {
-                h2_hb.push(64 + 31);
                 let cs = rq_s(r, r.o_charset);
                 if no_crlf_nul(cs) {
                     h2_tmpv.clear();
                     format(h2_tmpv, ct, "; charset=", cs);
-                    h2_string_encode(h2_hb, h2_tmpv, false);
+                    h2_write_lit_no_idx(h2_hb, 31, h2_tmpv);
                 } else {
-                    h2_string_encode(h2_hb, ct, false);
+                    h2_enc_hdr(enc, h2_hb, H2E_CT, hash_fast(ct), 31, 12, ct, ct.len <= 64);
                 }
-            } else if ct.len <= 64 {
-                h2_tmpv.clear();
-                h2_tmpv.push(64 + 31);
-                h2_string_encode(h2_tmpv, ct, false);
-                h2_ct_raw.clear(); h2_ct_raw.append(ct);
-                h2_ct_hp.clear(); h2_ct_hp.append(h2_tmpv);
-                h2_hb.append(h2_ct_hp[..]);
             } else {
-                h2_hb.push(64 + 31);
-                h2_string_encode(h2_hb, ct, false);
+                h2_enc_hdr(enc, h2_hb, H2E_CT, hash_fast(ct), 31, 12, ct, ct.len <= 64);
             }
         }
     }
     if r.o_clen >= 0 {
-        h2_hb.push(64 + 28);
         h2_tmpv.clear();
         format(h2_tmpv, r.o_clen);
-        h2_hb.push(h2_tmpv.len as! u8);
-        h2_hb.append(h2_tmpv);
+        h2_enc_cl(enc, h2_hb, r.o_clen, h2_tmpv[..]);
     }
     if r.o_lm < 0 && r.o_lmt != -1 {
         if pf_lm_ent >= 0 && pf_lm_ent < fc_ents.len && fc_ents[pf_lm_ent].lm_sec == r.o_lmt {
-            h2_ensure_fc(fc_ents[pf_lm_ent]);
-            h2_hb.append(fc_ents[pf_lm_ent].h2_lm[..]);
+            h2_enc_hdr(enc, h2_hb, H2E_LM, r.o_lmt as! u64, 44, 13, fc_ents[pf_lm_ent].lm[..], true);
         } else {
-            h2_hb.push(64 + 44);
             h2_tmpv.clear();
             ht_http_date(h2_tmpv, r.o_lmt);
-            h2_string_encode(h2_hb, h2_tmpv, false);
+            h2_enc_hdr(enc, h2_hb, H2E_LM, r.o_lmt as! u64, 44, 13, h2_tmpv[..], true);
         }
     }
     var loc_emitted = -1;
@@ -1200,10 +1196,11 @@ fn h2_header_filter(r: Req&) {
             ohs(r)[r.o_loc].key = rq_add(r, "Location");
         }
         loc_emitted = r.o_loc;
-        h2_hb.push(64 + 46);
-        h2_string_encode(h2_hb, oh_val(r, r.o_loc), false);
+        h2_write_lit_no_idx(h2_hb, 46, oh_val(r, r.o_loc));
     }
-    if r.gzip_vary && (L.gz_vary || L.brs == 1) { h2_hb.push(64 + 59); h2_string_encode(h2_hb, "Accept-Encoding", false); }
+    if r.gzip_vary && (L.gz_vary || L.brs == 1) {
+        h2_enc_hdr(enc, h2_hb, H2E_VARY, 1, 59, 4, "Accept-Encoding", true);
+    }
     for &hd, i in ohs(r) {
         if !hd.on || i == loc_emitted { continue; }
         if r.trl_at >= 0 && i >= r.trl_at { continue; }
@@ -1231,8 +1228,8 @@ fn h2_early_hints(c: Conn&, lines: const u8[:]) {
     let h = h2_streams.items[s].h2;
     if c.err { return; }
     h2_hb.clear();
-    if h2_conns.items[h].table_update { h2_hb.push(0x20); h2_conns.items[h].table_update = false; }
-    h2_hb.push(0x48);
+    h2_enc_begin(h, h2_hb);
+    h2_hb.push(0x08);
     h2_hb.push(3);
     h2_hb.append("103");
     var k: i64 = 0;
@@ -1275,6 +1272,10 @@ fn h2_finish(c: Conn&) {
         let safe = ho_safe_status(r.o_status);
         r.trl_at = r.oh_n;
         h2_hb.clear();
+        let trl_has_upd = h2_encs[h].pending_upd;
+        let trl_min_cap = h2_encs[h].min_cap;
+        if trl_has_upd { h2_enc_begin(h, h2_hb); }
+        let trl_start = h2_hb.len;
         var k: i64 = 0;
         while ho_up_trailer(r, k) {
             oh_push(r, ho_tn, ho_tv);
@@ -1308,11 +1309,15 @@ fn h2_finish(c: Conn&) {
                 h2_string_encode(h2_hb, h2_tmpv, false);
             }
         }
+        if h2_hb.len == trl_start {
+            if trl_has_upd { h2_encs[h].pending_upd = true; h2_encs[h].min_cap = trl_min_cap; }
+            h2_hb.clear();
+        }
         if h2_hb.len > 0 {
             var st2 .= h2_streams.items[s];
             let lf = st2.last_df;
             let twire = 9 + h2_hb.len;
-            if lf >= 0 && !st2.fin_sep && h2_hb.len <= h2_conns.items[h].frame_size
+            if lf >= 0 && !trl_has_upd && !st2.fin_sep && h2_hb.len <= h2_conns.items[h].frame_size
                 && h2_frames.items[lf].seq == st2.last_seq && h2_frames.items[lf].pos == 0
                 && !h2_frames.items[lf].blocked && h2_frames.items[lf].stream == s
                 && h2_frames.items[lf].len + twire <= h2_frames.items[lf].cap {
@@ -1481,7 +1486,7 @@ fn h2_s_head(h: i64, pos: i64, end: i64) -> i64 {
         h2_log(h, str("client sent frame with length ", c.length, " exceeding max frame size"));
         return h2_conn_error(h, H2_SIZE_ERROR);
     }
-    if typ != 1 && h2f_out_len > 0 && h2f_out_h == h { h2f_out_flush(h); }
+    if typ != 1 && typ != 8 && typ != 2 && h2f_out_len > 0 && h2f_out_h == h { h2f_out_flush(h); }
     if typ >= 10 {
         h2_log(h, str("client sent frame with unknown type ", typ));
         return h2_s_skip(h, p, end);
@@ -1632,19 +1637,58 @@ fn h2_s_read_data(h: i64, pos0: i64, end: i64) -> i64 {
     return h2_s_complete(h, pos, end);
 }
 
-checkfree inline fn h2f_clean_val(v: const u8[:]) -> bool {
+var h2f_bad_val_bs = byte_set("");
+var h2f_bad_val_ok: bool = false;
+
+inline fn h2f_clean_val(v: const u8[:]) -> bool {
+    if v.len >= 16 {
+        if !h2f_bad_val_ok {
+            var m: bool[256] = [false; 256];
+            for i in 256 { m[i] = (i < 0x20 && i != 9) || i >= 0x7f; }
+            h2f_bad_val_bs = byte_set(m);
+            h2f_bad_val_ok = true;
+        }
+        return find_any(v, h2f_bad_val_bs) < 0;
+    }
     for ch in v { if (ch < 0x20 && ch != 9) || ch >= 0x7f { return false; } }
     return true;
 }
 
+checkfree inline fn h2f_clean_host(host: const u8[:]) -> bool {
+    if host.len == 0 || host.len > 128 { return false; }
+    var hl: i64 = 0;
+    var port: i64 = 0;
+    return hp_validate_host(host, hl, port) && hl > 0;
+}
+
 // Cold dynamic-table HPACK lookup helper using reusable module buffers (zero stack zeroing in h2_fast_headers).
-fn h2f_dyn_hdr(h: i64, idx: i64, is_tls: bool, large_size: i64,
+// Accounts for n_idx uncommitted transactional 0x40..0x7f insertions (staged_bytes total size) without mutating c.hp.
+fn h2f_dyn_hdr(h: i64, idx: i64, n_idx: i64, staged_bytes: i64, is_tls: bool, large_size: i64,
                hsum: i64&, reg_hdrs: i64&,
                got_method: bool&, got_scheme: bool&, got_path: bool&, got_host: bool&,
                got_ua: bool&, got_ref: bool&, seen_reg: bool&, got_ae: bool&, ae_br: bool&, ae_gz: bool&) -> bool {
+    let d = idx - H2_STATIC_N - 1;
+    if d < n_idx { return false; }   // back-reference into same-block staged entry: defer to slow path
+    let old_d = d - n_idx;
+    let hp .= h2_conns.items[h].hp;
+    if n_idx > 0 {
+        if !hp.on || staged_bytes > hp.size { return false; }
+        var ev: i64 = 0;
+        if staged_bytes > hp.free {
+            let need = staged_bytes - hp.free;
+            var freed: i64 = 0;
+            while freed < need && hp.deleted + ev < hp.added {
+                let e = h2_ents.items[hp.e_off + ((hp.deleted + ev) & 127)];
+                freed += 32 + e.nlen + e.vlen;
+                ev++;
+            }
+            if freed < need { return false; }
+        }
+        if old_d >= (hp.added - hp.deleted) - ev { return false; }
+    }
     var nlen: i64 = 0;
     var vlen: i64 = 0;
-    if !h2_hp_get_fixed(h2_conns.items[h].hp, idx - H2_STATIC_N - 1, h2f_dname[..], nlen, h2f_dval[..], vlen) { return false; }
+    if !h2_hp_get_fixed(h2_conns.items[h].hp, old_d, h2f_dname[..], nlen, h2f_dval[..], vlen) { return false; }
     let nm = h2f_dname[..nlen];
     let vl = h2f_dval[..vlen];
     if nm.len == 0 || nm.len > large_size || vl.len > large_size || !h2f_clean_val(vl) { return false; }
@@ -1687,9 +1731,9 @@ fn h2f_dyn_hdr(h: i64, idx: i64, is_tls: bool, large_size: i64,
     return true;
 }
 
-// Zero-alloc HTTP/2 fast path for complete END_STREAM | END_HEADERS GET frames matching pf_fr.
-// Performs read-only HPACK decoding (zero Conn / Req / H2Stream / H2Frame / hn_mem allocations).
-// Returns next buffer offset >= 0 on hit, or -1 (with ZERO side effects) to fall back to standard h2_s_headers.
+// Zero-alloc HTTP/2 fast path for complete END_STREAM | END_HEADERS GET frames matching pf_fr or L.fast_dyn.
+// Supports client HPACK incremental indexing (0x40..0x7f) transactionally (zero side effects on -1 fallback),
+// per-connection HPACK dynamic response compression (H2Enc), and direct zero-copy TLS 1.3 static streaming.
 fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     if h2_conns.items[h].goaway || (h2f_out_len > 0 && h2f_out_h != h) { return -1; }
     if (h2_conns.items[h].flags & (FL_END_STREAM | FL_END_HEADERS | FL_PADDED | FL_PRIORITY)) != (FL_END_STREAM | FL_END_HEADERS) { return -1; }
@@ -1719,8 +1763,13 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     if pos0 < 0 || fend < pos0 || fend > h2_rbuf.len { return -1; }
     let hb = h2_rbuf[pos0..fend];
     var slot: i64 = -1;
-    // Ultra-fast burst-repeat check: identical HPACK payload within the same h2_read_handler pass
-    // (safe because h2f_prev_h is cleared whenever exiting h2_read_handler, entering slow h2_s_headers, or decoding a new frame).
+    var is_dyn = false;
+    var dyn_srv: i64 = -1;
+    var dyn_loc: i64 = -1;
+    var n_idx: i64 = 0;
+    var idx_bpos: i64 = 0;
+    var staged_bytes: i64 = 0;
+    // Ultra-fast burst-repeat check: identical non-mutating HPACK payload within the same h2_read_handler pass.
     if h2f_prev_h == h && h2f_prev_slot >= 0 && h2f_prev_frgen == pf_fr_gen && flen <= 64 && flen == h2f_prev_raw.len
         && pf_eq(hb, h2f_prev_raw[..]) && pf_fr_meta[h2f_prev_slot & 255].valid {
         slot = h2f_prev_slot;
@@ -1749,7 +1798,6 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
         while p < hb.len {
             let b0 = hb[p];
             if (b0 & 128) != 0 {
-                // Indexed Header Field (no dynamic table mutation)
                 var idx: i64 = (b0 & 127);
                 p++;
                 if idx == 127 {
@@ -1787,7 +1835,6 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                     got_scheme = true;
                     hsum += 12;
                 } else if idx == 16 {
-                    // HPACK static 16 = "accept-encoding: gzip, deflate"
                     if got_ae { return -1; }
                     got_ae = true;
                     ae_gz = true;
@@ -1795,18 +1842,21 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                     reg_hdrs++;
                     hsum += 28;
                 } else if idx > H2_STATIC_N {
-                    if !h2f_dyn_hdr(h, idx, is_tls, lsize, hsum, reg_hdrs, got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
+                    if !h2f_dyn_hdr(h, idx, n_idx, staged_bytes, is_tls, lsize, hsum, reg_hdrs,
+                                    got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
                         return -1;
                     }
                 } else {
                     return -1;
                 }
-            } else if (b0 & 0xe0) == 0 {
-                // Literal Header Field without Indexing / Never Indexed (no dynamic table mutation)
-                var nidx: i64 = (b0 & 15);
+            } else if (b0 & 0xe0) == 0 || (b0 & 0xc0) == 0x40 {
+                // Literal Header Field: without/never indexing (0x00..0x1f) OR incremental indexing (0x40..0x7f, staged).
+                let do_index = (b0 & 0xc0) == 0x40;
+                let pfx: i64 = if do_index { 63 } else { 15 };
+                var nidx: i64 = (b0 as i64) & pfx;
                 p++;
                 if nidx == 0 { return -1; }
-                if nidx == 15 {
+                if nidx == pfx {
                     var shift: i64 = 0;
                     loop {
                         if p >= hb.len || shift > 21 { return -1; }
@@ -1816,6 +1866,9 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                         if oct < 128 { break; }
                         shift += 7;
                     }
+                }
+                if nidx != 1 && nidx != 4 && nidx != 16 && nidx != 17 && nidx != 19 && nidx != 38 && nidx != 51 && nidx != 58 {
+                    return -1;
                 }
                 if p >= hb.len { return -1; }
                 let is_huff = (hb[p] & 128) != 0;
@@ -1846,122 +1899,225 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                 p += slen;
                 let vl = h2f_huff[..vlen];
                 if !h2f_clean_val(vl) { return -1; }
+                var nlen: i64 = 0;
                 if nidx == 1 {
                     if got_host || seen_reg || vlen == 0 || vlen > 128 { return -1; }
-                    got_host = true; h2f_host.append(vl); hsum += 10 + vlen;
+                    got_host = true; h2f_host.append(vl); nlen = 10; hsum += 10 + vlen;
                 } else if nidx == 4 {
                     if got_path || seen_reg || vlen == 0 || vlen > 256 { return -1; }
-                    got_path = true; h2f_uri.append(vl); hsum += 5 + vlen;
+                    got_path = true; h2f_uri.append(vl); nlen = 5; hsum += 5 + vlen;
                 } else if nidx == 38 {
                     if got_host || vlen == 0 || vlen > 128 { return -1; }
-                    seen_reg = true; reg_hdrs++; got_host = true; h2f_host.append(vl); hsum += 4 + vlen;
+                    seen_reg = true; reg_hdrs++; got_host = true; h2f_host.append(vl); nlen = 4; hsum += 4 + vlen;
                 } else if nidx == 58 {
                     if got_ua || vlen == 0 || vlen > 256 { return -1; }
-                    seen_reg = true; reg_hdrs++; got_ua = true; h2f_ua.append(vl); hsum += 10 + vlen;
+                    seen_reg = true; reg_hdrs++; got_ua = true; h2f_ua.append(vl); nlen = 10; hsum += 10 + vlen;
                 } else if nidx == 51 {
                     if got_ref || vlen == 0 || vlen > 256 { return -1; }
-                    seen_reg = true; reg_hdrs++; got_ref = true; h2f_ref.append(vl); hsum += 7 + vlen;
+                    seen_reg = true; reg_hdrs++; got_ref = true; h2f_ref.append(vl); nlen = 7; hsum += 7 + vlen;
                 } else if nidx == 16 {
                     if got_ae { return -1; }
                     got_ae = true;
-                    seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
+                    seen_reg = true; reg_hdrs++; nlen = 15; hsum += 15 + vlen;
                     pf_ae_scan(vl, ae_br, ae_gz);
-                } else if nidx == 19 || nidx == 17 {
-                    seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
                 } else {
-                    return -1;
+                    // nidx == 17 (accept-language, len 15) or 19 (accept, len 6)
+                    seen_reg = true; reg_hdrs++;
+                    nlen = if nidx == 19 { 6 } else { 15 };
+                    hsum += nlen + vlen;
+                }
+                if do_index {
+                    let esz = 32 + nlen + vlen;
+                    let hp_sz = c0.hp.size;
+                    if n_idx >= 8 || idx_bpos + vlen > 1024 || esz > hp_sz || staged_bytes + esz > hp_sz { return -1; }
+                    h2f_idx_sidx[n_idx] = nidx;
+                    h2f_idx_off[n_idx] = idx_bpos;
+                    h2f_idx_len[n_idx] = vlen;
+                    if vlen > 0 { pf_copy(h2f_idx_buf[idx_bpos..idx_bpos + vlen], vl); }
+                    idx_bpos += vlen;
+                    n_idx++;
+                    staged_bytes += esz;
                 }
             } else {
-                // Dynamic table update (0x20..0x3f) or incremental indexing (0x40..0x7f): let standard path update c.hp.
+                // Dynamic table size update (0x20..0x3f): let standard path update c.hp.
                 return -1;
             }
             if hsum > hlimit || reg_hdrs > max_hdrs { return -1; }
         }
         if !got_method || !got_scheme || !got_path || !got_host { return -1; }
-        slot = pf_fr_lookup_enc(tcp0.addr, tcp0.ssl_srv, ae_br, ae_gz, h2f_host[..], h2f_uri[..]);
-        if slot < 0 { return -1; }
-        let s0 = slot & 255;
-        let m0 .= pf_fr_meta[s0];
-        if !m0.h2_allowed || !m0.h2_ok || reg_hdrs > m0.max_headers { return -1; }
-        if !pf_fr_validate_h2_ent(s0) { return -1; }
-        if flen <= 64 {
-            h2f_prev_h = h;
-            h2f_prev_slot = s0;
-            h2f_prev_frgen = pf_fr_gen;
-            h2f_prev_raw.clear();
-            h2f_prev_raw.append(hb);
+        if pf_fr_count > 0 {
+            slot = pf_fr_lookup_enc(tcp0.addr, tcp0.ssl_srv, ae_br, ae_gz, h2f_host[..], h2f_uri[..]);
         }
-    }
-    let s = slot & 255;
-    let m .= pf_fr_meta[s];
-    if !m.h2_allowed || !m.h2_ok { return -1; }
-    if m.ka_timeout == 0 || tcp0.requests + 1 >= m.ka_requests || ht_mono - tcp0.start_ms > m.ka_time { return -1; }
-    if c0.send_window < m.body_len || c0.init_window < m.body_len { return -1; }
-    let has_tu = h2_conns.items[h].table_update;
-    let h2e .= pf_fr_h2[s];
-    let hp_len = h2e.hp.len + (if has_tu { 1 } else { 0 });
-    let fsz = h2_conns.items[h].frame_size;
-    if hp_len > fsz { return -1; }
-    let dfs: i64 = if m.h2_chunk < fsz { m.h2_chunk } else { fsz };
-    if dfs <= 0 { return -1; }
-    let blen = m.body_len;
-    let n_data = if blen == 0 { 0 } else if blen <= dfs { 1 } else { (blen + dfs - 1) / dfs };
-    let total_wire = 9 + hp_len + n_data * 9 + blen;
-    let hflags: u8 = if blen == 0 { FL_END_HEADERS | FL_END_STREAM } else { FL_END_HEADERS };
-    // Zero-copy direct ur_tx_arena write for plain H2 (h2c) over io_uring (skips h2f_out copy completely!).
-    var wrote_direct = false;
-    if !is_tls && tcp0.ur_id >= 0 && h2f_out_len == 0 && h2_conns.items[h].out < 0 {
-        var tx_slot: i32 = -1;
-        var tx_off: i32 = 0;
-        var tx_avail: i64 = 0;
-        let rc = ur_conn_tx_begin(tcp0.ur_id, total_wire, tx_slot, tx_off, tx_avail);
-        if rc > 0 && tx_avail >= total_wire {
-            var wp = ur_tx_base_off(tx_slot, tx_off);
-            h2_write_fhead(ur_tx_arena[wp..wp + 9], hp_len, F_HEADERS, hflags, sid);
-            wp += 9;
-            if has_tu { ur_tx_arena[wp] = 0x20; wp++; }
-            let eh = h2e.hp.len;
-            pf_copy(ur_tx_arena[wp..wp + eh], h2e.hp[..]);
-            wp += eh;
-            if blen > 0 {
-                var sent_b: i64 = 0;
-                while sent_b < blen {
-                    var chunk = blen - sent_b;
-                    if chunk > dfs { chunk = dfs; }
-                    let dflags: u8 = if sent_b + chunk == blen { FL_END_STREAM } else { 0 };
-                    h2_write_fhead(ur_tx_arena[wp..wp + 9], chunk, F_DATA, dflags, sid);
-                    wp += 9;
-                    if m.kind == 1 {
-                        pf_copy(ur_tx_arena[wp..wp + chunk], hc_text[m.body_off + sent_b..m.body_off + sent_b + chunk]);
-                    } else {
-                        let fe .= fc_ents[m.fc_ent];
-                        pf_copy(ur_tx_arena[wp..wp + chunk], fc_data.items[fe.off + sent_b..fe.off + sent_b + chunk]);
-                    }
-                    wp += chunk;
-                    sent_b += chunk;
-                }
+        if slot >= 0 {
+            let s0 = slot & 255;
+            let m0 .= pf_fr_meta[s0];
+            if !m0.h2_allowed || !m0.h2_ok || reg_hdrs > m0.max_headers { return -1; }
+            if !pf_fr_validate_h2_ent(s0) { return -1; }
+            if n_idx == 0 && flen <= 64 {
+                h2f_prev_h = h;
+                h2f_prev_slot = s0;
+                h2f_prev_frgen = pf_fr_gen;
+                h2f_prev_raw.clear();
+                h2f_prev_raw.append(hb);
             }
-            ur_conn_tx_commit(tcp0.ur_id, tx_slot, total_wire);
-            wrote_direct = true;
+        } else if hc_has_fast_dyn {
+            if !h2f_clean_host(h2f_host[..]) { return -1; }
+            let uall = h2f_uri[..];
+            var qpos: i64 = -1;
+            for ch, k in uall { if ch == '?' { qpos = k; break; } }
+            let upath = if qpos >= 0 { uall[..qpos] } else { uall };
+            let uargs = if qpos >= 0 { uall[qpos + 1..] } else { uall[0..0] };
+            if !pf_clean_dyn_path(upath) { return -1; }
+            for ch in uargs { if ch <= 0x20 || ch >= 0x7f || ch == '#' { return -1; } }
+            if !pf_dyn_match(tcp0.addr, tcp0.ssl_srv, h2f_host[..], upath, dyn_srv, dyn_loc) { return -1; }
+            let Sd .= hc_srvs[dyn_srv];
+            let Ld .= hc_locs[dyn_loc];
+            if !(Sd.h2_on || hc_addrs[tcp0.addr].h2) || reg_hdrs > Sd.max_headers { return -1; }
+            if Ld.ka_timeout == 0 || tcp0.requests + 1 >= Ld.ka_requests || ht_mono - tcp0.start_ms > Ld.ka_time { return -1; }
+            var dyn_st: i64 = 0;
+            if !hm_fast_dyn(dyn_srv, dyn_loc, M_GET, upath, uargs, upath[0..0], dyn_st, hm_fd_ct, hm_fd_body)
+                || dyn_st != 200 || hm_fd_ct.len == 0 {
+                return -1;
+            }
+            is_dyn = true;
+        } else {
+            return -1;
         }
     }
-    if !wrote_direct {
-        let flim: i64 = 65536;
-        if h2f_out_len > 0 && h2f_out_len + total_wire > flim {
+    var blen: i64 = 0;
+    var h2_chunk: i64 = 0;
+    var alog_file: i32 = -1;
+    var fr_slot: i64 = -1;
+    if is_dyn {
+        let Ld .= hc_locs[dyn_loc];
+        blen = hm_fd_body.len;
+        h2_chunk = Ld.h2_chunk;
+        alog_file = if Ld.alog_off { -1 } else { hc_alogs[Ld.alog_start].file as! i32 };
+    } else {
+        fr_slot = slot & 255;
+        let m .= pf_fr_meta[fr_slot];
+        if !m.h2_allowed || !m.h2_ok { return -1; }
+        if m.ka_timeout == 0 || tcp0.requests + 1 >= m.ka_requests || ht_mono - tcp0.start_ms > m.ka_time { return -1; }
+        blen = m.body_len;
+        h2_chunk = m.h2_chunk;
+        alog_file = m.alog_file;
+    }
+    if c0.send_window < blen || c0.init_window < blen { return -1; }
+    let fsz = h2_conns.items[h].frame_size;
+    let dfs: i64 = if h2_chunk < fsz { h2_chunk } else { fsz };
+    if dfs <= 0 { return -1; }
+    let flim: i64 = if is_tls { 16384 } else { 65536 };
+    let use_tls_stream = is_tls && blen > 4096 && tcp0.t13 >= 0 && h2_conns.items[h].out < 0;
+    if use_tls_stream {
+        if h2f_out_len > 0 {
+            h2f_out_flush(h);
+            if h2_tcp(h).err || h2_conns.items[h].out >= 0 { return -1; }
+        }
+    } else if h2f_out_len > 0 {
+        let est_n = if blen == 0 { 0 } else if blen <= dfs { 1 } else { (blen + dfs - 1) / dfs };
+        let est_wire = 9 + 256 + est_n * 9 + blen;
+        if h2f_out_len + est_wire > flim {
             h2f_out_flush(h);
             if h2_tcp(h).err || (h2_conns.items[h].out >= 0 && (h2_conns.items[h].processing > 0 || h2_conns.items[h].qbytes >= H2_QMAX)) {
                 return -1;
             }
         }
+    }
+    // ---- Point of no return: commit client HPACK additions and encode compact response headers via H2Enc ----
+    if n_idx > 0 {
+        var hp .= h2_conns.items[h].hp;
+        for k in n_idx {
+            let off = h2f_idx_off[k];
+            let ln = h2f_idx_len[k];
+            h2_hp_add(hp, H2_STATIC_NAMES[h2f_idx_sidx[k] - 1], h2f_idx_buf[off..off + ln]);
+        }
+    }
+    if is_dyn {
+        h2_enc_emit_dyn(h, hc_locs[dyn_loc].server_tokens, hm_fd_ct[..], blen, h2f_hp);
+    } else {
+        h2_enc_emit_fr(h, fr_slot, h2f_hp);
+    }
+    let hp_len = h2f_hp.len;
+    let hflags: u8 = if blen == 0 { FL_END_HEADERS | FL_END_STREAM } else { FL_END_HEADERS };
+    var total_wire: i64 = 0;
+    var wrote = false;
+    // Fast path 1: direct zero-copy TLS 1.3 static/dynamic streaming from body -> t13_wbuf -> send(MSG_DONTWAIT).
+    if use_tls_stream && 9 + hp_len <= 300 && tl_fast_tx_ready(tcp0.t13, 9 + hp_len + blen + 256) {
+        h2_write_fhead(h2f_fhdr[..9], hp_len, F_HEADERS, hflags, sid);
+        pf_copy(h2f_fhdr[9..9 + hp_len], h2f_hp[..]);
+        var w: i64 = -E_AGAIN;
+        if is_dyn {
+            w = tl_fast_h2_stream(tcp0.t13, h2f_fhdr[..9 + hp_len], sid, dfs, hm_fd_body[..]);
+        } else {
+            let m .= pf_fr_meta[fr_slot];
+            if m.kind == 1 {
+                w = tl_fast_h2_stream(tcp0.t13, h2f_fhdr[..9 + hp_len], sid, dfs, hc_text[m.body_off..m.body_off + blen]);
+            } else {
+                let fe .= fc_ents[m.fc_ent];
+                w = tl_fast_h2_stream(tcp0.t13, h2f_fhdr[..9 + hp_len], sid, dfs, fc_data.items[fe.off..fe.off + blen]);
+            }
+        }
+        if w > 0 {
+            total_wire = w;
+            wrote = true;
+        } else if w < 0 && w != -E_AGAIN {
+            h2_tcp(h).err = true;
+            h2_finalize(h, 0);
+            return -1;
+        }
+    }
+    // Fast path 2: direct zero-copy ur_tx_arena write for plain H2 (h2c) over io_uring.
+    if !wrote {
+        let n_data = if blen == 0 { 0 } else if blen <= dfs { 1 } else { (blen + dfs - 1) / dfs };
+        total_wire = 9 + hp_len + n_data * 9 + blen;
+        if !is_tls && tcp0.ur_id >= 0 && h2f_out_len == 0 && h2_conns.items[h].out < 0 {
+            var tx_slot: i32 = -1;
+            var tx_off: i32 = 0;
+            var tx_avail: i64 = 0;
+            let rc = ur_conn_tx_begin(tcp0.ur_id, total_wire, tx_slot, tx_off, tx_avail);
+            if rc > 0 && tx_avail >= total_wire {
+                var wp = ur_tx_base_off(tx_slot, tx_off);
+                h2_write_fhead(ur_tx_arena[wp..wp + 9], hp_len, F_HEADERS, hflags, sid);
+                wp += 9;
+                pf_copy(ur_tx_arena[wp..wp + hp_len], h2f_hp[..]);
+                wp += hp_len;
+                if blen > 0 {
+                    var sent_b: i64 = 0;
+                    while sent_b < blen {
+                        var chunk = blen - sent_b;
+                        if chunk > dfs { chunk = dfs; }
+                        let dflags: u8 = if sent_b + chunk == blen { FL_END_STREAM } else { 0 };
+                        h2_write_fhead(ur_tx_arena[wp..wp + 9], chunk, F_DATA, dflags, sid);
+                        wp += 9;
+                        if is_dyn {
+                            pf_copy(ur_tx_arena[wp..wp + chunk], hm_fd_body[sent_b..sent_b + chunk]);
+                        } else {
+                            let m .= pf_fr_meta[fr_slot];
+                            if m.kind == 1 {
+                                pf_copy(ur_tx_arena[wp..wp + chunk], hc_text[m.body_off + sent_b..m.body_off + sent_b + chunk]);
+                            } else {
+                                let fe .= fc_ents[m.fc_ent];
+                                pf_copy(ur_tx_arena[wp..wp + chunk], fc_data.items[fe.off + sent_b..fe.off + sent_b + chunk]);
+                            }
+                        }
+                        wp += chunk;
+                        sent_b += chunk;
+                    }
+                }
+                ur_conn_tx_commit(tcp0.ur_id, tx_slot, total_wire);
+                wrote = true;
+            }
+        }
+    }
+    // Fast path 3: coalesce into h2f_out (up to 16 KiB exact TLS record / 64 KiB plain).
+    if !wrote {
         if h2f_out.len < h2f_out_len + total_wire { h2f_out_ensure(h2f_out_len + total_wire); }
         h2f_out_h = h;
         var wp = h2f_out_len;
         h2_write_fhead(h2f_out[wp..wp + 9], hp_len, F_HEADERS, hflags, sid);
         wp += 9;
-        if has_tu { h2f_out[wp] = 0x20; wp++; }
-        let eh = h2e.hp.len;
-        pf_copy(h2f_out[wp..wp + eh], h2e.hp[..]);
-        wp += eh;
+        pf_copy(h2f_out[wp..wp + hp_len], h2f_hp[..]);
+        wp += hp_len;
         if blen > 0 {
             var sent_b: i64 = 0;
             while sent_b < blen {
@@ -1970,11 +2126,16 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                 let dflags: u8 = if sent_b + chunk == blen { FL_END_STREAM } else { 0 };
                 h2_write_fhead(h2f_out[wp..wp + 9], chunk, F_DATA, dflags, sid);
                 wp += 9;
-                if m.kind == 1 {
-                    pf_copy(h2f_out[wp..wp + chunk], hc_text[m.body_off + sent_b..m.body_off + sent_b + chunk]);
+                if is_dyn {
+                    pf_copy(h2f_out[wp..wp + chunk], hm_fd_body[sent_b..sent_b + chunk]);
                 } else {
-                    let fe .= fc_ents[m.fc_ent];
-                    pf_copy(h2f_out[wp..wp + chunk], fc_data.items[fe.off + sent_b..fe.off + sent_b + chunk]);
+                    let m .= pf_fr_meta[fr_slot];
+                    if m.kind == 1 {
+                        pf_copy(h2f_out[wp..wp + chunk], hc_text[m.body_off + sent_b..m.body_off + sent_b + chunk]);
+                    } else {
+                        let fe .= fc_ents[m.fc_ent];
+                        pf_copy(h2f_out[wp..wp + chunk], fc_data.items[fe.off + sent_b..fe.off + sent_b + chunk]);
+                    }
                 }
                 wp += chunk;
                 sent_b += chunk;
@@ -1987,7 +2148,6 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     c.new_streams++;
     c.priority_limit += S.h2_streams;
     c.send_window -= blen;
-    c.table_update = false;
     c.total_bytes += total_wire;
     c.payload_bytes += flen + hp_len + blen;
     c.stream = -1;
@@ -1998,16 +2158,17 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     if c.tkind == T_READ { c.tkind = 0; tcp.deadline = 0; }
     tcp.requests++;
     if st_on { st_add(16, 1); }
-    if m.alog_file >= 0 {
-        hl_access_fast(tcp, m.alog_file, h2f_uri[..], blen, h2f_ref[..], h2f_ua[..], " HTTP/2.0\" 200 ");
+    if alog_file >= 0 {
+        hl_access_fast(tcp, alog_file, h2f_uri[..], blen, h2f_ref[..], h2f_ua[..], " HTTP/2.0\" 200 ");
     }
     return fend;
 }
 
 fn h2_s_headers(h: i64, pos0: i64, end: i64) -> i64 {
-    if pf_fr_count > 0 && !hn_exiting {
+    if (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting {
         let fp = h2_fast_headers(h, pos0, end);
         if fp >= 0 { return fp; }
+        if !h2_conns.items[h].live || h2_tcp(h).err { return -1; }
     }
     h2f_prev_h = -1;
     if h2f_out_len > 0 && h2f_out_h == h { h2f_out_flush(h); }
@@ -2642,6 +2803,7 @@ fn h2_s_settings(h: i64, pos: i64, end: i64) -> i64 {
         return h2_conn_error(h, H2_SIZE_ERROR);
     }
     c.window_delta = 0;
+    c.pending_peer_hsize = -1;
     return h2_s_settings_params(h, pos, end);
 }
 
@@ -2671,7 +2833,7 @@ fn h2_s_settings_params(h: i64, pos0: i64, end: i64) -> i64 {
                 return h2_conn_error(h, H2_PROTOCOL_ERROR);
             }
         } else if id == 1 {
-            c.table_update = true;
+            c.pending_peer_hsize = value;
         }
         pos += 6;
     }
@@ -2681,6 +2843,11 @@ fn h2_s_settings_params(h: i64, pos0: i64, end: i64) -> i64 {
     }
     h2_queue_ordered_frame(h, h2_control(h, F_SETTINGS, FL_ACK, 0, ""));
     var c2 .= h2_conns.items[h];
+    if c2.pending_peer_hsize >= 0 {
+        let ph = c2.pending_peer_hsize;
+        c2.pending_peer_hsize = -1;
+        h2_enc_peer_size(h, ph);
+    }
     if c2.window_delta != 0 {
         c2.init_window += c2.window_delta;
         let d = c2.window_delta;
@@ -3747,6 +3914,8 @@ fn h2_filter_cleanup(h: i64, s: i64) {
     if st.queued == 0 { return; }
     var window: i64 = 0;
     var prev: i64 = -1;
+    var blk_prev: i64 = -1;
+    var seen_blk = false;
     var f = h2_conns.items[h].out;
     while f >= 0 {
         let nx = h2_frames.items[f].next;
@@ -3759,9 +3928,14 @@ fn h2_filter_cleanup(h: i64, s: i64) {
             f = nx;
             continue;
         }
+        if !seen_blk {
+            if fr.blocked || fr.stream < 0 { seen_blk = true; }
+            else { blk_prev = f; }
+        }
         prev = f;
         f = nx;
     }
+    h2_conns.items[h].out_blk_prev = blk_prev;
     var c .= h2_conns.items[h];
     if c.send_window == 0 && window > 0 {
         while c.w_head >= 0 {
@@ -3834,6 +4008,7 @@ fn h2_init(idx: i64) {
     x.ix_off = h2_ix.items.range_index(ixs);
     for k in x.ix_n { h2_ix.items[x.ix_off + k] = -1; }
     x.st = S_PREFACE;
+    h2_enc_reset(h);
     c.h2 = h;
     c.st = CS_H2;
     if !c.nodelay && c.pfam != 1 && c.fd >= 0 { c.nodelay = true; hio_nodelay(c.fd); }
@@ -3898,7 +4073,7 @@ fn h2_read_handler(h: i64) {
         }
         var x2 .= h2_conns.items[h];
         x2.total_bytes += n;
-        if x2.total_bytes / 8 > x2.payload_bytes + 1048576 {
+        if (x2.total_bytes >> 3) > x2.payload_bytes + 1048576 {
             h2_log(h, "http2 flood detected");
             h2_finalize(h, H2_NO_ERROR);
             return;
@@ -3977,8 +4152,7 @@ fn h2_linger_handler(h: i64) {
     if x.lingering_time <= ht_sec { h2_close(h); return; }
     loop {
         if !c.rready { break; }
-        var buf: u8[4096] = [0; 4096];
-        let n = cn_read(c, buf);
+        let n = cn_read(c, h2_drain_buf[..]);
         if n == 0 || (n < 0 && -n != E_AGAIN) { h2_close(h); return; }
         if n < 0 { c.rready = false; break; }
         if n < 4096 && !cn_has_pending(c) { c.rready = false; }
@@ -4031,6 +4205,7 @@ fn h2_drop_queue(h: i64) {
         f = nx;
     }
     h2_conns.items[h].out = -1;
+    h2_conns.items[h].out_blk_prev = -1;
     h2_conns.items[h].frames = 0;
 }
 
@@ -4083,6 +4258,11 @@ fn h2_event(idx: i64) {
     if h < 0 { return; }
     let x = h2_conns.items[h];
     if x.mode == M_LINGER { h2_linger_handler(h); return; }
+    if hn_conns.items[idx].t13 >= 0 && tl_fast_xflush(hn_conns.items[idx].t13) {
+        hn_conns.items[idx].err = true;
+        h2_finalize(h, 0);
+        return;
+    }
     if x.out >= 0 {
         // ngx_http_v2_write_handler
         h2_conns.items[h].blocked = true;

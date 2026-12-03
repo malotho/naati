@@ -16,13 +16,13 @@ let UR_TAG_LOG: u64 = 6;
 let UR_CQE_BUFFER: u32 = 1;
 let UR_CQE_MORE: u32 = 2;
 
-let UR_PBUF_N_G: i64 = 1024;
+let UR_PBUF_N_G: i64 = 256;
 let UR_PBUF_SZ_G: i64 = 16384;
-let UR_RX_ARENA_SZ: i64 = 16777216;
+let UR_RX_ARENA_SZ: i64 = 4194304;
 let UR_FIXED_N_G: i64 = 4096;
 let UR_TX_N_G: i64 = 1536;
-let UR_TX_SZ_G: i64 = 131072;
-let UR_TX_GROW_STEP: i32 = 8;
+let UR_TX_SZ_G: i64 = 32768;
+let UR_TX_GROW_STEP: i32 = 4;
 let UR_RX_HIGH: i64 = 65536;
 let UR_RX_LOW: i64 = 32768;
 let UR_EAGAIN: i64 = 11;
@@ -58,7 +58,7 @@ checkfree inline fn ur_ud_tag(ud: u64) -> u64 { return ud >> 60; }
 checkfree inline fn ur_ud_gen(ud: u64) -> u32 { return ((ud >> 32) & 0x0fffffff) as! u32; }
 checkfree inline fn ur_ud_idx(ud: u64) -> i64 { return (ud & 0xffffffff) as! i64; }
 checkfree inline fn ur_rx_base_off(bid: i32, off: i32) -> i64 { return ((bid as i64) << 14) + off; }
-checkfree inline fn ur_tx_base_off(si: i32, off: i32) -> i64 { return ((si as i64) << 17) + off; }
+checkfree inline fn ur_tx_base_off(si: i32, off: i32) -> i64 { return ((si as i64) << 15) + off; }
 
 // Exact 64 bytes (1 cache line, naturally aligned under #pragma pack(push, 1)).
 struct UrConn {
@@ -136,6 +136,9 @@ fn ur_init() -> bool {
     while ur_rx_arena.len < UR_RX_ARENA_SZ {
         ur_rx_arena.append(ur_zero4k[..]);
     }
+    // Release physical zero pages before registering with io_uring so idle/UDP workers fault 0 B
+    // and TCP workers only fault the exact provided buffers actually filled by kernel recv.
+    ur_madvise_drop(ur_rx_arena[..UR_RX_ARENA_SZ]);
     ur_active = ur_setup(ur_rx_arena[..UR_RX_ARENA_SZ]) == 1;
     if !ur_active { return false; }
     ur_ep_armed = false;
@@ -623,6 +626,39 @@ fn ur_conn_write(idx: i64, a: const u8[:], more: bool) -> i64 {
     }
     if cp < a.len { u.flags = u.flags | URF_TX_WAKE; }
     return cp;
+}
+
+// L1/L2-hot immediate non-blocking send when no io_uring TX slot is pending/in-flight on idx.
+// Preserves strict FIFO wire order: if a TX slot is already active (or send returns partial/EAGAIN),
+// any unsent tail spills seamlessly into ur_tx_arena. Returns bytes accepted (>=0), -UR_EAGAIN, or -errno.
+fn ur_conn_try_send_now(idx: i64, a: const u8[:]) -> i64 {
+    if a.len == 0 { return 0; }
+    if idx < 0 || idx >= ur_conns.len { return -9; }
+    var u .= ur_conns[idx];
+    if (u.flags & URF_ACTIVE) == 0 { return -9; }
+    if u.tx_err != 0 { return -u.tx_err; }
+    var sent: i64 = 0;
+    if u.tx_slot < 0 && u.fd >= 0 {
+        let n = io_send_now(u.fd, a);
+        if n == a.len { return n; }
+        if n > 0 {
+            sent = n;
+        } else if n < 0 && -n != UR_EAGAIN && -n != 4 {
+            u.tx_err = (-n) as! i32;
+            return n;
+        }
+    }
+    while sent < a.len {
+        let w = ur_conn_write(idx, a[sent..], false);
+        if w > 0 {
+            sent += w;
+        } else if w == -UR_EAGAIN {
+            return if sent > 0 { sent } else { -UR_EAGAIN };
+        } else {
+            return if sent > 0 { sent } else { w };
+        }
+    }
+    return sent;
 }
 
 fn ur_conn_write3(idx: i64, a: const u8[:], b: const u8[:], d: const u8[:]) -> i64 {

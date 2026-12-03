@@ -132,6 +132,8 @@ fn q_initial_keys(dcid: const u8[:], rx: QKey&, tx: QKey&) -> bool {
     return ok;
 }
 
+var q_unprot_hdr: u8[512] = [0; 512];
+
 // Unprotects one QUIC packet using a precomputed 5-byte header-protection mask (avoids duplicate tls_hp_mask on 1-RTT RX).
 // Returns decrypted payload length >= 0, -1 to discard packet, or -2 for non-zero reserved bits (PROTOCOL_VIOLATION).
 fn q_unprotect_masked(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: i64,
@@ -142,21 +144,40 @@ fn q_unprotect_masked(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: 
     let pnl = ((first & 3) as i64) + 1;
     let hdr_len = pn_off + pnl;
     if hdr_len + 16 > pkt.len || hdr_len > 512 { return -1; }
-    var hdr: u8[512] = [0; 512];
-    hdr[..pn_off].move_from(pkt[..pn_off]);
-    hdr[0] = first;
+    let pt_len = pkt.len - hdr_len - 16;
+    if pt_len > pt_out.len { return -1; }
     var trunc: u64 = 0;
+    var ok: i32 = 0;
+    var nonce: u8[12] = [0; 12];
+    if hdr_len <= 32 {
+        var shdr: u8[32] = [0; 32];
+        shdr[..pn_off].move_from(pkt[..pn_off]);
+        shdr[0] = first;
+        for j in pnl {
+            let b = pkt[pn_off + j] ^ mask[1 + j];
+            shdr[pn_off + j] = b;
+            trunc = (trunc << 8) | b;
+        }
+        let pn = q_pn_decode(largest_pn, trunc, pnl * 8);
+        t13_nonce(aead_key.iv, pn, nonce);
+        ok = tls_aead_open(aead_key.aead, nonce[..], shdr[..hdr_len], pkt[hdr_len..], pt_out[..pt_len]);
+        if ok == 0 { return -1; }
+        let rsv_mask: u8 = if is_long { 0x0c } else { 0x18 };
+        if (first & rsv_mask) != 0 { return -2; }
+        first_out = first;
+        pn_out = pn;
+        return pt_len;
+    }
+    q_unprot_hdr[..pn_off].move_from(pkt[..pn_off]);
+    q_unprot_hdr[0] = first;
     for j in pnl {
         let b = pkt[pn_off + j] ^ mask[1 + j];
-        hdr[pn_off + j] = b;
+        q_unprot_hdr[pn_off + j] = b;
         trunc = (trunc << 8) | b;
     }
     let pn = q_pn_decode(largest_pn, trunc, pnl * 8);
-    var nonce: u8[12] = [0; 12];
     t13_nonce(aead_key.iv, pn, nonce);
-    let pt_len = pkt.len - hdr_len - 16;
-    if pt_len > pt_out.len { return -1; }
-    if tls_aead_open(aead_key.aead, nonce[..], hdr[..hdr_len], pkt[hdr_len..], pt_out[..pt_len]) == 0 {
+    if tls_aead_open(aead_key.aead, nonce[..], q_unprot_hdr[..hdr_len], pkt[hdr_len..], pt_out[..pt_len]) == 0 {
         return -1;
     }
     // RFC 9000 §17.2/§17.3.1: non-zero reserved bits after AEAD verification MUST trigger PROTOCOL_VIOLATION

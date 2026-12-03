@@ -12,7 +12,7 @@ import http.htime;
 // An entry's allocation in fc_data holds the file bytes at off and its path in the last plen bytes (off + cap - plen),
 // so an entry is small and the table can be large; entries go in 2-way sets (the less recently used is replaced).
 struct FcEnt { h: u64 = 0, plen: i64 = 0, st: FileStat = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 },
-               off: i64 = 0, cap: i64 = 0, live: bool = false, used: i64 = 0,
+               off: i64 = 0, cap: i64 = 0, live: bool = false, used: i64 = 0, refcnt: i32 = 0,
                // the ETag, Last-Modified and pre-formatted H1/H2 header blocks of this version of the file, made once at load
                et: u8[..48] = [], lm_sec: i64 = -1, lm: u8[..48] = [],
                h1_mid: u8[..96] = [], h1_et: u8[..64] = [],
@@ -24,6 +24,8 @@ var fc_clock: i64 = 0;
 let FC_MAX_FILE = 262144;
 let FC_BUDGET = 67108864;
 
+// Compact 2-way index table (64 KiB) backed by lazily grown fc_ents (1 slot per cached file instead of 10.6 MiB eager).
+var fc_ht: i32[>..<] = [];
 var fc_ents: FcEnt[>..<] = [];
 var fc_data = slice_pool<u8> {};
 var fc_bytes: i64 = 0;
@@ -94,13 +96,20 @@ fn hf_load(e: FcEnt&, path: const u8[:], fd: i32, st: FileStat) -> bool {
     return true;
 }
 
-// Opens path as ngx_open_cached_file does for the static module (without open_file_cache).
-fn hf_open(path: const u8[:], f: HFile&) {
+// Opens path with optional open_file_cache stat TTL (valid_ms > 0) and negative-error caching.
+fn hf_open_ofc(path: const u8[:], valid_ms: i64, cache_err: bool, f: HFile&) {
     f = HFile {};
     var st = hf_stat0();
-    if !pf_stat_get(path, st) {
+    var serr: i32 = 0;
+    if pf_stat_get_ofc(path, valid_ms, cache_err, st, serr) {
+        if serr != 0 { f.err = serr; return; }
+    } else {
         let r = io_stat(path, st);
-        if r != 0 { f.err = -r; return; }
+        if r != 0 {
+            pf_stat_put_err(path, (-r) as! i32);
+            f.err = -r;
+            return;
+        }
         pf_stat_put(path, st);
     }
     let kind = st.mode & 0xF000;
@@ -118,22 +127,44 @@ fn hf_open(path: const u8[:], f: HFile&) {
     if kind != 0x8000 { return; }
     f.is_file = true;
     if st.size <= FC_MAX_FILE && path.len <= 1024 {
-        if fc_ents.len == 0 { for i in FC_N { fc_ents.push(FcEnt {}); } }
+        if fc_ht.len == 0 { for i in FC_N { fc_ht.push(-1); } }
         let h = hash_keyed(path);
         let set = ((h & ((FC_N - 1) as u64)) & 0xfffffffffffffffe) as i64;
-        var slot = -1;
+        var slot: i64 = -1;
         for k in 2 {
-            let x .= fc_ents[set + k];
-            if x.live && x.h == h && x.plen == path.len && fc_data.items[x.off + x.cap - x.plen..x.off + x.cap] == path { slot = set + k; break; }
+            let ei: i64 = fc_ht[set + k];
+            if ei < 0 { continue; }
+            let x .= fc_ents[ei];
+            if x.live && x.h == h && x.plen == path.len && fc_data.items[x.off + x.cap - x.plen..x.off + x.cap] == path { slot = ei; break; }
         }
         fc_clock++;
         if slot >= 0 && hf_same(fc_ents[slot].st, st) { fc_ents[slot].used = fc_clock; f.ent = slot; return; }
-        if slot < 0 {
-            slot = if !fc_ents[set].live { set } else if !fc_ents[set + 1].live { set + 1 }
-                   else if fc_ents[set].used <= fc_ents[set + 1].used { set } else { set + 1 };
+        if slot >= 0 && fc_ents[slot].refcnt > 0 {
+            // Do not overwrite bytes pinned by an in-flight zero-copy stream; stream from fd directly.
+            slot = -2;
+        } else if slot < 0 {
+            let e0: i64 = fc_ht[set];
+            let e1: i64 = fc_ht[set + 1];
+            if e0 < 0 {
+                slot = fc_ents.len;
+                fc_ents.push(FcEnt {});
+                fc_ht[set] = slot as! i32;
+            } else if e1 < 0 {
+                slot = fc_ents.len;
+                fc_ents.push(FcEnt {});
+                fc_ht[set + 1] = slot as! i32;
+            } else if !fc_ents[e0].live && fc_ents[e0].refcnt == 0 {
+                slot = e0;
+            } else if !fc_ents[e1].live && fc_ents[e1].refcnt == 0 {
+                slot = e1;
+            } else if fc_ents[e0].refcnt == 0 && (fc_ents[e1].refcnt > 0 || fc_ents[e0].used <= fc_ents[e1].used) {
+                slot = e0;
+            } else if fc_ents[e1].refcnt == 0 {
+                slot = e1;
+            } else {
+                slot = -2;
+            }
         }
-        var e .= fc_ents[slot];
-        e.used = fc_clock;
         let fd = hio_open_read(path);
         if fd < 0 { f = HFile {}; f.err = -fd; return; }
         var fst = hf_stat0();
@@ -141,10 +172,14 @@ fn hf_open(path: const u8[:], f: HFile&) {
         f.size = fst.size;
         f.mtime = hf_secs(fst.mtime_ns);
         if (fst.mode & 0xF000) != 0x8000 { io_close(fd); f.is_file = false; return; }
-        if fst.size <= FC_MAX_FILE && hf_load(e, path, fd, fst) {
-            io_close(fd);
-            f.ent = slot;
-            return;
+        if slot >= 0 && fst.size <= FC_MAX_FILE {
+            var e .= fc_ents[slot];
+            e.used = fc_clock;
+            if hf_load(e, path, fd, fst) {
+                io_close(fd);
+                f.ent = slot;
+                return;
+            }
         }
         f.fd = fd;
         return;
@@ -161,29 +196,91 @@ fn hf_open(path: const u8[:], f: HFile&) {
     f.fd = fd;
 }
 
-// Successful stat() results of the current event-loop tick, per path (8 entries): try_files and the static
-// handler of one request, and the requests of one tick for the same file (pipelined or on other connections),
-// share one stat(). A result never outlives its tick, so a file changed before a request is read is seen by it.
-struct PfSt { tick: i64 = -1, path: u8[..512] = [], st: FileStat = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 } }
-var pf_sts: PfSt[8] = [PfSt {}; 8];
-fn pf_stat_get(path: const u8[:], st: FileStat&) -> bool {
-    let m .= pf_sts[(hash_fast(path) & 7) as i64];
-    if m.tick != ht_ticks || m.path[..] != path { return false; }
+fn hf_open(path: const u8[:], f: HFile&) {
+    hf_open_ofc(path, 0, false, f);
+}
+
+// Per-path positive and negative stat() cache (128 lazy slots = ~40 KiB only when static files are served).
+// Without open_file_cache, entries never outlive ht_ticks; with open_file_cache, entries stay valid for ofc_valid ms
+// (and negative ENOENT entries stay valid when open_file_cache_errors is on). Any WebDAV/proxy_store mutation bumps pf_stat_gen.
+let PF_ST_N: i64 = 128;
+struct PfSt {
+    tick: i64 = -1,
+    at_ms: i64 = -1,
+    gen: i64 = -1,
+    err: i32 = 0,
+    path: u8[..256] = [],
+    st: FileStat = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 },
+}
+var pf_sts: PfSt[>..<] = [];
+
+inline fn pf_sts_ensure() {
+    if pf_sts.len == 0 { for i in PF_ST_N { pf_sts.push(PfSt {}); } }
+}
+
+inline fn pf_stat_get(path: const u8[:], st: FileStat&) -> bool {
+    if pf_sts.len == 0 || path.len > 256 { return false; }
+    let m .= pf_sts[(hash_fast(path) & 127) as i64];
+    if m.tick != ht_ticks || m.gen != pf_stat_gen || m.err != 0 || m.path[..] != path { return false; }
     st = m.st;
     return true;
 }
+
+fn pf_stat_get_ofc(path: const u8[:], valid_ms: i64, cache_err: bool, st: FileStat&, out_err: i32&) -> bool {
+    if pf_sts.len == 0 || path.len > 256 { return false; }
+    let m .= pf_sts[(hash_fast(path) & 127) as i64];
+    if m.gen != pf_stat_gen || m.path[..] != path { return false; }
+    let same_tick = m.tick == ht_ticks;
+    let within_ofc = valid_ms > 0 && m.at_ms >= 0 && ht_mono - m.at_ms < valid_ms;
+    if !same_tick && !within_ofc { return false; }
+    if m.err == 0 {
+        st = m.st;
+        out_err = 0;
+        return true;
+    }
+    if same_tick || cache_err {
+        out_err = m.err;
+        return true;
+    }
+    return false;
+}
+
 fn pf_stat_put(path: const u8[:], st: FileStat) {
-    if path.len > 512 { return; }
-    var m .= pf_sts[(hash_fast(path) & 7) as i64];
-    m.tick = ht_ticks; m.path.clear(); m.path.append(path); m.st = st;
+    if path.len > 256 { return; }
+    pf_sts_ensure();
+    var m .= pf_sts[(hash_fast(path) & 127) as i64];
+    m.tick = ht_ticks;
+    m.at_ms = ht_mono;
+    m.gen = pf_stat_gen;
+    m.err = 0;
+    m.path.clear();
+    m.path.append(path);
+    m.st = st;
+}
+
+fn pf_stat_put_err(path: const u8[:], err: i32) {
+    if path.len > 256 { return; }
+    // Cache only NGINX's permanent lookup errors (ENOENT=2, EACCES=13, ENOTDIR=20, ENAMETOOLONG=36); never transient EIO/ENOMEM.
+    if err != 2 && err != 13 && err != 20 && err != 36 { return; }
+    pf_sts_ensure();
+    var m .= pf_sts[(hash_fast(path) & 127) as i64];
+    m.tick = ht_ticks;
+    m.at_ms = ht_mono;
+    m.gen = pf_stat_gen;
+    m.err = err;
+    m.path.clear();
+    m.path.append(path);
 }
 
 // stat() only, as the index and try_files modules test files (of.test_only).
 fn hf_test(path: const u8[:], is_dir: bool&) -> i64 {
     var st = hf_stat0();
-    if !pf_stat_get(path, st) {
+    var serr: i32 = 0;
+    if pf_stat_get_ofc(path, 0, false, st, serr) {
+        if serr != 0 { return serr; }
+    } else {
         let r = io_stat(path, st);
-        if r != 0 { return -r; }
+        if r != 0 { pf_stat_put_err(path, (-r) as! i32); return -r; }
         pf_stat_put(path, st);
     }
     is_dir = (st.mode & 0xF000) == 0x4000;
@@ -193,6 +290,6 @@ fn hf_test(path: const u8[:], is_dir: bool&) -> i64 {
 // The cache entry of the file the static handler is answering with (its Last-Modified text), or -1.
 var pf_lm_ent: i64 = -1;
 
-// The server itself changes files (WebDAV, proxy_store): the tick's stat results go.
+// The server itself changes files (WebDAV, proxy_store): cached stat results are invalidated.
 var pf_stat_gen: i64 = 0;
-fn pf_stat_flush() { pf_stat_gen++; for i in 8 { pf_sts[i].tick = -1; } }
+fn pf_stat_flush() { pf_stat_gen++; }

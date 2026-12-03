@@ -394,17 +394,17 @@ fn tl_fast_set_ur(ti: i32, ur_id: i32) {
     if ti >= 0 { t13_pool[ti].ur_id = ur_id; }
 }
 
-fn t13_raw_read(t: T13&, dst: u8[:]) -> i64 {
+inline fn t13_raw_read(t: T13&, dst: u8[:]) -> i64 {
     if t.ur_id >= 0 { return ur_conn_read(t.ur_id, dst); }
     return io_read(t.fd, dst);
 }
 
-fn t13_raw_write(t: T13&, src: const u8[:]) -> i64 {
-    if t.ur_id >= 0 { return ur_conn_write(t.ur_id, src, false); }
+inline fn t13_raw_write(t: T13&, src: const u8[:]) -> i64 {
+    if t.ur_id >= 0 { return ur_conn_try_send_now(t.ur_id, src); }
     return io_write(t.fd, src);
 }
 
-fn tl_fast_peek(ti: i32) -> i64 {
+inline fn tl_fast_peek(ti: i32) -> i64 {
     if ti < 0 { return -E_AGAIN; }
     let t .= t13_pool[ti];
     if t.plen > t.ppos || t.rlen > t.rpos { return 1; }
@@ -414,7 +414,7 @@ fn tl_fast_peek(ti: i32) -> i64 {
     return hio_peek(t.fd);
 }
 
-fn tl_fast_pending(ti: i32) -> bool {
+inline fn tl_fast_pending(ti: i32) -> bool {
     if ti < 0 { return false; }
     let t .= t13_pool[ti];
     return t.eof || t.err || t.plen > t.ppos || t.rlen > t.rpos || (t.ur_id >= 0 && ur_conn_has_rx(t.ur_id));
@@ -499,13 +499,17 @@ fn t13_flush_w(t: T13&) -> i64 {
     return 0;
 }
 
-// Returns true when an error occurred while flushing a queued KeyUpdate reply so caller wakes and closes.
+// Returns true when an error occurred while flushing a queued KeyUpdate or fast-stream tail so caller wakes and closes.
 fn tl_fast_xflush(ti: i32) -> bool {
     if ti < 0 { return false; }
     var t .= t13_pool[ti];
     if t.xwait && !t.wskip && t.wlen > 0 && !t.err {
         let r = t13_flush_w(t);
-        if r < 0 && r != -E_AGAIN { return true; }
+        if r == -E_AGAIN {
+            if t.ur_id >= 0 { ur_conn_want_tx_wake(t.ur_id); }
+            return false;
+        }
+        if r < 0 { return true; }
     }
     return false;
 }
@@ -547,86 +551,295 @@ checkfree inline fn t13_parse_rec_hdr(b: const u8[:], off: i64) -> i64 {
     return ((h[3] as i64) << 8) | h[4];
 }
 
-// Direct zero-copy TLS 1.3 record AEAD seal straight into Goose's ur_tx_arena (eliminates t13_wbuf memcpy).
-inline fn t13_seal_ur(tx_ctx: u64, iv: const u8[12]&, seq: u64, pt: const u8[:], slot: i32, off: i32) -> i32 {
+// Direct zero-copy TLS 1.3 record AEAD seal (1 or 2 scatter-gather slices) straight into Goose's ur_tx_arena.
+inline fn t13_seal2_ur(tx_ctx: u64, iv: const u8[12]&, seq: u64, p1: const u8[:], p2: const u8[:], slot: i32, off: i32) -> i32 {
     let bo = ur_tx_base_off(slot, off);
-    let clen = pt.len + 17;
-    let end = bo + 5 + clen;
+    let rwire = 5 + p1.len + p2.len + 17;
+    let end = bo + rwire;
     if bo < 0 || end < bo + 5 || end > ur_tx_arena.len { return 0; }
-    let rec = ur_tx_arena[bo..end];
-    if rec.len < 5 { return 0; }
-    t13_write_rec_hdr(rec[..5], clen);
-    var nonce: u8[12] = [0; 12];
-    t13_nonce(iv, seq, nonce);
-    return tls_aead_seal(tx_ctx, nonce[..], rec[..5], pt, 0x17, rec[5..]);
+    return tls_aead_seal2(tx_ctx, iv[..], seq, p1, p2, 0x17, ur_tx_arena[bo..end]);
 }
 
-fn t13_maybe_tx_rekey(t: T13&) -> bool {
-    if t.cid == 3 || t.tx_seq < T13_GCM_REKEY || t.shut || t.err { return true; }
+fn t13_maybe_tx_rekey(t: T13&, nrec: u64) -> bool {
+    if t.cid == 3 || t.tx_seq + nrec < T13_GCM_REKEY || t.shut || t.err { return true; }
     if !t13_send_ku_reply(t) { return false; }
     if !t13_rekey(t.cid, 1, t.tx_sec[..], t.tx_iv[..], t.tx_ctx, t.tx_seq) { t.err = true; return false; }
     return true;
 }
 
-// Checks whether plain_len bytes of TLS 1.3 records fit atomically into a single io_uring TX slot without EAGAIN.
-fn tl_fast_can_fit(ti: i32, plain_len: i64) -> bool {
+inline fn tl_fast_has_wbuf(ti: i32) -> bool {
+    return ti >= 0 && ti < t13_pool.len && t13_pool[ti].wlen > 0;
+}
+
+// Checks whether a fast-path TLS 1.3 response of plain_len bytes can start cleanly without pending tail or rekey.
+inline fn tl_fast_tx_ready(ti: i32, plain_len: i64) -> bool {
     if ti < 0 || ti >= t13_pool.len { return false; }
     let t .= t13_pool[ti];
-    if t.err || t.shut || t.wlen > 0 || t.wskip || t.ur_id < 0 { return false; }
+    if t.err || t.shut || t.wlen > 0 || t.wskip { return false; }
     let rmax: i64 = t.rec_max;
     if rmax <= 0 || plain_len <= 0 { return false; }
     let nrec = (plain_len + rmax - 1) / rmax;
     if t.cid != 3 && t.tx_seq + (nrec as u64) >= T13_GCM_REKEY { return false; }
-    if t.tx_seq + (nrec as u64) >= t13_seq_limit(t.cid) { return false; }
-    let wire_need = plain_len + nrec * 22;
-    if wire_need > UR_TX_SZ_G { return false; }
-    var slot: i32 = -1;
-    var off: i32 = 0;
-    return ur_conn_tx_reserve(t.ur_id, wire_need, slot, off) > 0;
+    return t.tx_seq + (nrec as u64) < t13_seq_limit(t.cid);
+}
+
+fn tl_fast_can_fit(ti: i32, plain_len: i64) -> bool {
+    return tl_fast_tx_ready(ti, plain_len);
+}
+
+// Zero-copy, L1/L2-hot TLS 1.3 scatter-gather response writer for (hdr, body).
+// Single-record io_uring writes seal straight into ur_tx_arena via t13_seal2_ur; multi-record writes stream via t13_wbuf + ur_conn_try_send_now.
+// Returns hdr.len + body.len on full send (or clean xwait tail queueing), -E_AGAIN if 0 bytes sent, or <0 on error.
+fn tl_fast_write_hdr_body(ti: i32, hdr: const u8[:], body: const u8[:]) -> i64 {
+    if ti < 0 || ti >= t13_pool.len { return -5; }
+    var t .= t13_pool[ti];
+    if t.err || t.shut { return if t.syserr < 0 { t.syserr } else { -5 }; }
+    let total = hdr.len + body.len;
+    if total == 0 { return 0; }
+    if t.wlen > 0 || t.wskip {
+        if t.wlen > 0 {
+            let fr = t13_flush_w(t);
+            if fr < 0 { return fr; }
+        }
+        if t.wskip { return -E_AGAIN; }
+    }
+    let rmax: i64 = t.rec_max;
+    let tlim = t13_seq_limit(t.cid);
+    let nrec = (total + rmax - 1) / rmax;
+    if t.cid != 3 && t.tx_seq + (nrec as u64) >= T13_GCM_REKEY {
+        if !t13_maybe_tx_rekey(t, nrec as u64) { return if t.syserr < 0 { t.syserr } else { -5 }; }
+        if t.wlen > 0 { return -E_AGAIN; }
+    }
+    if t.tx_seq + (nrec as u64) >= tlim {
+        t.err = true;
+        return -5;
+    }
+    // Single-record HTTP/1.1 io_uring fast path: zero-copy 2-slice AEAD seal straight into ur_tx_arena (batched send, zero sendto()).
+    // Multi-record responses (> rec_max) fall through to 4-record t13_wbuf + ur_conn_try_send_now streaming.
+    if t.ur_id >= 0 && t.wlen == 0 && !t.wskip && total <= rmax {
+        let rwire = 5 + total + 17;
+        var slot: i32 = -1;
+        var off: i32 = 0;
+        let rr = ur_conn_tx_reserve(t.ur_id, rwire, slot, off);
+        if rr == 1 {
+            if t13_seal2_ur(t.tx_ctx, t.tx_iv, t.tx_seq, hdr, body, slot, off) == 0 {
+                t.err = true;
+                return -5;
+            }
+            ur_conn_tx_commit(t.ur_id, slot, rwire);
+            t.tx_seq++;
+            return total;
+        }
+        if rr == -UR_EAGAIN { return -E_AGAIN; }
+        t.err = true;
+        t.syserr = rr;
+        return rr;
+    }
+    var hpos: i64 = 0;
+    var bpos: i64 = 0;
+    var any_sent = false;
+    while hpos < hdr.len || bpos < body.len {
+        var wpos: i64 = 0;
+        var batch_recs: u64 = 0;
+        while (hpos < hdr.len || bpos < body.len) && batch_recs < 4 && wpos + 5 + rmax + 17 <= T13_WBUF_MAX {
+            var p1_s: i64 = hpos;
+            var p1_e: i64 = hpos;
+            var p2_s: i64 = bpos;
+            var p2_e: i64 = bpos;
+            var rem = rmax;
+            if hpos < hdr.len {
+                var take = hdr.len - hpos;
+                if take > rem { take = rem; }
+                p1_e = hpos + take;
+                hpos += take;
+                rem -= take;
+            }
+            if rem > 0 && bpos < body.len {
+                var take = body.len - bpos;
+                if take > rem { take = rem; }
+                p2_e = bpos + take;
+                bpos += take;
+                rem -= take;
+            }
+            let ptlen = (p1_e - p1_s) + (p2_e - p2_s);
+            let rwire = 5 + ptlen + 17;
+            if tls_aead_seal2(t.tx_ctx, t.tx_iv[..], t.tx_seq + batch_recs, hdr[p1_s..p1_e], body[p2_s..p2_e], 0x17,
+                              t13_wbuf[wpos..wpos + rwire]) == 0 {
+                t.err = true;
+                return -5;
+            }
+            wpos += rwire;
+            batch_recs++;
+        }
+        if wpos == 0 { break; }
+        if t.wlen > 0 {
+            t.tx_seq += batch_recs;
+            t13_append_w(t, t13_wbuf[..wpos]);
+            continue;
+        }
+        var off: i64 = 0;
+        while off < wpos {
+            let w = t13_raw_write(t, t13_wbuf[off..wpos]);
+            if w > 0 {
+                off += w;
+                any_sent = true;
+                continue;
+            }
+            if w == -E_AGAIN || w == 0 {
+                if !any_sent { return -E_AGAIN; }
+                t.tx_seq += batch_recs;
+                t13_save_w(t, t13_wbuf[off..wpos], false, 0);
+                t.xwait = true;
+                if t.ur_id >= 0 { ur_conn_want_tx_wake(t.ur_id); }
+                break;
+            }
+            t.err = true;
+            t.syserr = w;
+            return w;
+        }
+        if off == wpos { t.tx_seq += batch_recs; }
+    }
+    return total;
+}
+
+var tl_h2_fhdr: u8[320] = [0; 320];
+
+// Zero-copy, L1/L2-hot TLS 1.3 HTTP/2 static response streamer:
+// Seals (h2_hdr || 9B DATA hdr, body_chunk1) and subsequent (9B DATA hdr, body_chunk) directly from body (fc_data)
+// into per-worker t13_wbuf via tls_aead_seal2 and flushes via ur_conn_try_send_now (zero h2f_out / tl_rec copies).
+// Returns total H2 wire bytes written (>0), -E_AGAIN if 0 bytes written, or <0 on fatal error.
+fn tl_fast_h2_stream(ti: i32, h2_hdr: const u8[:], sid: i64, dfs: i64, body: const u8[:]) -> i64 {
+    if ti < 0 || ti >= t13_pool.len || h2_hdr.len <= 0 || h2_hdr.len > 300 || body.len <= 0 || dfs <= 0 { return -E_AGAIN; }
+    var t .= t13_pool[ti];
+    if t.err || t.shut { return if t.syserr < 0 { t.syserr } else { -5 }; }
+    if t.wlen > 0 || t.wskip {
+        if t.wlen > 0 {
+            let fr = t13_flush_w(t);
+            if fr < 0 { return fr; }
+        }
+        if t.wskip { return -E_AGAIN; }
+    }
+    let rmax: i64 = t.rec_max;
+    if rmax < 512 || h2_hdr.len + 9 >= rmax { return -E_AGAIN; }
+    let eff_dfs = if dfs < rmax - 9 { dfs } else { rmax - 9 };
+    let max_recs = 2 + (body.len / eff_dfs);
+    let tlim = t13_seq_limit(t.cid);
+    if t.cid != 3 && t.tx_seq + (max_recs as u64) >= T13_GCM_REKEY {
+        if !t13_maybe_tx_rekey(t, max_recs as u64) { return if t.syserr < 0 { t.syserr } else { -5 }; }
+        if t.wlen > 0 { return -E_AGAIN; }
+    }
+    if t.tx_seq + (max_recs as u64) >= tlim {
+        t.err = true;
+        return -5;
+    }
+    var bpos: i64 = 0;
+    var wire_bytes: i64 = 0;
+    var first = true;
+    var any_sent = false;
+    while first || bpos < body.len {
+        var wpos: i64 = 0;
+        var batch_recs: u64 = 0;
+        while (first || bpos < body.len) && batch_recs < 4 && wpos + 5 + rmax + 17 <= T13_WBUF_MAX {
+            var p1_len: i64 = 0;
+            var chunk: i64 = 0;
+            if first {
+                first = false;
+                tl_h2_fhdr[..h2_hdr.len].move_from(h2_hdr);
+                let lim1 = rmax - h2_hdr.len - 9;
+                chunk = body.len;
+                if chunk > eff_dfs { chunk = eff_dfs; }
+                if chunk > lim1 { chunk = lim1; }
+                let ho = h2_hdr.len;
+                tl_h2_fhdr[ho] = ((chunk >> 16) & 255) as! u8;
+                tl_h2_fhdr[ho + 1] = ((chunk >> 8) & 255) as! u8;
+                tl_h2_fhdr[ho + 2] = (chunk & 255) as! u8;
+                tl_h2_fhdr[ho + 3] = 0;    // F_DATA
+                tl_h2_fhdr[ho + 4] = if chunk == body.len { 1 } else { 0 };
+                tl_h2_fhdr[ho + 5] = ((sid >> 24) & 127) as! u8;
+                tl_h2_fhdr[ho + 6] = ((sid >> 16) & 255) as! u8;
+                tl_h2_fhdr[ho + 7] = ((sid >> 8) & 255) as! u8;
+                tl_h2_fhdr[ho + 8] = (sid & 255) as! u8;
+                p1_len = ho + 9;
+            } else {
+                chunk = body.len - bpos;
+                if chunk > eff_dfs { chunk = eff_dfs; }
+                tl_h2_fhdr[0] = ((chunk >> 16) & 255) as! u8;
+                tl_h2_fhdr[1] = ((chunk >> 8) & 255) as! u8;
+                tl_h2_fhdr[2] = (chunk & 255) as! u8;
+                tl_h2_fhdr[3] = 0;    // F_DATA
+                tl_h2_fhdr[4] = if bpos + chunk == body.len { 1 } else { 0 };
+                tl_h2_fhdr[5] = ((sid >> 24) & 127) as! u8;
+                tl_h2_fhdr[6] = ((sid >> 16) & 255) as! u8;
+                tl_h2_fhdr[7] = ((sid >> 8) & 255) as! u8;
+                tl_h2_fhdr[8] = (sid & 255) as! u8;
+                p1_len = 9;
+            }
+            let rwire = 5 + p1_len + chunk + 17;
+            if tls_aead_seal2(t.tx_ctx, t.tx_iv[..], t.tx_seq + batch_recs, tl_h2_fhdr[..p1_len], body[bpos..bpos + chunk], 0x17,
+                              t13_wbuf[wpos..wpos + rwire]) == 0 {
+                t.err = true;
+                return -5;
+            }
+            wpos += rwire;
+            bpos += chunk;
+            wire_bytes += p1_len + chunk;
+            batch_recs++;
+        }
+        if wpos == 0 { break; }
+        if t.wlen > 0 {
+            t.tx_seq += batch_recs;
+            t13_append_w(t, t13_wbuf[..wpos]);
+            continue;
+        }
+        var off: i64 = 0;
+        while off < wpos {
+            let w = t13_raw_write(t, t13_wbuf[off..wpos]);
+            if w > 0 {
+                off += w;
+                any_sent = true;
+                continue;
+            }
+            if w == -E_AGAIN || w == 0 {
+                if !any_sent { return -E_AGAIN; }
+                t.tx_seq += batch_recs;
+                t13_save_w(t, t13_wbuf[off..wpos], false, 0);
+                t.xwait = true;
+                if t.ur_id >= 0 { ur_conn_want_tx_wake(t.ur_id); }
+                break;
+            }
+            t.err = true;
+            t.syserr = w;
+            return w;
+        }
+        if off == wpos { t.tx_seq += batch_recs; }
+    }
+    return wire_bytes;
 }
 
 fn tl_fast_write(ti: i32, a: const u8[:]) -> i64 {
     if ti < 0 || ti >= t13_pool.len { return -5; }
     var t .= t13_pool[ti];
     if t.cid != 3 && t.tx_seq >= T13_GCM_REKEY && !t.err && !t.shut {
-        if !t13_maybe_tx_rekey(t) { return if t.syserr < 0 { t.syserr } else { -5 }; }
+        if !t13_maybe_tx_rekey(t, 0) { return if t.syserr < 0 { t.syserr } else { -5 }; }
     }
     let rmax: i64 = t.rec_max;
     let tlim = t13_seq_limit(t.cid);
-    if t.wlen == 0 && !t.wskip && !t.err && !t.shut && a.len > 0 && a.len <= rmax && t.tx_seq < tlim {
-        if t.ur_id >= 0 {
-            let wlen = 5 + a.len + 17;
-            var slot: i32 = -1;
-            var off: i32 = 0;
-            let rc = ur_conn_tx_reserve(t.ur_id, wlen, slot, off);
-            if rc == -E_AGAIN { return -E_AGAIN; }
-            if rc < 0 { t.err = true; t.syserr = rc; return rc; }
-            if t13_seal_ur(t.tx_ctx, t.tx_iv, t.tx_seq, a, slot, off) == 0 {
-                t.err = true;
-                return -5;
-            }
-            ur_conn_tx_commit(t.ur_id, slot, wlen);
-            t.tx_seq++;
-            return a.len;
-        }
-        var nonce: u8[12] = [0; 12];
-        let clen = a.len + 17;
-        t13_write_rec_hdr(t13_wbuf[..5], clen);
-        t13_nonce(t.tx_iv, t.tx_seq, nonce);
-        if tls_aead_seal(t.tx_ctx, nonce[..], t13_wbuf[..5], a, 0x17, t13_wbuf[5..5 + clen]) == 0 {
-            t.err = true;
-            return -5;
-        }
-        let wlen = 5 + clen;
-        let w = t13_raw_write(t, t13_wbuf[..wlen]);
-        if w == wlen { t.tx_seq++; return a.len; }
-        if w == -E_AGAIN || w == 0 { return -E_AGAIN; }
-        if w < 0 { t.err = true; t.syserr = w; return w; }
-        t.tx_seq++;
-        t13_save_w(t, t13_wbuf[w..wlen], true, a[a.len - 1]);
-        return if a.len > 1 { a.len - 1 } else { -E_AGAIN };
+    // Keep cold multi-record/retry fallback in the early return so Goose keeps the single-record hot path inlineable.
+    if t.wlen != 0 || t.wskip || t.err || t.shut || a.len == 0 || a.len > rmax || t.tx_seq >= tlim {
+        return tl_fast_write3(ti, a, a[0..0], a[0..0]);
     }
-    return tl_fast_write3(ti, a, a[0..0], a[0..0]);
+    let wlen = 5 + a.len + 17;
+    if tls_aead_seal2(t.tx_ctx, t.tx_iv[..], t.tx_seq, a, a[0..0], 0x17, t13_wbuf[..wlen]) == 0 {
+        t.err = true;
+        return -5;
+    }
+    let w = t13_raw_write(t, t13_wbuf[..wlen]);
+    if w == wlen { t.tx_seq++; return a.len; }
+    if w == -E_AGAIN || w == 0 { return -E_AGAIN; }
+    if w < 0 { t.err = true; t.syserr = w; return w; }
+    t.tx_seq++;
+    t13_save_w(t, t13_wbuf[w..wlen], true, a[a.len - 1]);
+    return if a.len > 1 { a.len - 1 } else { -E_AGAIN };
 }
 
 fn tl_fast_write3(ti: i32, a: const u8[:], b: const u8[:], d: const u8[:]) -> i64 {
@@ -651,64 +864,6 @@ fn tl_fast_write3(ti: i32, a: const u8[:], b: const u8[:], d: const u8[:]) -> i6
     if a.len == 0 && skip > 0 { vi = if b.len > 0 { 1 } else { 2 }; }
     var done = skip;
     let rmax: i64 = t.rec_max;
-    var nonce: u8[12] = [0; 12];
-    if t.ur_id >= 0 {
-        // Zero-copy io_uring path: seal each TLS record directly into the io_uring TX arena.
-        loop {
-            while vi < 3 && vo >= tl_seg(vi, a, b, d, a[0..0]).len { vi++; vo = 0; }
-            if vi == 3 { return done; }
-            if t.cid != 3 && t.tx_seq >= T13_GCM_REKEY {
-                if !t13_maybe_tx_rekey(t) { return if done > 0 { done } else if t.syserr < 0 { t.syserr } else { -5 }; }
-                if t.wlen > 0 { return if done > 0 { done } else { -E_AGAIN }; }
-            }
-            if t.tx_seq >= t13_seq_limit(t.cid) {
-                t.err = true;
-                return if done > 0 { done } else { -5 };
-            }
-            let cur = tl_seg(vi, a, b, d, a[0..0]);
-            var nx = vi + 1;
-            while nx < 3 && tl_seg(nx, a, b, d, a[0..0]).len == 0 { nx++; }
-            var take: i64 = 0;
-            var j = vi;
-            var o = vo;
-            let direct = cur.len - vo >= rmax || nx == 3;
-            if direct {
-                take = cur.len - vo;
-                if take > rmax { take = rmax; }
-                o = vo + take;
-            } else {
-                while j < 3 && take < rmax {
-                    let s = tl_seg(j, a, b, d, a[0..0]);
-                    var cp = s.len - o;
-                    if cp > rmax - take { cp = rmax - take; }
-                    tl_rec[take..take + cp].move_from(s[o..o + cp]);
-                    take += cp;
-                    o += cp;
-                    if o >= s.len { j++; o = 0; }
-                }
-            }
-            let wlen = 5 + take + 17;
-            var slot: i32 = -1;
-            var off: i32 = 0;
-            let rc = ur_conn_tx_reserve(t.ur_id, wlen, slot, off);
-            if rc == -E_AGAIN { return if done > 0 { done } else { -E_AGAIN }; }
-            if rc < 0 { t.err = true; t.syserr = rc; return if done > 0 { done } else { rc }; }
-            let ok = if direct {
-                t13_seal_ur(t.tx_ctx, t.tx_iv, t.tx_seq, cur[vo..vo + take], slot, off)
-            } else {
-                t13_seal_ur(t.tx_ctx, t.tx_iv, t.tx_seq, tl_rec[..take], slot, off)
-            };
-            if ok == 0 {
-                t.err = true;
-                return if done > 0 { done } else { -5 };
-            }
-            ur_conn_tx_commit(t.ur_id, slot, wlen);
-            t.tx_seq++;
-            vi = j; vo = o;
-            done += take;
-        }
-        return done;
-    }
     loop {
         while vi < 3 && vo >= tl_seg(vi, a, b, d, a[0..0]).len { vi++; vo = 0; }
         if vi == 3 { return done; }
@@ -721,7 +876,7 @@ fn tl_fast_write3(ti: i32, a: const u8[:], b: const u8[:], d: const u8[:]) -> i6
             if vi == 3 { break; }
             if t.cid != 3 && t.tx_seq + batch_recs >= T13_GCM_REKEY {
                 if batch_recs > 0 { break; }
-                if !t13_maybe_tx_rekey(t) { return if done > 0 { done } else if t.syserr < 0 { t.syserr } else { -5 }; }
+                if !t13_maybe_tx_rekey(t, 0) { return if done > 0 { done } else if t.syserr < 0 { t.syserr } else { -5 }; }
                 if t.wlen > 0 { return if done > 0 { done } else { -E_AGAIN }; }
             }
             if t.tx_seq + batch_recs >= t13_seq_limit(t.cid) {
@@ -734,36 +889,47 @@ fn tl_fast_write3(ti: i32, a: const u8[:], b: const u8[:], d: const u8[:]) -> i6
             while nx < 3 && tl_seg(nx, a, b, d, a[0..0]).len == 0 { nx++; }
             var take: i64 = 0;
             var ok: i32 = 0;
-            t13_nonce(t.tx_iv, t.tx_seq + batch_recs, nonce);
             if cur.len - vo >= rmax || nx == 3 {
                 take = cur.len - vo;
                 if take > rmax { take = rmax; }
-                let clen = take + 17;
-                t13_wbuf[wpos] = 0x17; t13_wbuf[wpos + 1] = 0x03; t13_wbuf[wpos + 2] = 0x03;
-                t13_wbuf[wpos + 3] = ((clen >> 8) & 0xff) as u8;
-                t13_wbuf[wpos + 4] = (clen & 0xff) as u8;
-                ok = tls_aead_seal(t.tx_ctx, nonce[..], t13_wbuf[wpos..wpos + 5], cur[vo..vo + take], 0x17, t13_wbuf[wpos + 5..wpos + 5 + clen]);
+                let rwire = 5 + take + 17;
+                ok = tls_aead_seal2(t.tx_ctx, t.tx_iv[..], t.tx_seq + batch_recs, cur[vo..vo + take], cur[0..0], 0x17,
+                                    t13_wbuf[wpos..wpos + rwire]);
                 last_byte = cur[vo + take - 1];
                 vo += take;
             } else {
-                var j = vi;
-                var o = vo;
-                while j < 3 && take < rmax {
-                    let s = tl_seg(j, a, b, d, a[0..0]);
-                    var cp = s.len - o;
-                    if cp > rmax - take { cp = rmax - take; }
-                    tl_rec[take..take + cp].move_from(s[o..o + cp]);
-                    take += cp;
-                    o += cp;
-                    if o >= s.len { j++; o = 0; }
+                // Zero-copy 2-slice scatter-gather when cur + next cover the record (or no 3rd non-empty segment exists).
+                let nxt = tl_seg(nx, a, b, d, a[0..0]);
+                var nx2 = nx + 1;
+                while nx2 < 3 && tl_seg(nx2, a, b, d, a[0..0]).len == 0 { nx2++; }
+                let t1 = cur.len - vo;
+                let rem1 = rmax - t1;
+                if nxt.len >= rem1 || nx2 == 3 {
+                    let t2 = if nxt.len > rem1 { rem1 } else { nxt.len };
+                    take = t1 + t2;
+                    let rwire = 5 + take + 17;
+                    ok = tls_aead_seal2(t.tx_ctx, t.tx_iv[..], t.tx_seq + batch_recs, cur[vo..cur.len], nxt[..t2], 0x17,
+                                        t13_wbuf[wpos..wpos + rwire]);
+                    last_byte = nxt[t2 - 1];
+                    vi = nx; vo = t2;
+                } else {
+                    var j = vi;
+                    var o = vo;
+                    while j < 3 && take < rmax {
+                        let s = tl_seg(j, a, b, d, a[0..0]);
+                        var cp = s.len - o;
+                        if cp > rmax - take { cp = rmax - take; }
+                        tl_rec[take..take + cp].move_from(s[o..o + cp]);
+                        take += cp;
+                        o += cp;
+                        if o >= s.len { j++; o = 0; }
+                    }
+                    let rwire = 5 + take + 17;
+                    ok = tls_aead_seal2(t.tx_ctx, t.tx_iv[..], t.tx_seq + batch_recs, tl_rec[..take], cur[0..0], 0x17,
+                                        t13_wbuf[wpos..wpos + rwire]);
+                    last_byte = tl_rec[take - 1];
+                    vi = j; vo = o;
                 }
-                let clen = take + 17;
-                t13_wbuf[wpos] = 0x17; t13_wbuf[wpos + 1] = 0x03; t13_wbuf[wpos + 2] = 0x03;
-                t13_wbuf[wpos + 3] = ((clen >> 8) & 0xff) as u8;
-                t13_wbuf[wpos + 4] = (clen & 0xff) as u8;
-                ok = tls_aead_seal(t.tx_ctx, nonce[..], t13_wbuf[wpos..wpos + 5], tl_rec[..take], 0x17, t13_wbuf[wpos + 5..wpos + 5 + clen]);
-                last_byte = tl_rec[take - 1];
-                vi = j; vo = o;
             }
             if ok == 0 {
                 t.err = true;

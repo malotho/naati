@@ -245,7 +245,19 @@ inline fn ct_eq(a: const u8[:], b: const u8[:]) -> bool {
 }
 
 // True iff s contains no NUL, CR, or LF bytes (prevents HTTP response/header/protocol splitting).
-checkfree inline fn no_crlf_nul(s: const u8[:]) -> bool {
+var pf_crlf_nul_bs = byte_set("");
+var pf_crlf_nul_ok: bool = false;
+
+inline fn no_crlf_nul(s: const u8[:]) -> bool {
+    if s.len >= 16 {
+        if !pf_crlf_nul_ok {
+            var m: bool[256] = [false; 256];
+            m[0] = true; m[10] = true; m[13] = true;
+            pf_crlf_nul_bs = byte_set(m);
+            pf_crlf_nul_ok = true;
+        }
+        return find_any(s, pf_crlf_nul_bs) < 0;
+    }
     for c in s {
         if c == 0 || c == 13 || c == 10 { return false; }
     }

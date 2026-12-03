@@ -58,6 +58,10 @@ gs_i64 io_write(gs_i32 fd, sl_u8 a) {
     ssize_t n = write(fd, a.data, (size_t)a.len);
     return n < 0 ? -errno : n;
 }
+gs_i64 io_send_now(gs_i32 fd, sl_u8 a) {
+    ssize_t n = send(fd, a.data, (size_t)a.len, MSG_DONTWAIT | MSG_NOSIGNAL);
+    return n < 0 ? -errno : n;
+}
 void io_close(gs_i32 fd) { close(fd); }
 gs_i32 io_open_append(sl_u8 path) {
     char p[4096];

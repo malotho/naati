@@ -583,7 +583,7 @@ fn gs_handler(r: Req&) -> i64 {
     if !hv_map_uri(r, path, root) { return 500; }
     path.append(".gz");
     var f = HFile {};
-    hf_open(path, f);
+    hf_open_ofc(path, if L.ofc_max > 0 { L.ofc_valid } else { 0 }, L.ofc_max > 0 && L.ofc_errors, f);
     if f.err != 0 {
         let e = f.err;
         if e == E_NOENT || e == E_NOTDIR || e == E_NAMETOOLONG { return RC_DECLINED; }
@@ -676,7 +676,7 @@ fn bs_handler(r: Req&) -> i64 {
     if !hv_map_uri(r, path, root) { return 500; }
     path.append(".br");
     var f = HFile {};
-    hf_open(path, f);
+    hf_open_ofc(path, if L.ofc_max > 0 { L.ofc_valid } else { 0 }, L.ofc_max > 0 && L.ofc_errors, f);
     if f.err != 0 {
         let e = f.err;
         if e == E_NOENT || e == E_NOTDIR || e == E_NAMETOOLONG { return RC_DECLINED; }

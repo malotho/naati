@@ -46,7 +46,7 @@ fn h2_hp_free(h: H2Hpack&) {
     h.on = false;
 }
 
-fn h2_hp_ent(h: H2Hpack&, n: i64) -> H2Ent& { return h2_ents.items[h.e_off + n % H2_ENTS]; }
+inline fn h2_hp_ent(h: H2Hpack&, n: i64) -> H2Ent& { return h2_ents.items[h.e_off + (n & 127)]; }
 
 // Copies ring bytes [off, off + len) (wrapping) to out.
 fn h2_hp_copy(h: H2Hpack&, off: i64, len: i64, out: u8[>..<]&) {
@@ -135,7 +135,7 @@ fn h2_hp_add(h: H2Hpack&, name: const u8[:], value: const u8[:]) {
     if !h2_hp_account(h, name.len + value.len) { return; }
     let no = h2_hp_put(h, name);
     let vo = h2_hp_put(h, value);
-    h2_ents.items[h.e_off + h.added % H2_ENTS] = H2Ent { noff: no, nlen: name.len, voff: vo, vlen: value.len };
+    h2_ents.items[h.e_off + (h.added & 127)] = H2Ent { noff: no, nlen: name.len, voff: vo, vlen: value.len };
     h.added++;
 }
 
@@ -211,7 +211,7 @@ checkfree fn h2_huff_len(src: const u8[:], lower: bool) -> i64 {
         let c: i64 = (if lower { h2_lc(ch) } else { ch }) & 255;
         bits += H2_HUFF_LEN[c];
     }
-    return (bits + 7) / 8;
+    return (bits + 7) >> 3;
 }
 
 checkfree fn h2_huff_encode(out: u8[>..<]&, src: const u8[:], lower: bool) {
@@ -228,12 +228,141 @@ checkfree fn h2_huff_encode(out: u8[>..<]&, src: const u8[:], lower: bool) {
 }
 
 // ngx_http_v2_write_int: the first byte carries its flag bits already.
-fn h2_write_int(out: u8[>..<]&, first: u8, prefix: i64, value: i64) {
+inline fn h2_write_int(out: u8[>..<]&, first: u8, prefix: i64, value: i64) {
     if value < prefix { out.push(first | (value as! u8)); return; }
     out.push(first | (prefix as! u8));
     var v = value - prefix;
-    while v >= 128 { out.push(((v % 128) + 128) as! u8); v /= 128; }
+    while v >= 128 { out.push(((v & 127) | 128) as! u8); v = v >> 7; }
     out.push(v as! u8);
+}
+
+// Literal Header Field without Indexing (0000xxxx): RFC 7541 §6.2.2, zero client dynamic-table mutation.
+inline fn h2_write_lit_no_idx(out: u8[>..<]&, sidx: i64, val: const u8[:]) {
+    h2_write_int(out, 0x00, 15, sidx);
+    h2_string_encode(out, val, false);
+}
+
+// Per-H2Conn compact HPACK response encoder dynamic table (16-entry FIFO ring, RFC 7541 §4.2 & §6.3).
+// Tracks only known repeated response headers (server, date, content-type, small content-length, last-modified,
+// content-encoding, vary, accept-ranges); emits 1-byte indexed refs (0x80 | idx) on hits and 0000xxxx without-indexing
+// for unindexed/varying headers so the peer's decoder never churns unnecessarily.
+let H2E_N: i64 = 16;
+let H2E_SRV: u8 = 1;
+let H2E_DATE: u8 = 2;
+let H2E_CT: u8 = 3;
+let H2E_CL: u8 = 4;
+let H2E_LM: u8 = 5;
+let H2E_CE: u8 = 6;
+let H2E_VARY: u8 = 7;
+let H2E_AR: u8 = 8;
+
+struct H2Enc {
+    peer_cap: i64 = 4096,
+    cap: i64 = 2048,
+    min_cap: i64 = -1,
+    used: i64 = 0,
+    added: i64 = 0,
+    deleted: i64 = 0,
+    pending_upd: bool = false,
+    tag: u8[16] = [0; 16],
+    sz: u16[16] = [0; 16],
+    key: u64[16] = [0; 16],
+}
+var h2_encs: H2Enc[>..<] = [];
+
+fn h2_enc_reset(h: i64) {
+    while h2_encs.len <= h { h2_encs.push(H2Enc {}); }
+    h2_encs[h] = H2Enc {};
+}
+
+fn h2_enc_peer_size(h: i64, val: i64) {
+    var e .= h2_encs[h];
+    e.peer_cap = val;
+    let ncap = if val < 256 { 0 } else if val > 2048 { 2048 } else { val };
+    while e.used > ncap && e.deleted < e.added {
+        e.used -= e.sz[e.deleted & 15];
+        e.deleted++;
+    }
+    if ncap < e.cap && (e.min_cap < 0 || ncap < e.min_cap) { e.min_cap = ncap; }
+    e.cap = ncap;
+    e.pending_upd = true;
+}
+
+inline fn h2_enc_begin(h: i64, out: u8[>..<]&) {
+    var e .= h2_encs[h];
+    if !e.pending_upd { return; }
+    if e.min_cap >= 0 && e.min_cap < e.cap { h2_write_int(out, 0x20, 31, e.min_cap); }
+    h2_write_int(out, 0x20, 31, e.cap);
+    e.min_cap = -1;
+    e.pending_upd = false;
+}
+
+fn h2_enc_hdr(e: H2Enc&, out: u8[>..<]&, tag: u8, key: u64, sidx: i64, name_len: i64, val: const u8[:], allow_idx: bool) {
+    if e.cap > 0 {
+        var i = e.added - 1;
+        while i >= e.deleted {
+            let sl = i & 15;
+            if e.tag[sl] == tag && e.key[sl] == key {
+                out.push((128 + 62 + (e.added - 1 - i)) as! u8);
+                return;
+            }
+            i--;
+        }
+        let esz = 32 + name_len + val.len;
+        if allow_idx && e.cap >= esz {
+            while (e.used + esz > e.cap || e.added - e.deleted >= H2E_N) && e.deleted < e.added {
+                e.used -= e.sz[e.deleted & 15];
+                e.deleted++;
+            }
+            let sl = e.added & 15;
+            e.tag[sl] = tag;
+            e.key[sl] = key;
+            e.sz[sl] = esz as! u16;
+            e.used += esz;
+            e.added++;
+            out.push((64 + sidx) as! u8);
+            h2_string_encode(out, val, false);
+            return;
+        }
+    }
+    h2_write_lit_no_idx(out, sidx, val);
+}
+
+fn h2_enc_cl(e: H2Enc&, out: u8[>..<]&, clen: i64, cl_str: const u8[:]) {
+    if e.cap > 0 && clen <= 64 {
+        let key = clen as! u64;
+        var i = e.added - 1;
+        while i >= e.deleted {
+            let sl = i & 15;
+            if e.tag[sl] == H2E_CL && e.key[sl] == key {
+                out.push((128 + 62 + (e.added - 1 - i)) as! u8);
+                return;
+            }
+            i--;
+        }
+        let esz = 32 + 14 + cl_str.len;
+        if e.cap >= esz {
+            while (e.used + esz > e.cap || e.added - e.deleted >= H2E_N) && e.deleted < e.added {
+                e.used -= e.sz[e.deleted & 15];
+                e.deleted++;
+            }
+            let sl = e.added & 15;
+            e.tag[sl] = H2E_CL;
+            e.key[sl] = key;
+            e.sz[sl] = esz as! u16;
+            e.used += esz;
+            e.added++;
+            out.push(64 + 28);
+            out.push(cl_str.len as! u8);
+            out.append(cl_str);
+            return;
+        }
+    }
+    // Literal without indexing for static name 28 (content-length): 0x0f, 13, len, ascii digits
+    out.push(0x0f);
+    out.push(13);
+    out.push(cl_str.len as! u8);
+    out.append(cl_str);
 }
 
 // ngx_http_v2_string_encode: Huffman when shorter, else raw (lowercased for names). The encoding of a short value

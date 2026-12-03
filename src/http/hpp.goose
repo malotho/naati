@@ -143,21 +143,31 @@ fn pp_parse(b: const u8[:], res: PpRes&) -> i64 {
     return q + 1;
 }
 
+// Module scratch avoids hoisting PpRes (~2.2 KB) into hn_drive's stack frame under -ftrivial-auto-var-init=zero.
+var pp_res = PpRes {};
+
 // Reads the PROXY protocol header at the start of the connection's input: the bytes it takes, or -1 (logged;
 // the connection is closed).
 fn pp_read(c: Conn&) -> i64 {
     var b: u8[>..<] = [];
     b.append(hn_in(c));
-    var res = PpRes {};
-    let n = pp_parse(b, res);
+    pp_res.have = false;
+    pp_res.src.clear();
+    pp_res.dst.clear();
+    pp_res.sport = 0;
+    pp_res.dport = 0;
+    pp_res.tlv_s = 0;
+    pp_res.tlv_e = 0;
+    pp_res.err.clear();
+    let n = pp_parse(b, pp_res);
     if n < 0 {
-        if res.err.len > 0 { hl_conn_error(c, 4, -1, res.err, PP_ACT); }
+        if pp_res.err.len > 0 { hl_conn_error(c, 4, -1, pp_res.err, PP_ACT); }
         return -1;
     }
-    if res.have {
-        c.pp_sport = res.sport;
-        c.pp_dport = res.dport;
-        pp_store(c, res.src, res.dst, b[res.tlv_s..res.tlv_e]);
+    if pp_res.have {
+        c.pp_sport = pp_res.sport;
+        c.pp_dport = pp_res.dport;
+        pp_store(c, pp_res.src, pp_res.dst, b[pp_res.tlv_s..pp_res.tlv_e]);
     }
     return n;
 }

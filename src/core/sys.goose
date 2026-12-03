@@ -16,6 +16,7 @@ extern fn io_epoll_ctl(ep: i32, op: i32, fd: i32, token: u64, events: u32) -> i3
 extern fn io_epoll_wait(ep: i32, out: IoEvent[:], timeout_ms: i32) -> i32;
 extern fn io_read(fd: i32, buf: u8[:]) -> i64;
 extern fn io_write(fd: i32, a: const u8[:]) -> i64;
+extern fn io_send_now(fd: i32, a: const u8[:]) -> i64;
 extern fn io_close(fd: i32);
 extern fn io_shutdown_wr(fd: i32);
 extern fn io_open_append(path: const u8[:]) -> i32;
@@ -137,6 +138,7 @@ extern fn tls_aead_new(cid: i32, enc: i32, key: const u8[:]) -> u64;
 extern fn tls_aead_rekey(h: u64, enc: i32, key: const u8[:]) -> i32;
 extern fn tls_aead_free(h: u64);
 extern fn tls_aead_seal(h: u64, nonce: const u8[:], aad: const u8[:], pt: const u8[:], inner_ct: i32, out: u8[:]) -> i32;
+extern fn tls_aead_seal2(h: u64, iv: const u8[:], seq: u64, pt1: const u8[:], pt2: const u8[:], inner_ct: i32, out: u8[:]) -> i32;
 extern fn tls_aead_open(h: u64, nonce: const u8[:], aad: const u8[:], ct: const u8[:], out: u8[:]) -> i32;
 extern fn tls_conn_quic(x: u64, tp: const u8[:]) -> u64;
 extern fn tls_quic_feed(c: u64, rec: const u8[:]) -> i32;

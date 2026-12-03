@@ -1259,18 +1259,96 @@ gs_i32 tls_aead_seal(gs_u64 h, sl_u8 nonce, sl_u8 aad, sl_u8 pt, gs_i32 inner_ct
     int outl = 0, fl = 0, pos = 0;
     if (EVP_EncryptInit_ex2(ctx, NULL, NULL, nonce.data, NULL) != 1) goto fail;
     if (aad.len > 0 && EVP_EncryptUpdate(ctx, NULL, &outl, aad.data, (int)aad.len) != 1) goto fail;
-    if (pt.len > 0) {
-        if (EVP_EncryptUpdate(ctx, out.data, &outl, pt.data, (int)pt.len) != 1) goto fail;
+    if (inner_ct >= 0 && pt.len <= 256) {
+        unsigned char small[257];
+        if (pt.len > 0) memcpy(small, pt.data, (size_t)pt.len);
+        small[pt.len] = (unsigned char)inner_ct;
+        int ok_s = EVP_EncryptUpdate(ctx, out.data, &outl, small, (int)(pt.len + 1));
+        OPENSSL_cleanse(small, (size_t)(pt.len + 1));
+        if (ok_s != 1) goto fail;
         pos += outl;
-    }
-    if (inner_ct >= 0) {
-        unsigned char b = (unsigned char)inner_ct;
-        if (EVP_EncryptUpdate(ctx, out.data + pos, &outl, &b, 1) != 1) goto fail;
-        pos += outl;
+    } else {
+        if (pt.len > 0) {
+            if (EVP_EncryptUpdate(ctx, out.data, &outl, pt.data, (int)pt.len) != 1) goto fail;
+            pos += outl;
+        }
+        if (inner_ct >= 0) {
+            unsigned char b = (unsigned char)inner_ct;
+            if (EVP_EncryptUpdate(ctx, out.data + pos, &outl, &b, 1) != 1) goto fail;
+            pos += outl;
+        }
     }
     if (EVP_EncryptFinal_ex(ctx, out.data + pos, &fl) != 1) goto fail;
     pos += fl;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    {
+        OSSL_PARAM params[2] = {
+            OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, out.data + pos, 16),
+            OSSL_PARAM_END
+        };
+        if (EVP_CIPHER_CTX_get_params(ctx, params) != 1) goto fail;
+    }
+#else
     if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, out.data + pos) != 1) goto fail;
+#endif
+    return 1;
+fail:
+    ERR_clear_error();
+    return 0;
+}
+/* Thin scatter-gather TLS 1.3 record AEAD seal: writes 5-byte outer header + ciphertext(pt1||pt2||inner_ct) + 16-byte tag into out. */
+gs_i32 tls_aead_seal2(gs_u64 h, sl_u8 iv, gs_u64 seq, sl_u8 pt1, sl_u8 pt2, gs_i32 inner_ct, sl_u8 out) {
+    if (!h || iv.len != 12 || pt1.len < 0 || pt2.len < 0 || pt1.len > 16384 || pt2.len > 16384 || pt1.len + pt2.len > 16384) return 0;
+    int64_t ptlen = pt1.len + pt2.len;
+    int64_t clen = ptlen + (inner_ct >= 0 ? 1 : 0) + 16;
+    if (out.len < 5 + clen) return 0;
+    out.data[0] = 0x17; out.data[1] = 0x03; out.data[2] = 0x03;
+    out.data[3] = (unsigned char)((clen >> 8) & 0xff);
+    out.data[4] = (unsigned char)(clen & 0xff);
+    unsigned char nonce[12];
+    memcpy(nonce, iv.data, 12);
+    for (int i = 0; i < 8; i++) nonce[11 - i] ^= (unsigned char)(seq >> (i * 8));
+    EVP_CIPHER_CTX *ctx = (EVP_CIPHER_CTX *)(uintptr_t)h;
+    int outl = 0, fl = 0, pos = 5;
+    if (EVP_EncryptInit_ex2(ctx, NULL, NULL, nonce, NULL) != 1) goto fail;
+    if (EVP_EncryptUpdate(ctx, NULL, &outl, out.data, 5) != 1) goto fail;
+    if (inner_ct >= 0 && ptlen <= 256) {
+        unsigned char small[257];
+        if (pt1.len > 0) memcpy(small, pt1.data, (size_t)pt1.len);
+        if (pt2.len > 0) memcpy(small + pt1.len, pt2.data, (size_t)pt2.len);
+        small[ptlen] = (unsigned char)inner_ct;
+        int ok_s = EVP_EncryptUpdate(ctx, out.data + pos, &outl, small, (int)(ptlen + 1));
+        OPENSSL_cleanse(small, (size_t)(ptlen + 1));
+        if (ok_s != 1) goto fail;
+        pos += outl;
+    } else {
+        if (pt1.len > 0) {
+            if (EVP_EncryptUpdate(ctx, out.data + pos, &outl, pt1.data, (int)pt1.len) != 1) goto fail;
+            pos += outl;
+        }
+        if (pt2.len > 0) {
+            if (EVP_EncryptUpdate(ctx, out.data + pos, &outl, pt2.data, (int)pt2.len) != 1) goto fail;
+            pos += outl;
+        }
+        if (inner_ct >= 0) {
+            unsigned char b = (unsigned char)inner_ct;
+            if (EVP_EncryptUpdate(ctx, out.data + pos, &outl, &b, 1) != 1) goto fail;
+            pos += outl;
+        }
+    }
+    if (EVP_EncryptFinal_ex(ctx, out.data + pos, &fl) != 1) goto fail;
+    pos += fl;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    {
+        OSSL_PARAM params[2] = {
+            OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, out.data + pos, 16),
+            OSSL_PARAM_END
+        };
+        if (EVP_CIPHER_CTX_get_params(ctx, params) != 1) goto fail;
+    }
+#else
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, out.data + pos) != 1) goto fail;
+#endif
     return 1;
 fail:
     ERR_clear_error();
@@ -1283,7 +1361,17 @@ gs_i32 tls_aead_open(gs_u64 h, sl_u8 nonce, sl_u8 aad, sl_u8 ct, sl_u8 out) {
     if (EVP_DecryptInit_ex2(ctx, NULL, NULL, nonce.data, NULL) != 1) goto fail;
     if (aad.len > 0 && EVP_DecryptUpdate(ctx, NULL, &outl, aad.data, (int)aad.len) != 1) goto fail;
     if (plen > 0 && EVP_DecryptUpdate(ctx, out.data, &outl, ct.data, plen) != 1) goto fail_clean;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    {
+        OSSL_PARAM params[2] = {
+            OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, (void *)(ct.data + plen), 16),
+            OSSL_PARAM_END
+        };
+        if (EVP_CIPHER_CTX_set_params(ctx, params) != 1) goto fail_clean;
+    }
+#else
     if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, (void *)(ct.data + plen)) != 1) goto fail_clean;
+#endif
     if (EVP_DecryptFinal_ex(ctx, out.data + outl, &fl) != 1) goto fail_clean;
     return 1;
 fail_clean:

@@ -70,6 +70,7 @@ struct Conn {
     h3s: i64 = -1,                                           // this connection is the stream h3_streams[h3s] of an HTTP/3 connection
     ri: i64 = -1,                                            // active request slot in hn_reqs (-1 when idle)
     ur_id: i32 = -1,                                         // io_uring per-connection socket slot (core/uring.goose), -1 epoll
+    th_pos: i32 = -1,                                        // intrusive index in hn_th min-heap (-1 when not queued)
 }
 
 var hn_conns = slot_pool<Conn> {};
@@ -199,11 +200,11 @@ fn hn_grow(off: i64&, cap: i64&, need: i64) {
     cap = n;
 }
 
-// Released runs of the sizes hn_grow makes (512 << k, up to 64 KB; at most ~4 MB in all), kept per size for the next allocation of
+// Released runs of the sizes hn_grow makes (512 << k, up to 64 KB; at most ~1.4 MB in all), kept per size for the next allocation of
 // that size: slice_pool zero-fills a new run, and every user of a run writes before it reads.
-let PF_RUN_KEEP = 256;   // per class: up to 256 runs of 512 B .. 4 KB, 32 of 8 .. 64 KB (pf_run_max)
-var pf_run_off: i64[2048] = [0; 2048];
-fn pf_run_max(k: i64) -> i64 { return if k <= 3 { 256 } else { 32 }; }
+let PF_RUN_KEEP = 64;   // per class: up to 64 runs of 512 B .. 4 KB, 8 of 8 .. 64 KB (pf_run_max)
+var pf_run_off: i64[512] = [0; 512];
+fn pf_run_max(k: i64) -> i64 { return if k <= 3 { 64 } else { 8 }; }
 var pf_run_n: i64[8] = [0; 8];
 fn pf_run_class(n: i64) -> i64 {
     var k = 0;

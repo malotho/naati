@@ -91,8 +91,36 @@ fn qp_ensure(t: QPackTab&) {
     t.on = true;
 }
 
-fn qp_ent(t: QPackTab&, abs_idx: i64) -> H2Ent& {
-    return h2_ents.items[t.e_off + abs_idx % QPACK_MAX_ENTS];
+inline fn qp_ent(t: QPackTab&, abs_idx: i64) -> H2Ent& {
+    return h2_ents.items[t.e_off + (abs_idx & 127)];
+}
+
+fn qp_copy_ring_fixed(t: QPackTab&, off: i64, len: i64, dst: u8[:]) -> bool {
+    if len < 0 || len > dst.len || len > QPACK_MAX_CAP || off < 0 || off >= QPACK_MAX_CAP { return false; }
+    let rest = QPACK_MAX_CAP - off;
+    if len > rest {
+        let tail = len - rest;
+        dst[..rest].move_from(hn_mem.items[t.st_off + off..t.st_off + QPACK_MAX_CAP]);
+        dst[rest..len].move_from(hn_mem.items[t.st_off..t.st_off + tail]);
+    } else if len > 0 {
+        dst[..len].move_from(hn_mem.items[t.st_off + off..t.st_off + off + len]);
+    }
+    return true;
+}
+
+fn qp_get_dyn_fixed(t: QPackTab&, abs_idx: i64, name: u8[:], nlen: i64&, val: u8[:], vlen: i64&, want_val: bool) -> bool {
+    if !t.on || abs_idx < t.dropped || abs_idx >= t.insert_count { return false; }
+    let e = qp_ent(t, abs_idx);
+    if e.nlen > name.len || (want_val && e.vlen > val.len) { return false; }
+    if !qp_copy_ring_fixed(t, e.noff, e.nlen, name) { return false; }
+    nlen = e.nlen;
+    if want_val {
+        if !qp_copy_ring_fixed(t, e.voff, e.vlen, val) { return false; }
+        vlen = e.vlen;
+    } else {
+        vlen = 0;
+    }
+    return true;
 }
 
 fn qp_copy_ring(t: QPackTab&, off: i64, len: i64, out: u8[>..<]&) {
@@ -144,7 +172,7 @@ fn qp_insert(t: QPackTab&, name: const u8[:], val: const u8[:]) -> bool {
     if t.insert_count - t.dropped >= QPACK_MAX_ENTS { return false; }
     let noff = qp_put_ring(t, name);
     let voff = qp_put_ring(t, val);
-    h2_ents.items[t.e_off + t.insert_count % QPACK_MAX_ENTS] = H2Ent { noff: noff, nlen: name.len, voff: voff, vlen: val.len };
+    h2_ents.items[t.e_off + (t.insert_count & 127)] = H2Ent { noff: noff, nlen: name.len, voff: voff, vlen: val.len };
     t.used += sz;
     t.insert_count++;
     return true;
@@ -391,8 +419,147 @@ fn qp_enc_ici(out: u8[>..<]&, inc: i64) { h2_write_int(out, 0x00, 63, inc); }
 fn qp_enc_sec_ack(out: u8[>..<]&, sid: u64) { h2_write_int(out, 0x80, 127, sid as i64); }
 fn qp_enc_cancel(out: u8[>..<]&, sid: u64) { h2_write_int(out, 0x40, 63, sid as i64); }
 
-// ---- Fast Static-Only QPACK Response Encoders (RIC=0, DeltaBase=0) ----
+// ---- QPACK Static & Zero-Blocking Dynamic Response Encoder (RFC 9204) ----
+// With cap <= 4096 and RFC 9204 min entry size 32 B, live entries never exceed 4096/32 = 128,
+// so our (used, deleted, insert_count) stay 100% bit-exact with the peer's decoder table forever.
+let QPE_N: i64 = 128;
+let QPE_MAX_CAP: i64 = 4096;
+let QPE_MAX_INFLIGHT: i64 = 256;
+let QPE_SRV: u8 = 1;
+let QPE_DATE: u8 = 2;
+let QPE_CT: u8 = 3;
+let QPE_CL: u8 = 4;
+let QPE_LM: u8 = 5;
+let QPE_ET: u8 = 6;
+
+struct QpEnc {
+    peer_cap: u64 = 0,          // peer SETTINGS_QPACK_MAX_TABLE_CAPACITY (for ERIC MaxEntries)
+    cap: i64 = 0,               // active dynamic table capacity sent via Set Dynamic Table Capacity (<= 4096)
+    used: i64 = 0,
+    insert_count: i64 = 0,
+    deleted: i64 = 0,
+    known_ric: i64 = 0,         // highest insert_count confirmed by client decoder stream (ICI)
+    in_flight_refs: i64 = 0,    // count of active entries in in_flight_sids (unacked streams with ric > 0)
+    draining: bool = false,     // true while pausing dynamic refs for 1 RTT so in_flight_refs drains to 0 before eviction
+    tag: u8[128] = [0; 128],
+    sz: u16[128] = [0; 128],
+    key: u64[128] = [0; 128],   // per-worker CSPRNG-keyed hash_fast (~2^-64 collision probability) or scalar token/timestamp
+    in_flight_sids: u64[256] = [0; 256],
+}
+
+inline fn qp_enc_track_ref(e: QpEnc&, sid: u64) {
+    if e.in_flight_refs < QPE_MAX_INFLIGHT {
+        e.in_flight_sids[e.in_flight_refs] = sid;
+        e.in_flight_refs++;
+    }
+}
+
+// Handles RFC 9204 §4.4.1 Section Acknowledgement: matches sid in in_flight_sids and removes it.
+// Returns false if sid had no unacknowledged dynamic section (QPACK_DECODER_STREAM_ERROR).
+fn qp_enc_ack_stream(e: QpEnc&, sid: u64) -> bool {
+    for k in e.in_flight_refs {
+        if e.in_flight_sids[k] == sid {
+            e.in_flight_refs--;
+            e.in_flight_sids[k] = e.in_flight_sids[e.in_flight_refs];
+            return true;
+        }
+    }
+    return false;
+}
+
+// Handles RFC 9204 §4.4.2 Stream Cancellation: removes sid if tracked (no-op if stream had no dynamic refs).
+fn qp_enc_cancel_stream(e: QpEnc&, sid: u64) {
+    for k in e.in_flight_refs {
+        if e.in_flight_sids[k] == sid {
+            e.in_flight_refs--;
+            e.in_flight_sids[k] = e.in_flight_sids[e.in_flight_refs];
+            return;
+        }
+    }
+}
+
 fn qp_enc_prefix_zero(out: u8[>..<]&) { out.push(0); out.push(0); }
+
+fn qp_enc_prefix_ric(out: u8[>..<]&, peer_cap: u64, ric: i64) {
+    if ric <= 0 { out.push(0); out.push(0); return; }
+    let max_ents = (peer_cap >> 5) as i64;
+    if max_ents <= 0 { out.push(0); out.push(0); return; }
+    let eric = (ric % (2 * max_ents)) + 1;
+    h2_write_int(out, 0x00, 255, eric);
+    out.push(0);   // S=0, DeltaBase=0 -> Base = Required Insert Count
+}
+
+inline fn qp_enc_dyn_ref(out: u8[>..<]&, rel_idx: i64) {
+    h2_write_int(out, 0x80, 63, rel_idx);  // 10xxxxxx (dynamic indexed, T=0)
+}
+
+fn qp_enc_set_cap(qenc_out: u8[>..<]&, cap: i64) {
+    h2_write_int(qenc_out, 0x20, 31, cap); // 001xxxxx (Set Dynamic Table Capacity)
+}
+
+// Looks up (tag, key) in QpEnc; returns abs_idx >= 0 iff already acknowledged (abs_idx < known_ric, zero-blocking!).
+// If absent and safe to insert (allow_insert && fits without evicting while in_flight_refs > 0), emits an
+// Insert With Name Reference (Static) instruction into qenc_out and returns -1 (caller uses static literal this time).
+fn qp_enc_lookup_or_insert(e: QpEnc&, qenc_out: u8[>..<]&, allow_insert: bool,
+                           tag: u8, key: u64, sidx: i64, name_len: i64, val: const u8[:]) -> i64 {
+    if e.cap <= 0 { return -1; }
+    if e.draining {
+        if e.in_flight_refs > 0 { return -1; }
+        e.draining = false;
+    }
+    var i = e.insert_count - 1;
+    while i >= e.deleted {
+        let sl = i & 127;
+        if e.tag[sl] == tag && e.key[sl] == key {
+            return if i < e.known_ric && e.in_flight_refs < QPE_MAX_INFLIGHT { i } else { -1 };
+        }
+        i--;
+    }
+    if !allow_insert { return -1; }
+    let esz = 32 + name_len + val.len;
+    if esz > e.cap { return -1; }
+    // RFC 9204 §2.1.1: NEVER evict while any dynamic-ref stream is unacked; simulate eviction before mutating state.
+    var sim_used = e.used;
+    var sim_del = e.deleted;
+    if sim_used + esz > e.cap {
+        if e.in_flight_refs > 0 {
+            e.draining = true;
+            return -1;
+        }
+        while sim_used + esz > e.cap && sim_del < e.known_ric {
+            sim_used -= e.sz[sim_del & 127];
+            sim_del++;
+        }
+        if sim_used + esz > e.cap { return -1; }
+    }
+    if e.insert_count - sim_del >= QPE_N { return -1; }
+    e.used = sim_used;
+    e.deleted = sim_del;
+    let sl = e.insert_count & 127;
+    e.tag[sl] = tag;
+    e.key[sl] = key;
+    e.sz[sl] = esz as! u16;
+    e.used += esz;
+    e.insert_count++;
+    // 11xxxxxx: Insert With Static Name Reference (T=1, 6-bit prefix)
+    h2_write_int(qenc_out, 0xc0, 63, sidx);
+    h2_string_encode(qenc_out, val, false);
+    return -1;
+}
+
+// Matches common exact Content-Type values to RFC 9204 static table indices (1-byte indexed encoding).
+fn qp_static_ct_idx(ct: const u8[:]) -> i64 {
+    if ct.len == 10 && ct == "text/plain" { return 53; }
+    if ct.len == 22 && ct == "application/javascript" { return 45; }
+    if ct.len == 16 && ct == "application/json" { return 46; }
+    if ct.len == 8 && ct == "text/css" { return 51; }
+    if ct.len == 9 && ct == "image/png" { return 50; }
+    if ct.len == 10 && ct == "image/jpeg" { return 49; }
+    if ct.len == 9 && ct == "image/gif" { return 48; }
+    if ct.len == 23 && ct == "text/html;charset=utf-8" { return 52; }
+    if ct.len == 24 && ct == "text/plain;charset=utf-8" { return 54; }
+    return -1;
+}
 
 fn qp_enc_indexed(out: u8[>..<]&, sidx: i64) {
     h2_write_int(out, 0xc0, 63, sidx);     // 11xxxxxx (static indexed)

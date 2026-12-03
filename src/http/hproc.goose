@@ -436,7 +436,7 @@ recursive fn hx_find_loc(r: Req&, pl: i64) -> i64 {
 }
 
 // The location search is a function of the server and the URI alone, unless a regex location sets captures:
-// its result is kept per (server, URI) in a 4096-entry direct-mapped table, so a repeated URI skips the prefix scan and
+// its result is kept per (server, URI) in a 512-entry direct-mapped table, so a repeated URI skips the prefix scan and
 // the regex tests.
 struct PfLoc { base: i64 = -1, loc: i64 = 0, rc: i64 = 0, uri: u8[..128] = [] }
 var pf_locs: PfLoc[>..<] = [];
@@ -444,8 +444,8 @@ var pf_caps_set: bool = false;
 fn pf_find_loc(r: Req&, base: i64) -> i64 {
     let uri = rq_s(r, r.uri);
     if uri.len > 128 { return hx_find_loc(r, base); }
-    if pf_locs.len == 0 { for i in 4096 { pf_locs.push(PfLoc {}); } }
-    let slot = (hash_fast_u64(base as! u64, uri) & 4095) as i64;
+    if pf_locs.len == 0 { for i in 512 { pf_locs.push(PfLoc {}); } }
+    let slot = (hash_fast_u64(base as! u64, uri) & 511) as i64;
     var m .= pf_locs[slot];
     if m.base == base && m.uri[..] == uri { r.loc = m.loc; return m.rc; }
     pf_caps_set = false;
@@ -748,7 +748,7 @@ fn hx_static(r: Req&) -> i64 {
     var root: i64 = 0;
     if !hv_map_uri(r, path, root) { return 500; }
     var f = HFile {};
-    hf_open(path, f);
+    hf_open_ofc(path, if L.ofc_max > 0 { L.ofc_valid } else { 0 }, L.ofc_max > 0 && L.ofc_errors, f);
     if f.err != 0 {
         let rc = hx_err_status(f.err);
         let level = if rc == 500 { 3 } else { 4 };
@@ -835,8 +835,9 @@ fn hx_static(r: Req&) -> i64 {
                     if L.gzs == 2 || (L.gzs == 1 && (r.gzip_ok || L.gz_vary)) {
                         chk_precomp = chk_precomp | 2;
                     } else if L.gzs == 1 {
-                        if pf_fr_check_absent(path, ".gz") { chk_precomp = chk_precomp | 2; }
-                        else { deny_ae = deny_ae | 2; }
+                        if pf_fr_check_absent(path, ".gz", if L.ofc_max > 0 { L.ofc_valid } else { 0 }, L.ofc_max > 0 && L.ofc_errors) {
+                            chk_precomp = chk_precomp | 2;
+                        } else { deny_ae = deny_ae | 2; }
                     }
                     let c .= rc_of(r);
                     pf_fr_put_static(c.addr, c.ssl_srv, r.srv, r.loc, f.ent, rq_hv(r, r.h_host), rq_s(r, r.uri),

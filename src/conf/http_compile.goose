@@ -49,8 +49,7 @@ fn hc_on(n: i64) -> bool { return lower_eq(node_arg(n, 1), "on"); }
 // change observable behaviour of the implemented feature set.
 let HC_NOOP = [
     "sendfile", "tcp_nopush", "tcp_nodelay", "sendfile_max_chunk", "aio_write", "directio_alignment",
-    "open_file_cache", "open_file_cache_errors", "open_file_cache_events", "open_file_cache_min_uses",
-    "open_file_cache_valid", "output_buffers", "read_ahead", "send_lowat",
+    "open_file_cache_events", "output_buffers", "read_ahead", "send_lowat",
     "client_body_buffer_size", "client_body_temp_path", "client_body_in_file_only", "client_body_in_single_buffer",
     "variables_hash_bucket_size", "variables_hash_max_size", "types_hash_bucket_size", "types_hash_max_size",
     "server_names_hash_bucket_size", "server_names_hash_max_size",
@@ -145,6 +144,31 @@ fn hc_log_format(n: i64) -> bool {
     }
     all.n = hc_ops.len - all.start;
     hc_fmts.push(HFmt { name: hs_add(name), cv: all, escape: escape });
+    return true;
+}
+
+// open_file_cache max=N [inactive=time] | off (ngx_http_core_open_file_cache)
+fn hc_open_file_cache(n: i64, L: HLoc&) -> bool {
+    if node_nargs(n) == 1 && node_arg(n, 1) == "off" { L.ofc_max = 0; return true; }
+    var max: i64 = 0;
+    var inactive: i64 = 60000;
+    for i in 1..node_nargs(n) + 1 {
+        let p = node_arg(n, i);
+        if hc_has_prefix(p, "max=") {
+            max = ngx_atoi(p[4..]);
+            if max <= 0 { return hc_fail(n, str("invalid \"open_file_cache\" parameter \"", p, "\"")); }
+        } else if hc_has_prefix(p, "inactive=") {
+            inactive = ngx_parse_time(p[9..], false);
+            if inactive < 0 { return hc_fail(n, str("invalid \"open_file_cache\" parameter \"", p, "\"")); }
+        } else if p == "off" {
+            return hc_fail(n, "invalid \"open_file_cache\" parameter \"off\"");
+        } else {
+            return hc_fail(n, str("invalid \"open_file_cache\" parameter \"", p, "\""));
+        }
+    }
+    if max == 0 { return hc_fail(n, "\"open_file_cache\" must have \"max\" parameter"); }
+    L.ofc_max = max;
+    L.ofc_inactive = inactive;
     return true;
 }
 
@@ -726,6 +750,20 @@ fn hc_apply(n: i64, level: i64, li: i64, si: i64, seen: BlkSeen&) -> bool {
     }
     if name == "access_log" { return hc_access_log(n, L, seen); }
     if name == "open_log_file_cache" { return hc_open_log_file_cache(n, L); }
+    if name == "open_file_cache" { return hc_open_file_cache(n, L); }
+    if name == "open_file_cache_valid" {
+        let t = ngx_parse_time(node_arg(n, 1), false);
+        if t < 0 { return hc_fail(n, str("invalid value \"", node_arg(n, 1), "\"")); }
+        L.ofc_valid = t;
+        return true;
+    }
+    if name == "open_file_cache_min_uses" {
+        let v = ngx_atoi(node_arg(n, 1));
+        if v <= 0 { return hc_fail(n, str("invalid value \"", node_arg(n, 1), "\"")); }
+        L.ofc_min_uses = v;
+        return true;
+    }
+    if name == "open_file_cache_errors" { L.ofc_errors = hc_on(n); return true; }
     if name == "client_max_body_size" { L.client_max_body_size = ngx_parse_offset(node_arg(n, 1)); return true; }
     if name == "lingering_close" {
         let v = node_arg(n, 1);
@@ -1047,6 +1085,7 @@ fn http_compile(prefix: const u8[:]) -> bool {
 // Compute per-location compile-time fast-path flags once all blocks and rewrites are merged.
 fn hc_finalize_fast() {
     hc_has_sent_http = false;
+    hc_has_fast_dyn = false;
     for &o in hc_ops { if o.kind == V_SENT_HTTP { hc_has_sent_http = true; break; } }
     if !hc_has_sent_http {
         for &u in hc_uvars { if u.fb_kind == V_SENT_HTTP { hc_has_sent_http = true; break; } }
@@ -1091,6 +1130,9 @@ fn hc_finalize_fast() {
             && (L.brs != 1 || L.gz_http_version <= 1001)
             && !L.sl_has && !L.sl_md5_has && L.sl_secret.len == 0
             && simple_log;
+        let dyn_handler = false;
+        L.fast_dyn = L.fast_cacheable && L.alog_off && L.rw_start < 0 && L.gzs == 0 && L.brs == 0 && dyn_handler;
+        if L.fast_dyn { hc_has_fast_dyn = true; }
     }
 }
 
