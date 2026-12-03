@@ -30,7 +30,7 @@
 
 </div>
 
-**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged — in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines), continuously verified against upstream `nginx-tests`.
+**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged — in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines), continuously verified against the upstream NGINX test suite.
 
 ## Why naati
 
@@ -39,11 +39,11 @@
     <td valign="top" width="33%">
       <h4>🔁 1-Line Drop-In Swap</h4>
       Same <code>nginx.conf</code>, CLI, and signals — change one <code>FROM</code> line. Built-in <code>brotli_static</code>, over 50% less RAM than NGINX, and a non-root image ready for strict Kubernetes and OpenShift.<br /><br />
-      <code>FROM ghcr.io/malotho/naati:0.1.6-unprivileged</code>
+      <a href="https://malotho.github.io/naati/docs/getting-started/migrating-from-nginx/">Migration guide ↗</a>
     </td>
     <td valign="top" width="33%">
       <h4>🛡️ Memory-Safe, No Rewrite</h4>
-      HTTP/2, HTTP/3 (QUIC), TLS, request parsing, caching, and config handling run in a memory-safe core — the protocol code where NGINX's recent HTTP/2 and HTTP/3 memory-corruption CVEs were found. Keep your <code>nginx.conf</code> instead of rebuilding on a new proxy framework like Pingora.<br /><br />
+      HTTP/2, HTTP/3, TLS, parsing, caching, and config run in a memory-safe core — the code where NGINX's recent HTTP/2 and HTTP/3 memory-corruption CVEs were found. Keep your <code>nginx.conf</code>; no rebuild on a framework like Pingora.<br /><br />
       <a href="https://malotho.github.io/naati/docs/architecture/security-model/">Security model ↗</a>
     </td>
     <td valign="top" width="33%">
