@@ -199,7 +199,7 @@ fn pf_host_slot(addr: i64, ssl_srv: i64, raw: const u8[:]) -> i64 {
 fn pf_host_hit(r: Req&, raw: const u8[:]) -> bool {
     let c .= rc_of(r);
     let addr = c.addr;
-    let ss = if c.ssl == 0 { -2 } else { c.ssl_srv };
+    let ss = if !c.tls_on { -2 } else { c.ssl_srv };
     let slot = pf_host_slot(addr, ss, raw);
     let m .= pf_hosts[slot];
     if m.addr != addr || m.srv0 != r.srv || m.ssl_srv != ss || m.raw[..] != raw { return false; }
@@ -215,7 +215,7 @@ fn pf_host_put(r: Req&, raw: const u8[:], srv0: i64) {
     if raw.len > 96 || host.len > 96 { return; }
     let c .= rc_of(r);
     let addr = c.addr;
-    let ss = if c.ssl == 0 { -2 } else { c.ssl_srv };
+    let ss = if !c.tls_on { -2 } else { c.ssl_srv };
     let slot = pf_host_slot(addr, ss, raw);
     var m .= pf_hosts[slot];
     m.addr = addr; m.ssl_srv = ss; m.raw.clear(); m.raw.append(raw); m.low.clear(); m.low.append(host); m.port = r.port;
@@ -223,7 +223,7 @@ fn pf_host_put(r: Req&, raw: const u8[:], srv0: i64) {
 }
 fn pf_host_try_put(r: Req&, raw: const u8[:], srv0: i64) {
     let c .= rc_of(r);
-    if !pf_caps_set && c.ssl_re == 0 && (c.ssl == 0 || ht_no_verify(r.srv)) { pf_host_put(r, raw, srv0); }
+    if !pf_caps_set && c.ssl_re == 0 && (!c.tls_on || ht_no_verify(r.srv)) { pf_host_put(r, raw, srv0); }
 }
 
 // 0, or a status (421).

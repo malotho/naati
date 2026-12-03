@@ -172,6 +172,7 @@ extern fn proc_lookup_user(name: const u8[:], uid: i32&, gid: i32&) -> i32;
 extern fn proc_lookup_group(name: const u8[:], gid: i32&) -> i32;
 extern fn proc_drop_privs(user: const u8[:], uid: i32, gid: i32) -> i32;
 extern fn io_glob(pattern: const u8[:], out: u8[>..]&) -> i32;
+extern fn io_malloc_trim();
 
 // shm.h
 extern fn shm_create(size: i64) -> i32;

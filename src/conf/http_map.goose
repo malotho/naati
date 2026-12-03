@@ -35,6 +35,7 @@ fn mp_value(n: i64, v: const u8[:], vi: i64&) -> bool {
 
 // map source $variable { ... }
 fn mp_block(n: i64) -> bool {
+    let op0 = hc_ops.len;
     var M = MpMap {};
     var m: u8[>..] = [];
     if !hc_compile_cv(node_arg(n, 1), M.src, m) { return hc_fail(n, m); }
@@ -82,6 +83,8 @@ fn mp_block(n: i64) -> bool {
     M.re_n = mp_res.len - M.re_start;
     hk_build(M.keys);
     mp_maps.push(M);
+    hc_uvars[ui].op_start = op0;
+    hc_uvars[ui].op_end = hc_ops.len;
     return true;
 }
 

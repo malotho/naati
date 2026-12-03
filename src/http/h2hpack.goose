@@ -267,6 +267,17 @@ struct H2Enc {
     tag: u8[16] = [0; 16],
     sz: u16[16] = [0; 16],
     key: u64[16] = [0; 16],
+    // 1-slot encoded dyn-response header cache (eliminates 4x table lookups on base_h2/h2c)
+    dc_added: i64 = -1,
+    dc_del: i64 = -1,
+    dc_sec: i64 = -1,
+    dc_blen: i64 = -1,
+    dc_cth: u64 = 0,
+    dc_st: u8 = 255,
+    dc_len: u8 = 0,
+    dc_ct_len: u8 = 0,
+    dc_buf: u8[32] = [0; 32],
+    dc_ct: u8[32] = [0; 32],
 }
 var h2_encs: H2Enc[>..<] = [];
 

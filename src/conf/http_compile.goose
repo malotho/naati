@@ -15,6 +15,7 @@ import conf.http_cache;
 import conf.inet;
 import core.syslog;
 import tls.tconf;
+import tls.tls;
 
 extern fn hio_peek(fd: i32) -> i32;
 
@@ -1086,11 +1087,76 @@ fn http_compile(prefix: const u8[:]) -> bool {
 fn hc_finalize_fast() {
     hc_has_sent_http = false;
     hc_has_fast_dyn = false;
+    hc_has_ssl_vars = false;
     for &o in hc_ops { if o.kind == V_SENT_HTTP { hc_has_sent_http = true; break; } }
     if !hc_has_sent_http {
         for &u in hc_uvars { if u.fb_kind == V_SENT_HTTP { hc_has_sent_http = true; break; } }
     }
+    // Determine whether any request-time expression reads $ssl_* (ignoring handshake-only ssl_certificate CVals
+    // and map blocks referenced exclusively by handshake-only ssl_certificate CVals).
+    var op_hs: bool[>..<] = [];
+    for _ in hc_ops.len { op_hs.push(false); }
+    for &cv in tl_cvs {
+        for k in cv.n {
+            let oi = cv.start + k;
+            if oi >= 0 && oi < op_hs.len { op_hs[oi] = true; }
+        }
+    }
+    var op_in_map: bool[>..<] = [];
+    for _ in hc_ops.len { op_in_map.push(false); }
+    for &u in hc_uvars {
+        if u.mod == UM_MAP && u.op_end > u.op_start {
+            for k in u.op_start..u.op_end {
+                if k >= 0 && k < op_in_map.len { op_in_map[k] = true; }
+            }
+        }
+    }
+    var uvar_req: bool[>..<] = [];
+    for _ in hc_uvars.len { uvar_req.push(false); }
+    for &o, k in hc_ops {
+        if !op_hs[k] && !op_in_map[k] && o.kind == V_USER && o.a >= 0 && o.a < uvar_req.len {
+            uvar_req[o.a] = true;
+        }
+    }
+    for _ in hc_uvars.len {
+        var changed = false;
+        for &u, ui in hc_uvars {
+            if !uvar_req[ui] || u.mod != UM_MAP || u.op_end <= u.op_start { continue; }
+            for k in u.op_start..u.op_end {
+                if k >= 0 && k < hc_ops.len && hc_ops[k].kind == V_USER {
+                    let ua = hc_ops[k].a;
+                    if ua >= 0 && ua < uvar_req.len && !uvar_req[ua] {
+                        uvar_req[ua] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    for &u, ui in hc_uvars {
+        if u.mod == UM_MAP && !uvar_req[ui] && u.op_end > u.op_start {
+            for k in u.op_start..u.op_end {
+                if k >= 0 && k < op_hs.len { op_hs[k] = true; }
+            }
+        }
+    }
+    for &o, k in hc_ops {
+        if !op_hs[k] && o.kind >= V_SSL_FIRST && o.kind < V_SSL_LAST {
+            hc_has_ssl_vars = true;
+            break;
+        }
+    }
+    if !hc_has_ssl_vars {
+        for &u, ui in hc_uvars {
+            if uvar_req[ui] && u.fb_kind >= V_SSL_FIRST && u.fb_kind < V_SSL_LAST {
+                hc_has_ssl_vars = true;
+                break;
+            }
+        }
+    }
     for &L in hc_locs {
+        if L.ssi_on { hc_has_ssl_vars = true; }
         L.fast_hdr = (L.expires <= EXP_OFF) && (L.trl_n == 0) && (L.hdr_n == 0)
             && (L.uid_enable < 2) && !L.gunzip
             && (L.add_before.len == 0 && L.add_after.len == 0)
@@ -1133,6 +1199,22 @@ fn hc_finalize_fast() {
         let dyn_handler = false;
         L.fast_dyn = L.fast_cacheable && L.alog_off && L.rw_start < 0 && L.gzs == 0 && L.brs == 0 && dyn_handler;
         if L.fast_dyn { hc_has_fast_dyn = true; }
+    }
+    for &a in hc_addrs {
+        a.ssl_can_drop = false;
+        if !a.ssl || a.quic || hc_has_ssl_vars || a.has_regex { continue; }
+        let dt = hs_srv_tls(a.def_srv);
+        if dt < 0 || tl_confs[dt].verify > 0 { continue; }
+        var ok = true;
+        for k in a.an_n {
+            if hc_anames[a.an_start + k].srv != a.def_srv { ok = false; break; }
+        }
+        if ok {
+            for &l in hc_listens {
+                if l.addr == a.addr && l.port == a.port && !l.quic && l.srv != a.def_srv { ok = false; break; }
+            }
+        }
+        a.ssl_can_drop = ok;
     }
 }
 

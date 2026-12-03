@@ -121,7 +121,7 @@ let V_UP_CACHE_ETAG = 85;
 // mod/midx: the variable is computed by a module (UM_*; conf/http_mods.goose), midx its table entry; nocache: the
 // value is computed on every use (NGX_HTTP_VAR_NOCACHEABLE: "volatile").
 struct UVar { name: HStr = HStr {}, declared: bool = false, named: bool = false, fb_kind: i64 = 0, fb_a: i64 = 0, fb_b: i64 = 0,
-              mod: i64 = 0, midx: i64 = 0, nocache: bool = false }
+              mod: i64 = 0, midx: i64 = 0, nocache: bool = false, op_start: i64 = 0, op_end: i64 = 0 }
 let UM_MAP = 1;
 let UM_GEO = 2;
 let UM_SPLIT = 3;
@@ -556,7 +556,8 @@ var hc_listens: HListen[>..<] = [];
 
 // One entry per distinct address:port; names is the range of that address's virtual names in hc_anames.
 struct HAddr { addr: u32, port: i64, def_srv: i64, sock: i64, an_start: i64, an_n: i64, has_regex: bool, backlog: i64,
-               pp: bool = false, ssl: bool = false, h2: bool = false, quic: bool = false, reuseport: bool = false, sndbuf: i64 = -1, rcvbuf: i64 = -1 }    // pp: "listen ... proxy_protocol", ssl: "listen ... ssl"; h2: "listen ... http2"; quic: "listen ... quic"
+               pp: bool = false, ssl: bool = false, h2: bool = false, quic: bool = false, reuseport: bool = false, sndbuf: i64 = -1, rcvbuf: i64 = -1,
+               ssl_can_drop: bool = false }    // pp: "listen ... proxy_protocol", ssl: "listen ... ssl"; h2: "listen ... http2"; quic: "listen ... quic"
 var hc_addrs: HAddr[>..<] = [];
 var hc_anames: HName[>..<] = [];
 // mail: MListen index of a mail{} listener; stream: SListen index of a stream{} listener (udp: a datagram socket)
@@ -582,9 +583,10 @@ var hc_prefix: u8[..4096] = [];
 var hc_hostname: u8[..256] = [];
 var hc_pid_path: u8[..4096] = [];
 var hc_has_sent_http: bool = false;
+var hc_has_ssl_vars: bool = false;
 
 fn hc_reset() {
-    hc_var_ns = 0; hc_uv_base = 0; hc_has_sent_http = false;
+    hc_var_ns = 0; hc_uv_base = 0; hc_has_sent_http = false; hc_has_ssl_vars = false;
     hc_text.clear(); hc_ops.clear(); hc_cvals.clear(); hc_err.clear(); hc_warns.clear();
     hc_errpages.clear(); hc_addhdrs.clear(); hc_alogs.clear(); hc_types.clear();
     hc_locs.clear(); hc_srvs.clear(); hc_names.clear(); hc_listens.clear(); hc_addrs.clear(); hc_anames.clear();

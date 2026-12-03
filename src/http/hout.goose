@@ -466,7 +466,7 @@ fn ho_header_filter(r: Req&) {
     if r.o_loc >= 0 && ohs(r)[r.o_loc].on && ohs(r)[r.o_loc].val.len > 0 && oh_val(r, r.o_loc)[0] == '/' && L.absolute_redirect {
         ohs(r)[r.o_loc].on = false;
         var loc: u8[>..<] = [];
-        let is_ssl = rc_of(r).ssl != 0;
+        let is_ssl = rc_of(r).tls_on;
         loc.append(if is_ssl { "https://" } else { "http://" });
         if L.server_name_in_redirect { loc.append(hs(hc_srvs[r.srv].name)); }
         else if r.host.len > 0 { loc.append(rq_s(r, r.host)); }

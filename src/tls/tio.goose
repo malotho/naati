@@ -346,8 +346,11 @@ fn t13_rekey(cid: i32, enc: i32, sec: u8[:], iv: u8[:], ctx: u64, seq: u64&) -> 
     return ok;
 }
 
-// Attaches Goose's TLS 1.3 record layer after handshake; returns slot index >= 0, or -1 (stay on OpenSSL).
-fn tl_fast_attach(ssl: u64, fd: i32, buf_size: i64) -> i32 {
+// Attaches Goose's TLS 1.3 record layer after handshake; returns slot index >= 0, -1 (stay on OpenSSL),
+// or -2 if drop_ssl freed ssl and AEAD context allocation subsequently failed (caller must close conn).
+// When drop_ssl is true, OpenSSL's SSL* (~40 KiB) is freed BEFORE allocating tx_ctx/rx_ctx so glibc
+// reuses the bottom of [heap] instead of pinning brk above the handshake burst.
+fn tl_fast_attach(ssl: u64, fd: i32, buf_size: i64, drop_ssl: bool) -> i32 {
     var tx_sec: u8[48] = [0; 48];
     var rx_sec: u8[48] = [0; 48];
     var tx_seq: u64 = 0;
@@ -369,6 +372,7 @@ fn tl_fast_attach(ssl: u64, fd: i32, buf_size: i64) -> i32 {
         t13_zero(tx_iv[..]); t13_zero(rx_iv[..]);
         return -1;
     }
+    if drop_ssl { tls_13_commit(ssl); tl_free(ssl); }
     let tx_ctx = tls_aead_new(cid, 1, tx_key[..klen]);
     let rx_ctx = tls_aead_new(cid, 0, rx_key[..klen]);
     t13_zero(tx_key[..]); t13_zero(rx_key[..]);
@@ -376,9 +380,9 @@ fn tl_fast_attach(ssl: u64, fd: i32, buf_size: i64) -> i32 {
         tls_aead_free(tx_ctx);
         tls_aead_free(rx_ctx);
         t13_zero(tx_sec[..]); t13_zero(rx_sec[..]); t13_zero(tx_iv[..]); t13_zero(rx_iv[..]);
-        return -1;
+        return if drop_ssl { -2 } else { -1 };
     }
-    tls_13_commit(ssl);
+    if !drop_ssl { tls_13_commit(ssl); }
     t13_ensure_bufs();
     var rmax = buf_size;
     if rmax <= 0 || rmax > TL_REC { rmax = TL_REC; }
@@ -386,7 +390,7 @@ fn tl_fast_attach(ssl: u64, fd: i32, buf_size: i64) -> i32 {
     if t13_free.len > 0 { ti = t13_free[t13_free.len - 1]; t13_free.resize(t13_free.len - 1); }
     else { ti = t13_pool.len as i32; t13_pool.push(T13 {}); }
     t13_pool[ti] = T13 {
-        ssl: ssl, fd: fd, cid: cid, rec_max: rmax as i32,
+        ssl: if drop_ssl { 0 } else { ssl }, fd: fd, cid: cid, rec_max: rmax as i32,
         rx_ctx: rx_ctx, tx_ctx: tx_ctx, rx_seq: rx_seq, tx_seq: tx_seq,
     };
     var t .= t13_pool[ti];
@@ -408,7 +412,14 @@ inline fn t13_raw_read(t: T13&, dst: u8[:]) -> i64 {
 }
 
 inline fn t13_raw_write(t: T13&, src: const u8[:]) -> i64 {
-    if t.ur_id >= 0 { return ur_conn_try_send_now(t.ur_id, src); }
+    if t.ur_id >= 0 {
+        loop {
+            let n = io_send_now(t.fd, src);
+            if n == -4 { continue; }
+            if n == -E_AGAIN { ur_conn_arm_pollout(t.ur_id); }
+            return n;
+        }
+    }
     return io_write(t.fd, src);
 }
 
@@ -514,7 +525,7 @@ fn tl_fast_xflush(ti: i32) -> bool {
     if t.xwait && !t.wskip && t.wlen > 0 && !t.err {
         let r = t13_flush_w(t);
         if r == -E_AGAIN {
-            if t.ur_id >= 0 { ur_conn_want_tx_wake(t.ur_id); }
+            if t.ur_id >= 0 { ur_conn_arm_pollout(t.ur_id); }
             return false;
         }
         if r < 0 { return true; }
@@ -576,7 +587,7 @@ fn t13_maybe_tx_rekey(t: T13&, nrec: u64) -> bool {
 }
 
 inline fn tl_fast_has_wbuf(ti: i32) -> bool {
-    return ti >= 0 && ti < t13_pool.len && t13_pool[ti].wlen > 0;
+    return ti >= 0 && ti < t13_pool.len && t13_pool[ti].wlen > 0 && !t13_pool[ti].err;
 }
 
 // Checks whether a fast-path TLS 1.3 response of plain_len bytes can start cleanly without pending tail or rekey.
@@ -622,27 +633,8 @@ fn tl_fast_write_hdr_body(ti: i32, hdr: const u8[:], body: const u8[:]) -> i64 {
         t.err = true;
         return -5;
     }
-    // Single-record HTTP/1.1 io_uring fast path: zero-copy 2-slice AEAD seal straight into ur_tx_arena (batched send, zero sendto()).
-    // Multi-record responses (> rec_max) fall through to 4-record t13_wbuf + ur_conn_try_send_now streaming.
-    if t.ur_id >= 0 && t.wlen == 0 && !t.wskip && total <= rmax && 5 + total + 17 <= UR_TX_SZ_G {
-        let rwire = 5 + total + 17;
-        var slot: i32 = -1;
-        var off: i32 = 0;
-        let rr = ur_conn_tx_reserve(t.ur_id, rwire, slot, off);
-        if rr == 1 {
-            if t13_seal2_ur(t.tx_ctx, t.tx_iv, t.tx_seq, hdr, body, slot, off) == 0 {
-                t.err = true;
-                return -5;
-            }
-            ur_conn_tx_commit(t.ur_id, slot, rwire);
-            t.tx_seq++;
-            return total;
-        }
-        if rr == -UR_EAGAIN { return -E_AGAIN; }
-        t.err = true;
-        t.syserr = rr;
-        return rr;
-    }
+    // Always seal into L1/L2-hot t13_wbuf and write immediately via io_send_now (avoids per-conn ur_tx_arena
+    // allocation/faults and CQE-batch ciphertext stalls on TLS 1.3 workloads).
     var hpos: i64 = 0;
     var bpos: i64 = 0;
     var any_sent = false;
@@ -698,7 +690,7 @@ fn tl_fast_write_hdr_body(ti: i32, hdr: const u8[:], body: const u8[:]) -> i64 {
                 t.tx_seq += batch_recs;
                 t13_save_w(t, t13_wbuf[off..wpos], false, 0);
                 t.xwait = true;
-                if t.ur_id >= 0 { ur_conn_want_tx_wake(t.ur_id); }
+                if t.ur_id >= 0 { ur_conn_arm_pollout(t.ur_id); }
                 break;
             }
             t.err = true;
@@ -812,7 +804,7 @@ fn tl_fast_h2_stream(ti: i32, h2_hdr: const u8[:], sid: i64, dfs: i64, body: con
                 t.tx_seq += batch_recs;
                 t13_save_w(t, t13_wbuf[off..wpos], false, 0);
                 t.xwait = true;
-                if t.ur_id >= 0 { ur_conn_want_tx_wake(t.ur_id); }
+                if t.ur_id >= 0 { ur_conn_arm_pollout(t.ur_id); }
                 break;
             }
             t.err = true;
@@ -847,6 +839,7 @@ fn tl_fast_write(ti: i32, a: const u8[:]) -> i64 {
     if w < 0 { t.err = true; t.syserr = w; return w; }
     t.tx_seq++;
     t13_save_w(t, t13_wbuf[w..wlen], true, a[a.len - 1]);
+    if t.ur_id >= 0 { ur_conn_arm_pollout(t.ur_id); }
     return if a.len > 1 { a.len - 1 } else { -E_AGAIN };
 }
 
@@ -954,6 +947,7 @@ fn tl_fast_write3(ti: i32, a: const u8[:], b: const u8[:], d: const u8[:]) -> i6
         if w < 0 { t.err = true; t.syserr = w; return if done > 0 { done } else { w }; }
         t.tx_seq += batch_recs;
         t13_save_w(t, t13_wbuf[w..wpos], true, last_byte);
+        if t.ur_id >= 0 { ur_conn_arm_pollout(t.ur_id); }
         done += batch_pt - 1;
         return if done > 0 { done } else { -E_AGAIN };
     }

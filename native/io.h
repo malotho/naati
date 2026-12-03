@@ -181,3 +181,12 @@ gs_i64 io_slurp(sl_u8 path, gs_rref out, gs_i32 *stage) {
     close(fd);
     return total;
 }
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+/* Returns freed heap arenas (e.g. post-handshake OpenSSL SSL* objects) to the OS. */
+void io_malloc_trim(void) {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}

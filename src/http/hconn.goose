@@ -192,14 +192,17 @@ fn hn_close(idx: i64) {
     if !stream { st_add(24, -1); }
     if c.sx >= 0 { sr_free_conn(idx); }
     if c.up >= 0 { up_release(idx); }
-    if c.ssl != 0 {
+    if c.tls_on || c.ssl != 0 || c.t13 >= 0 {
         if c.fd >= 0 {          // (HTTP/2 stream records share the connection's)
             cn_tls_shutdown(c, if c.timedout || c.err || c.ssl_quiet || c.ob_pos < c.ob_len { 1 } else { 0 });
             if c.t13 >= 0 { tl_fast_free(c.t13); c.t13 = -1; }
-            tl_conn_done(c.ssl);
-            tl_free(c.ssl);
+            if c.ssl != 0 {
+                tl_conn_done(c.ssl);
+                tl_free(c.ssl);
+            }
         }
         c.ssl = 0;
+        c.tls_on = false;
     }
     if c.fd >= 0 {
         if c.ur_id >= 0 {
@@ -790,7 +793,7 @@ fn hn_send(idx: i64) {
         if paced || sr_postpone_out(c, total) { n = 0; }
         else if c.held > 0 { n = 0; }   // after held bytes: append, the writer sends all in one write
         else if body.len > 0 { n = hn_wr2(c, ho_buf, body); }
-        else if c.h2s < 0 && c.h3s < 0 && c.ssl == 0 && pf_closing_after(c, r) {
+        else if c.h2s < 0 && c.h3s < 0 && !c.tls_on && pf_closing_after(c, r) {
             n = if c.ur_id >= 0 { ur_conn_write(c.ur_id, ho_buf, false) } else { hio_send_more(c.fd, ho_buf) };
         }
         else { n = hn_wr(c, ho_buf); }
@@ -1063,7 +1066,7 @@ fn pf_nodelay(c: Conn&) {
     if c.nodelay || c.pfam == 1 || c.fd < 0 { return; }   // fd -1: an HTTP/2 stream
     c.nodelay = true;
     hio_nodelay(c.fd);
-    if c.ur_id >= 0 { ur_conn_promote_fixed(c.ur_id); }
+    if !c.tls_on && c.ur_id >= 0 { ur_conn_promote_fixed(c.ur_id); }
 }
 
 fn hn_set_keepalive(idx: i64) {
@@ -1079,7 +1082,7 @@ fn hn_set_keepalive(idx: i64) {
     var ka_to: i64 = L.ka_timeout;
     let left0 = c.ib_len - c.in_pos;
     if left0 > 0 {
-        if (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting && c.ssl == 0 && c.ur_id >= 0 && c.held == 0 && c.ob_pos == c.ob_len {
+        if (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting && !c.tls_on && c.ur_id >= 0 && c.held == 0 && c.ob_pos == c.ob_len {
             var fpos: i64 = 0;
             var fserved: i64 = 0;
             var fka: i64 = L.ka_timeout;
@@ -1129,7 +1132,7 @@ fn hn_set_lingering(idx: i64) {
     var r .= cq(c);
     let L .= hc_locs[r.loc];
     if r.lingering_time == 0 { r.lingering_time = ht_sec + L.lingering_time / 1000; }
-    if c.ssl != 0 { cn_tls_shutdown(c, 0); c.ssl_quiet = true; }
+    if c.tls_on { cn_tls_shutdown(c, 0); c.ssl_quiet = true; }
     if c.ur_id >= 0 { ur_conn_shutdown_wr(c.ur_id); } else { io_shutdown_wr(c.fd); }
     c.st = CS_LINGER;
     st_class(c, 0);
@@ -1867,6 +1870,15 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
     };
     if n < 0 && -n == E_AGAIN { c.rready = false; return 1; }
     if n == 0 {
+        if c.t13 >= 0 && tl_fast_has_wbuf(c.t13) {
+            if tl_fast_xflush(c.t13) { hn_close(idx); return 3; }
+            if tl_fast_has_wbuf(c.t13) {
+                c.close_when_sent = true;
+                c.eof = true;
+                c.rready = false;
+                return 1;
+            }
+        }
         if !was_ka { hl_conn_error(c, 7, -1, "client closed connection", ACT_WAIT); }
         hn_close(idx);
         return 3;
@@ -2066,16 +2078,17 @@ fn hn_drive(idx: i64) {
             return;
         }
         if st == CS_WAIT || st == CS_KEEPALIVE {
-            if st == CS_KEEPALIVE && hn_exiting && !(c.t13 >= 0 && tl_fast_has_wbuf(c.t13)) {
+            if (c.close_when_sent || (st == CS_KEEPALIVE && hn_exiting)) && !(c.t13 >= 0 && tl_fast_has_wbuf(c.t13)) {
                 hn_close(idx);
                 return;
             }
-            if st == CS_WAIT && c.ssl == 0 && !c.ssl_plain && hc_addrs[c.addr].ssl {
+            if c.close_when_sent { return; }
+            if st == CS_WAIT && !c.tls_on && !c.ssl_plain && hc_addrs[c.addr].ssl {
                 if !c.rready { return; }
                 let hc = ht_check(idx);
                 // ngx_http_ssl_handshake sets TCP_NODELAY once the first byte says TLS: the handshake flights
                 // must not wait for delayed ACKs (Nagle)
-                if hn_conns.items[idx].ssl != 0 { pf_nodelay(hn_conns.items[idx]); }
+                if hn_conns.items[idx].tls_on { pf_nodelay(hn_conns.items[idx]); }
                 if hc <= 0 { return; }
                 continue;
             }
@@ -2086,11 +2099,11 @@ fn hn_drive(idx: i64) {
             if !c.rready { return; }
             if (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting && c.held == 0 && c.ob_pos == c.ob_len
                 && !(st == CS_WAIT && (c.ib_len > 0 || hc_addrs[c.addr].pp)) {
-                if c.ssl == 0 && c.ur_id >= 0 && (ur_conn_cur_rx_ok(c.ur_id) || ur_conns[c.ur_id].rx_len > ur_conns[c.ur_id].rx_pos) {
+                if !c.tls_on && c.ur_id >= 0 && (ur_conn_cur_rx_ok(c.ur_id) || ur_conns[c.ur_id].rx_len > ur_conns[c.ur_id].rx_pos) {
                     let frc = hn_fast_h1_plain(idx);
                     if frc == 1 || frc == 3 { return; }
                     if frc == 2 { continue; }
-                } else if c.ssl != 0 && c.ssl_re == 0 && c.t13 >= 0 && c.ur_id >= 0 {
+                } else if c.tls_on && c.ssl_re == 0 && c.t13 >= 0 {
                     let frc = hn_fast_h1_tls(idx, st == CS_KEEPALIVE);
                     if frc == 1 || frc == 3 { return; }
                     if frc == 2 { continue; }
@@ -2108,6 +2121,15 @@ fn hn_drive(idx: i64) {
             let n = cn_read(c, hn_mem.items[c.ib_off + kept..c.ib_off + c.ib_cap]);
             if n < 0 && -n == E_AGAIN { c.rready = false; return; }
             if n == 0 {
+                if c.t13 >= 0 && tl_fast_has_wbuf(c.t13) {
+                    if tl_fast_xflush(c.t13) { hn_close(idx); return; }
+                    if tl_fast_has_wbuf(c.t13) {
+                        c.close_when_sent = true;
+                        c.eof = true;
+                        c.rready = false;
+                        return;
+                    }
+                }
                 if st == CS_WAIT { hl_conn_error(c, 7, -1, "client closed connection", ACT_WAIT); }
                 hn_close(idx);
                 return;
@@ -2688,12 +2710,13 @@ fn http_worker_loop(sfd: i32) {
             pf_close_queued();
         }
         let all_idle = hn_live == 0 && ml_live == 0 && ss_live == 0 && q_live == 0;
-        if ht_mono - hn_trim_at >= 5000 || (all_idle && (hn_mem_freed >= 262144 || tl_pmem_freed >= 262144 || ur_rx_freed >= 262144)) {
+        if ht_mono - hn_trim_at >= 5000 || (ht_ssl_dropped > 0 && ht_mono - hn_trim_at >= 1000)
+            || (all_idle && (hn_mem_freed >= 262144 || tl_pmem_freed >= 262144 || ur_rx_freed >= 262144)) {
             hn_trim_at = ht_mono;
             hn_mem_trim(all_idle);
             tl_mem_trim(all_idle);
             ur_mem_trim(all_idle);
-            if all_idle { trim_memory(); }
+            if all_idle || ht_ssl_dropped > 0 { ht_ssl_dropped = 0; trim_memory(); io_malloc_trim(); }
         }
         if hn_exiting {
             if hn_shutdown_at > 0 && ht_mono >= hn_shutdown_at {
@@ -2752,6 +2775,7 @@ fn hn_adopt(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, laddr: u32, lpo
     c.number = number;
     c.start_ms = ht_mono;
     c.ssl = ssl;
+    c.tls_on = ssl != 0;
     st_add(0, 1); st_add(8, 1); st_add(24, 1);
     st_class(c, 3);
     let s .= hc_socks[si];

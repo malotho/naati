@@ -481,8 +481,8 @@ fn hv_var_basic(r: Req&, id: i64, name: const u8[:], out: u8[>..<]&) -> bool {
             out.append(b[r.proto_start..r.request_end]);   // request_end: exclusive (NGINX r->request_end)
             return true;
         },
-        V_SCHEME => { out.append(if c.ssl != 0 { "https" } else { "http" }); return true; },
-        V_HTTPS => { if c.ssl != 0 { out.append("on"); } return true; },
+        V_SCHEME => { out.append(if c.tls_on { "https" } else { "http" }); return true; },
+        V_HTTPS => { if c.tls_on { out.append("on"); } return true; },
         V_STATUS => { format_int(out, hv_status(r), 10, 3, '0'); return true; },
         V_BODY_BYTES_SENT => {
             let s = c.sent - r.header_size;
@@ -520,7 +520,7 @@ fn hv_var_basic(r: Req&, id: i64, name: const u8[:], out: u8[>..<]&) -> bool {
         V_REQUEST_PORT => { if r.port > 0 && r.port < 65536 { format(out, r.port); } return true; },
         V_IS_REQUEST_PORT => { if r.port != 0 { out.push(':'); } return true; },
         V_PP_ADDR, V_PP_PORT, V_PP_SADDR, V_PP_SPORT, V_PP_TLV => { return pp_var(c, id, name, out); },
-        V_HTTP2 => { if c.h2s >= 0 { out.append(if c.ssl != 0 { "h2" } else { "h2c" }); } return true; },
+        V_HTTP2 => { if c.h2s >= 0 { out.append(if c.tls_on { "h2" } else { "h2c" }); } return true; },
         V_HTTP3 => {
             if c.h3s >= 0 {
                 let h = h3_streams.items[c.h3s].h3;

@@ -383,7 +383,7 @@ fn dav_copy_move(r: Req&) -> i64 {
             return 400;
         }
         // "https://" on an SSL connection (case-insensitive scheme and host; exact host or host:port boundary)
-        let pl: i64 = if rc_of(r).ssl != 0 { 8 } else { 7 };
+        let pl: i64 = if rc_of(r).tls_on { 8 } else { 7 };
         var bad = dest.len < pl || !hp_ieq(dest[..pl], if pl == 8 { "https://" } else { "http://" });
         if !bad {
             if dest.len < pl + host.len || !hp_ieq(dest[pl..pl + host.len], host[..]) {
