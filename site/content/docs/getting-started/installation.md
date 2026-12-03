@@ -4,7 +4,7 @@ description: "Install naati on Linux via GHCR multi-arch containers, Debian/Ubun
 weight: 2
 ---
 
-**naati** runs on Linux (`io_uring` with automatic `epoll` fallback) on **`amd64`** and **`arm64`**.
+**naati** runs on Linux (**`amd64`** and **`arm64`**).
 
 ## 1. Container Images (GHCR)
 

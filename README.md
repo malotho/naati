@@ -6,7 +6,7 @@
   <img src="assets/naati-banner.png" alt="naati" width="380" />
 </picture>
 
-<h3>A faster, more secure drop-in replacement for NGINX — written in <a href="https://aardappel.github.io/goose/">Goose</a>.</h3>
+<h3>A faster, more secure drop-in replacement for NGINX.</h3>
 
 <p>
   <a href="https://github.com/malotho/naati/releases"><img src="https://img.shields.io/github/v/release/malotho/naati?style=flat-square&amp;color=00d084" alt="Latest Release" /></a>
@@ -39,7 +39,7 @@
 
 </div>
 
-**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged — pairing Linux `io_uring`, HTTP/3, and memory-safe request handling in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines), continuously verified against upstream `nginx-tests`.
+**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged — delivering high throughput, low memory overhead, and memory-safe request handling in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines), continuously verified against upstream `nginx-tests`.
 
 ## Performance — HttpArena (64-Core Infrastructure)
 
@@ -98,8 +98,8 @@ docker run --rm -p 8080:80 \
 
 | Layer | Built-In Capabilities |
 |---|---|
-| **Core & Lifecycle** | Master/worker model · native Linux **`io_uring`** (`epoll` fallback) · zero-downtime `SIGHUP` reload · `SIGUSR1` log reopen · `SIGQUIT` graceful drain · `reuseport` · `worker_cpu_affinity` |
-| **Protocols** | HTTP/1.1 · HTTP/2 (client & upstream `proxy_http_version 2`) · **HTTP/3 & QUIC v1** (Linux UDP GSO) · TLS 1.2/1.3 (SNI, session tickets, ALPN, mTLS, OCSP, opt-in kTLS) · TCP/UDP `stream` (`ssl_preread`, `pass`) · `mail` (SMTP/IMAP/POP3) |
+| **Core & Lifecycle** | Master/worker model · zero-downtime `SIGHUP` reload · `SIGUSR1` log reopen · `SIGQUIT` graceful drain · `reuseport` · `worker_cpu_affinity` |
+| **Protocols** | HTTP/1.1 · HTTP/2 (client & upstream `proxy_http_version 2`) · **HTTP/3 & QUIC v1** · TLS 1.2/1.3 (SNI, session tickets, ALPN, mTLS, OCSP, opt-in kTLS) · TCP/UDP `stream` (`ssl_preread`, `pass`) · `mail` (SMTP/IMAP/POP3) |
 | **Upstreams & Cache** | `proxy` · `fastcgi` · `grpc` · `memcached` · `uwsgi` · `scgi` · keepalive · dynamic DNS `resolve`/SRV · zones · sticky · consistent hash · trailers · `proxy_cache` / `fastcgi_cache` / `uwsgi_cache` / `scgi_cache` |
 | **HTTP Modules** | Static files · built-in **`brotli_static`** · `gzip` / `gunzip` / `gzip_static` · `open_file_cache` · `rewrite` · `map` / `geo` · `access` · `limit_req` / `limit_conn` · `realip` · `sub_filter` · `addition` · `ssi` · `subrequests` · `auth_request` · `mirror` · `slice` · `dav` · `mp4` · `flv` |
 

@@ -4,7 +4,7 @@ description: "Documentation hub for naati: drop-in NGINX migration, quickstart, 
 weight: 1
 ---
 
-**naati** is a faster, more secure drop-in replacement for NGINX written in [Goose](https://aardappel.github.io/goose/), open source under **Apache-2.0**.
+**naati** is a faster, more secure drop-in replacement for NGINX, open source under **Apache-2.0**.
 
 It runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags (`-t`, `-T`, `-s reload`), master/worker signals (`SIGHUP`, `SIGUSR1`, `SIGQUIT`), and official Docker image layouts directly.
 

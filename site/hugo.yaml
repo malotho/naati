@@ -48,7 +48,7 @@ menu:
         icon: x-twitter
 
 params:
-  description: "A faster, more secure drop-in replacement for NGINX written in Goose."
+  description: "A faster, more secure drop-in replacement for NGINX."
   images:
     - images/naati-banner.png
 
