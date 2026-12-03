@@ -28,18 +28,31 @@
   <a href="SECURITY.md"><strong>Security</strong></a>
 </p>
 
-<table>
-  <tr>
-    <td align="center" width="220"><a href="https://http-arena.com/board/overall/#rescale=1&amp;type=infrastructure&amp;tuned=0"><strong>+53% vs NGINX</strong></a><br /><sub>HttpArena Overall Infra (🥉 #3)</sub></td>
-    <td align="center" width="220"><a href="https://http-arena.com/board/pipelined/#type=infrastructure&amp;tuned=0"><strong>🥇 #1 Pipelined</strong></a><br /><sub>43M req/s · 10.7× NGINX</sub></td>
-    <td align="center" width="220"><a href="https://http-arena.com/frameworks/naati/"><strong>1M Connections</strong></a><br /><sub>Plaintext &amp; TLS · sub-ms p99</sub></td>
-    <td align="center" width="220"><a href="docs/ARCHITECTURE.md"><strong>71% Smaller</strong></a><br /><sub>66,321 vs 226,994 lines</sub></td>
-  </tr>
-</table>
-
 </div>
 
-**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged — delivering high throughput, low memory overhead, and memory-safe request handling in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines), continuously verified against upstream `nginx-tests`.
+**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged — in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines), continuously verified against upstream `nginx-tests`.
+
+## Why naati
+
+<table>
+  <tr>
+    <td valign="top" width="33%">
+      <h4>🔁 1-Line Drop-In Swap</h4>
+      Same <code>nginx.conf</code>, CLI, and signals — change one <code>FROM</code> line. Built-in <code>brotli_static</code>, over 50% less RAM than NGINX, and a non-root image ready for strict Kubernetes and OpenShift.<br /><br />
+      <code>FROM ghcr.io/malotho/naati:0.1.6-unprivileged</code>
+    </td>
+    <td valign="top" width="33%">
+      <h4>🛡️ Memory-Safe, No Rewrite</h4>
+      HTTP/2, HTTP/3 (QUIC), TLS, request parsing, caching, and config handling run in a memory-safe core — the protocol code where NGINX's recent HTTP/2 and HTTP/3 memory-corruption CVEs were found. Keep your <code>nginx.conf</code> instead of rebuilding on a new proxy framework like Pingora.<br /><br />
+      <a href="https://malotho.github.io/naati/docs/architecture/security-model/">Security model ↗</a>
+    </td>
+    <td valign="top" width="33%">
+      <h4>⚡ High-Concurrency Edge</h4>
+      The only Infrastructure server on HttpArena holding <strong>1,000,000 concurrent TLS connections</strong> (sub-ms p99), <strong>+53%</strong> overall vs NGINX, resilient HTTP/2 upstream keepalive with no spurious <code>502</code>s, and native gRPC — built for streaming APIs, SSE, and gRPC gateways.<br /><br />
+      <a href="https://http-arena.com/frameworks/naati/">Live results ↗</a>
+    </td>
+  </tr>
+</table>
 
 ## Performance — HttpArena (64-Core Infrastructure)
 
@@ -72,8 +85,7 @@ Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/na
   </tr>
 </table>
 
-> **Also on HttpArena:** only Infrastructure server holding **1,000,000 concurrent connections** (`CON-1M` & `CON-1M-TLS`, sub-ms p99), **Unary gRPC** at ~6.5M req/s ([gRPC board ↗](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)), and **96.9% HTTP/1.1 compliance**.
-> Explore live numbers & charts on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.
+> **Also on HttpArena:** Unary gRPC at ~6.5M req/s ([gRPC board ↗](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)) and **96.9% HTTP/1.1 compliance**. Explore live numbers on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.
 
 ## Drop-In Quickstart
 
@@ -119,21 +131,10 @@ No Python is used anywhere. C lives only in `native/` as thin OS/library binding
 
 ## Documentation
 
-Full documentation is live at **[malotho.github.io/naati](https://malotho.github.io/naati/)**:
-
-| Document | Purpose |
-|---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | High-level system overview |
-| [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) | Improvements over NGINX 1.30.8 and roadmap |
-| [`PERF.md`](PERF.md) | Bare-metal A/B results, HttpArena links, and local harness |
-| [`SECURITY.md`](SECURITY.md) | Security policy, defense-in-depth overview, and vulnerability reporting |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution guidelines, Apache-2.0 terms, and verification bar |
+Full documentation is live at **[malotho.github.io/naati](https://malotho.github.io/naati/)** — plus in-repo [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (system overview), [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) (improvements & roadmap), [`PERF.md`](PERF.md) (benchmarks & local harness), [`SECURITY.md`](SECURITY.md) (security policy & reporting), and [`CONTRIBUTING.md`](CONTRIBUTING.md) (contribution guidelines).
 
 ## License
 
-<p align="center">
-  Open source under the <a href="LICENSE"><strong>Apache License 2.0</strong></a>.<br />
-  <a href="https://discord.gg/NRCjycufmC"><strong>Discord</strong></a> &nbsp;·&nbsp;
-  <a href="https://x.com/naatiproxy"><strong>X (@naatiproxy)</strong></a> &nbsp;·&nbsp;
-  <a href="https://malotho.github.io/naati/"><strong>Documentation</strong></a>
+<p align="center">Open source under the <a href="LICENSE"><strong>Apache License 2.0</strong></a>.<br />
+  <a href="https://discord.gg/NRCjycufmC"><strong>Discord</strong></a> &nbsp;·&nbsp; <a href="https://x.com/naatiproxy"><strong>X (@naatiproxy)</strong></a> &nbsp;·&nbsp; <a href="https://malotho.github.io/naati/"><strong>Documentation</strong></a>
 </p>

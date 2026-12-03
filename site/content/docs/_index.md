@@ -8,6 +8,12 @@ weight: 1
 
 It runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags (`-t`, `-T`, `-s reload`), master/worker signals (`SIGHUP`, `SIGUSR1`, `SIGQUIT`), and official Docker image layouts directly.
 
+## Why naati
+
+- **1-line drop-in swap:** Same `nginx.conf`, CLI, and signals — change one `FROM` line (`ghcr.io/malotho/naati:0.1.6-unprivileged`). Built-in `brotli_static`, over 50% less RAM than NGINX, and a non-root image for strict Kubernetes and OpenShift. See [Migrating from NGINX]({{< relref "/docs/getting-started/migrating-from-nginx" >}}).
+- **Memory-safe, no rewrite:** HTTP/2, HTTP/3, TLS, request parsing, caching, and config handling run in a memory-safe core. Keep your `nginx.conf` instead of rebuilding on a new proxy framework like Pingora. See the [Security Model]({{< relref "/docs/architecture/security-model" >}}).
+- **High-concurrency edge:** The only Infrastructure server on HttpArena holding 1,000,000 concurrent TLS connections, +53% overall vs NGINX, resilient HTTP/2 upstream keepalive, and native gRPC. See [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
+
 ## Start Here
 
 {{< cards >}}
