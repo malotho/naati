@@ -21,9 +21,10 @@ weight: 4
 - IPv6 client listeners (`[::]:port`, always `ipv6only=on`) and `unix:` sockets work out of the box; IPv6 upstream peers, IPv6 mail clients, IPv6 `listen ... quic`, and `listen` port-range syntax (`addr:port1-port2`) are on the roadmap.
 - `syslog:` logging supports UDP targets (`syslog:server=host:port`); Unix domain socket syslog (`server=unix:`) is not yet supported.
 
-## HTTP/2, Pipelining & Built-In `brotli_static`
+## HTTP/2, HTTP/3, Pipelining & Built-In `brotli_static`
 - HTTP/1.1 pipelined responses are coalesced when buffered. If a client aborts mid-pipeline, already-generated responses may be logged with their full body byte count.
 - Reused HTTP/2 upstream keepalive connections handle late `RST_STREAM` frames for completed streams cleanly instead of returning spurious `502` responses.
+- QUIC v1 / HTTP/3 server transport parameters advertise `max_udp_payload_size = 16200` (RFC 9000 §18.2, matching the 4×16,200 B UDP GSO train ceiling) rather than NGINX's `65527`, and incoming UDP datagrams above 16,384 bytes are discarded.
 - **naati** includes built-in `brotli_static on|off|always;` support across HTTP/1.1, HTTP/2, and HTTP/3 without requiring an external C module.
 
 ## Security, Directives & Signals

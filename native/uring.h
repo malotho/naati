@@ -25,7 +25,7 @@
 #define UR_PBUF_BGID  1U
 #define UR_PBUF_N     256U
 #define UR_PBUF_MASK  (UR_PBUF_N - 1U)
-#define UR_PBUF_SZ    16384U
+#define UR_PBUF_SZ    4096U
 #define UR_FIXED_N    4096U
 
 static int ur_fd = -1;

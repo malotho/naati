@@ -28,7 +28,7 @@ var tl_wh: i64[1024] = [-1; 1024];
 var tl_nw: i64 = 0;
 var tl_pmem = slice_pool<u8> {};
 var tl_pmem_freed: i64 = 0;
-var tl_rec: u8[16384] = [0; 16384];
+var tl_rec: u8[>..] = [];
 
 fn tl_mem_trim(idle: bool) {
     if tl_pmem_freed >= (if idle { 65536 } else { 1048576 }) {
@@ -199,6 +199,7 @@ fn tl_write4(ssl: u64, a: const u8[:], b: const u8[:], d: const u8[:], e: const 
             if n > TL_REC { n = TL_REC; }        // one record per call: a held record is within what is copied
             r = tls_write(ssl, cur[vo..vo + n]);
         } else {
+            zero_grow(tl_rec, TL_REC);
             var j = vi;
             var o = vo;
             while j < 4 && n < TL_REC {
@@ -273,9 +274,15 @@ struct T13 {
 }
 var t13_pool: T13[>..<] = [];
 var t13_free: i32[>..<] = [];
-var t13_rbuf: u8[34816] = [0; 34816];
-var t13_pbuf: u8[16640] = [0; 16640];
-var t13_wbuf: u8[66560] = [0; 66560];
+var t13_rbuf: u8[>..] = [];
+var t13_pbuf: u8[>..] = [];
+var t13_wbuf: u8[>..] = [];
+
+fn t13_ensure_bufs() {
+    zero_grow(t13_wbuf, T13_WBUF_MAX);
+    zero_grow(t13_pbuf, 16640);
+    zero_grow(t13_rbuf, T13_RBUF_MAX);
+}
 
 checkfree inline fn t13_nonce(iv: const u8[12]&, seq: u64, out: u8[12]&) {
     out[0] = iv[0]; out[1] = iv[1]; out[2] = iv[2]; out[3] = iv[3];
@@ -372,6 +379,7 @@ fn tl_fast_attach(ssl: u64, fd: i32, buf_size: i64) -> i32 {
         return -1;
     }
     tls_13_commit(ssl);
+    t13_ensure_bufs();
     var rmax = buf_size;
     if rmax <= 0 || rmax > TL_REC { rmax = TL_REC; }
     var ti: i32 = 0;
@@ -616,7 +624,7 @@ fn tl_fast_write_hdr_body(ti: i32, hdr: const u8[:], body: const u8[:]) -> i64 {
     }
     // Single-record HTTP/1.1 io_uring fast path: zero-copy 2-slice AEAD seal straight into ur_tx_arena (batched send, zero sendto()).
     // Multi-record responses (> rec_max) fall through to 4-record t13_wbuf + ur_conn_try_send_now streaming.
-    if t.ur_id >= 0 && t.wlen == 0 && !t.wskip && total <= rmax {
+    if t.ur_id >= 0 && t.wlen == 0 && !t.wskip && total <= rmax && 5 + total + 17 <= UR_TX_SZ_G {
         let rwire = 5 + total + 17;
         var slot: i32 = -1;
         var off: i32 = 0;
@@ -913,6 +921,7 @@ fn tl_fast_write3(ti: i32, a: const u8[:], b: const u8[:], d: const u8[:]) -> i6
                     last_byte = nxt[t2 - 1];
                     vi = nx; vo = t2;
                 } else {
+                    zero_grow(tl_rec, TL_REC);
                     var j = vi;
                     var o = vo;
                     while j < 3 && take < rmax {
@@ -1023,9 +1032,8 @@ inline fn t13_dispatch_pt(t: T13&, direct: bool, buf: u8[:], got: i64&, raw_pt: 
                 got += fit;
                 if fit < end {
                     let rem = end - fit;
-                    let sl = tl_pmem.alloc_slice(rem);
+                    let sl = tl_pmem.alloc_copy(t13_pbuf[fit..end]);
                     let off = tl_pmem.items.range_index(sl);
-                    tl_pmem.items[off..off + rem].move_from(t13_pbuf[fit..end]);
                     t.poff = off; t.pcap = rem; t.ppos = 0; t.plen = rem;
                 }
             }
@@ -1101,9 +1109,8 @@ fn tl_fast_read(ti: i32, buf: u8[:]) -> i64 {
         if upos < ulen {
             // Incomplete TLS record tail in ur_rx_arena: save directly to tl_pmem without staging through t13_rbuf.
             let rem = ulen - upos;
-            let sl = tl_pmem.alloc_slice(rem);
+            let sl = tl_pmem.alloc_copy(ur_rx_arena[base + upos..base + ulen]);
             let off = tl_pmem.items.range_index(sl);
-            tl_pmem.items[off..off + rem].move_from(ur_rx_arena[base + upos..base + ulen]);
             t.roff = off; t.rcap = rem; t.rpos = 0; t.rlen = rem;
             ur_cur_pos = ulen as! i32;
         }
@@ -1172,9 +1179,8 @@ fn tl_fast_read(ti: i32, buf: u8[:]) -> i64 {
     }
     if pos < rn && !t.eof && !t.err {
         let rem = rn - pos;
-        let sl = tl_pmem.alloc_slice(rem);
+        let sl = tl_pmem.alloc_copy(t13_rbuf[pos..rn]);
         let off = tl_pmem.items.range_index(sl);
-        tl_pmem.items[off..off + rem].move_from(t13_rbuf[pos..rn]);
         t.roff = off; t.rcap = rem; t.rpos = 0; t.rlen = rem;
     }
     if got > 0 { return got; }

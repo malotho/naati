@@ -362,11 +362,11 @@ var q_ack_gen: u32 = 0;
 var q_rx_ack_ranges: QAckRange[..32] = [];
 var q_min_timer_ms: i64 = 0;
 
-// Scratch buffers (single-threaded worker loop)
-var q_rx_batch: u8[>..<] = [];                  // 16 x 65536 recvmmsg batch (lazily allocated only when QUIC active)
+// Scratch buffers (single-threaded worker loop; lazily allocated on first QUIC activity)
+var q_rx_batch: u8[>..<] = [];                  // 16 x 16384 recvmmsg batch (lazily allocated only when QUIC active)
 var q_rx_peers: u8[384] = [0; 384];             // 16 x 24 peer addresses
 var q_rx_lens: i32[16] = [0; 16];
-var q_tx_batch: u8[64800] = [0; 64800];         // packed contiguous UDP GSO / sendmmsg batch (<= 64800 B)
+var q_tx_batch: u8[>..] = [];                   // packed contiguous UDP GSO / sendmmsg batch (<= 64800 B)
 var q_tx_offs: i32[54] = [0; 54];               // byte offset of each packet in q_tx_batch
 var q_tx_peers: u8[1296] = [0; 1296];           // 54 x 24 peer addresses
 var q_tx_lens: i32[54] = [0; 54];
@@ -375,11 +375,19 @@ var q_tx_fd: i32 = -1;
 var q_tx_n: i32 = 0;
 var q_tx_batching: bool = false;
 var q_gso_ok: bool = true;
-var q_ptbuf: u8[65536] = [0; 65536];
-var q_txpkt: u8[16384] = [0; 16384];
-var q_txpl: u8[16384] = [0; 16384];
-var q_dgram: u8[16384] = [0; 16384];
+var q_ptbuf: u8[>..] = [];
+var q_txpkt: u8[>..] = [];
+var q_txpl: u8[>..] = [];
+var q_dgram: u8[>..] = [];
 var q_req_tls = Req {};
+
+fn q_ensure_bufs() {
+    zero_grow(q_tx_batch, 64800);
+    zero_grow(q_ptbuf, 65536);
+    zero_grow(q_txpkt, 16384);
+    zero_grow(q_txpl, 16384);
+    zero_grow(q_dgram, 16384);
+}
 
 fn q_tx_flush_batch() {
     var n: i32 = q_tx_n;
@@ -2588,7 +2596,7 @@ fn q_create_conn(si: i64, pa: const u8[24], cli_dcid: const u8[:], cli_scid: con
         has_init_scid: true, init_scid_len: 8,
         has_retry_scid: qc.has_retry_scid, retry_scid_len: qc.retry_scid_len,
         max_idle_timeout: qc.idle_ms as u64,
-        max_udp_payload: 65527,
+        max_udp_payload: Q_MAX_MTU as u64,
         init_max_data: qc.loc_max_data,
         init_max_stream_bidi_local: qc.stream_buf_size,
         init_max_stream_bidi_remote: qc.stream_buf_size,
@@ -3126,6 +3134,7 @@ fn q_send_path_pkt(qi: i64, frame_type: u64, data8: const u8[:], peer: const u8[
 
 fn q_flush(qi: i64) {
     if qi < 0 || qi >= q_conns.items.len || !q_conns.items[qi].live { return; }
+    q_ensure_bufs();
     var qc .= q_conns.items[qi];
     let fd = hc_socks[qc.sock].fd as i32;
     if fd < 0 { return; }
@@ -3238,6 +3247,7 @@ fn q_flush(qi: i64) {
 
 // ---- Incoming Packet Processing ----
 fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24]) {
+    q_ensure_bufs();
     var pos: i64 = 0;
     let fd = hc_socks[si].fd as i32;
     let def_srv = hc_addrs[hc_socks[si].first_addr].def_srv;
@@ -3449,18 +3459,19 @@ fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24]) {
 fn q_udp_recv(si: i64) {
     let fd = hc_socks[si].fd as i32;
     if fd < 0 { return; }
-    if q_rx_batch.len < 1048576 { q_rx_batch.resize(1048576, 0); }
+    q_ensure_bufs();
+    if q_rx_batch.len < 262144 { q_rx_batch.resize(262144, 0); }
     var pa: u8[24] = [0; 24];
     q_tx_batching = true;
     for batch in 16 {
-        let cnt = sio_recvmmsg(fd, q_rx_batch[..], 65536, q_rx_peers[..], q_rx_lens[..], 16);
+        let cnt = sio_recvmmsg(fd, q_rx_batch[..], 16384, q_rx_peers[..], q_rx_lens[..], 16);
         if cnt <= 0 { break; }
         for j in cnt {
             let n: i64 = q_rx_lens[j];
-            if n <= 0 || n > 65536 { continue; }
+            if n <= 0 || n > 16384 { continue; }
             let poff = j * 24;
             pa[..].move_from(q_rx_peers[poff..poff + 24]);
-            let boff = j * 65536;
+            let boff = j * 16384;
             q_handle_dgram(si, q_rx_batch[boff..boff + n], pa);
         }
         if cnt < 16 { break; }
@@ -3542,6 +3553,7 @@ fn q_timer_wait(cur_ms: i32) -> i32 {
 fn q_run_timers() {
     if q_live == 0 { q_min_timer_ms = 0; return; }
     if q_min_timer_ms > 0 && ht_mono < q_min_timer_ms { return; }
+    q_ensure_bufs();
     q_min_timer_ms = 0;
     q_tx_batching = true;
     for i in q_conns.items.len {

@@ -347,7 +347,7 @@ fn oh_clean(r: Req&) {
 }
 
 // ---- client I/O: plain or TLS records ----
-var cn_fbuf: u8[65536] = [0; 65536];
+var cn_fbuf: u8[>..] = [];
 fn cn_read(c: Conn&, buf: u8[:]) -> i64 {
     if c.t13 >= 0 { return tl_fast_read(c.t13, buf); }
     if c.ssl != 0 { return tl_read(c.ssl, buf); }
@@ -386,6 +386,7 @@ fn cn_sendfile(c: Conn&, ffd: i32, pos: i64, count: i64) -> i64 {
         return hio_sendfile(c.fd, ffd, pos, count);
     }
     if c.t13 >= 0 {
+        zero_grow(cn_fbuf, 65536);
         let want = if count < cn_fbuf.len { count } else { cn_fbuf.len };
         let n = hio_pread(ffd, cn_fbuf[..want], pos);
         if n <= 0 { return n; }
@@ -396,6 +397,7 @@ fn cn_sendfile(c: Conn&, ffd: i32, pos: i64, count: i64) -> i64 {
         if k != 0 { return k; }
         c.ktls = false;   // not through the kernel: records from here on
     }
+    zero_grow(cn_fbuf, 16384);
     let want = if count < 16384 { count } else { 16384 };
     let n = hio_pread(ffd, cn_fbuf[..want], pos);
     if n <= 0 { return n; }

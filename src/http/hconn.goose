@@ -1433,7 +1433,7 @@ fn hn_timeout(idx: i64) {
     hn_close(idx);
 }
 
-var hn_tls_pipe: u8[16384] = [0; 16384];
+var hn_tls_pipe: u8[>..] = [];
 var pf_dyn_hbuf: u8[..256] = [];
 
 // Out-of-line HTTP/1.1 fast_dyn step keeps hn_fast_h1_plain_run's pipelined GET loop compact and stack-lean.
@@ -1589,7 +1589,7 @@ fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
         var want_close = false;
         var next_pos: i64 = 0;
         var slot: i64 = -1;
-        if pf_fr_count > 0
+        if pf_fr_count > 0 && rx[pos] == 'G'
             && pf_scan_h1_get(rx, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, ae_gz, want_close, next_pos) != 0 {
             slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, rx[host_s..host_e], rx[uri_s..uri_e]);
         }
@@ -1851,12 +1851,20 @@ fn hn_fast_h1_plain(idx: i64) -> i64 {
 }
 
 // Zero-alloc, zero-copy Fast TLS 1.3 HTTP/1.1 keepalive & pipelined fast path over io_uring.
-// Single requests seal zero-copy straight into ur_tx_arena; pipelined bursts coalesce into one TLS 1.3 record.
+// Reads into L1-hot per-worker hn_drain_buf when c.ib is not allocated yet (zero hn_mem alloc/free for keepalive!);
+// single requests seal zero-copy straight into ur_tx_arena; pipelined bursts coalesce into one TLS 1.3 record.
 // Return codes: 1 served & drained, 2 served with remaining input, 3 closed, 4 TLS read into c.ib but missed.
 fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
     var c .= hn_conns.items[idx];
-    if c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, hc_srvs[hc_addrs[c.addr].def_srv].chb_size); }
-    let n = tl_fast_read(c.t13, hn_mem.items[c.ib_off..c.ib_off + c.ib_cap]);
+    let chb = hc_srvs[hc_addrs[c.addr].def_srv].chb_size;
+    let use_scratch = c.ib_cap == 0 && chb > 0 && chb <= 4096;
+    if !use_scratch && c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, chb); }
+    let rcap = if use_scratch { chb } else { c.ib_cap };
+    let n = if use_scratch {
+        tl_fast_read(c.t13, hn_drain_buf[..rcap])
+    } else {
+        tl_fast_read(c.t13, hn_mem.items[c.ib_off..c.ib_off + rcap])
+    };
     if n < 0 && -n == E_AGAIN { c.rready = false; return 1; }
     if n == 0 {
         if !was_ka { hl_conn_error(c, 7, -1, "client closed connection", ACT_WAIT); }
@@ -1868,9 +1876,9 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         hn_close(idx);
         return 3;
     }
-    if n < c.ib_cap && !cn_has_pending(c) { c.rready = false; }
-    c.ib_len = n;
+    if n < rcap && !cn_has_pending(c) { c.rready = false; }
     let ib_base = c.ib_off;
+    if !use_scratch { c.ib_len = n; }
     var rmax = tl_fast_rec_max(c.t13);
     if rmax > 16384 { rmax = 16384; }
     var pos: i64 = 0;
@@ -1888,9 +1896,9 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         var ae_gz = false;
         var want_close = false;
         var next_pos: i64 = 0;
-        let ib = hn_mem.items[ib_base..ib_base + n];
+        let ib = if use_scratch { hn_drain_buf[..n] } else { hn_mem.items[ib_base..ib_base + n] };
         var slot: i64 = -1;
-        if pf_fr_count > 0
+        if pf_fr_count > 0 && ib[pos] == 'G'
             && pf_scan_h1_get(ib, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, ae_gz, want_close, next_pos) != 0
             && !want_close {
             slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, ib[host_s..host_e], ib[uri_s..uri_e]);
@@ -1939,6 +1947,7 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
             }
         } else {
             // Pipelined TLS burst: exponential doubling into hn_tls_pipe -> ONE single TLS 1.3 AEAD seal.
+            zero_grow(hn_tls_pipe, 16384);
             pf_copy(hn_tls_pipe[..hw], h1.wire[..]);
             if !m.h1_has_body && m.body_len > 0 {
                 if m.kind == 1 {
@@ -1973,6 +1982,11 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
     }
     if served == 0 {
         if tx_err { c.err = true; hn_close(idx); return 3; }
+        if use_scratch {
+            hn_grow(c.ib_off, c.ib_cap, chb);
+            pf_copy(hn_mem.items[c.ib_off..c.ib_off + n], hn_drain_buf[..n]);
+            c.ib_len = n;
+        }
         return 4;
     }
     c.requests += served;
@@ -2000,7 +2014,12 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         return 1;
     }
     let left = n - pos;
-    hn_mem.items[ib_base..ib_base + left].move_from(hn_mem.items[ib_base + pos..ib_base + n]);
+    if use_scratch {
+        hn_grow(c.ib_off, c.ib_cap, chb);
+        pf_copy(hn_mem.items[c.ib_off..c.ib_off + left], hn_drain_buf[pos..n]);
+    } else {
+        hn_mem.items[ib_base..ib_base + left].move_from(hn_mem.items[ib_base + pos..ib_base + n]);
+    }
     c.ib_len = left;
     c.in_pos = 0;
     c.deadline = 0;
@@ -2583,6 +2602,7 @@ fn http_worker_loop(sfd: i32) {
     for &L in hc_locs { if !L.alog_off { ur_eager_peer = true; } }
     ur_init();
     hn_listen_ctl(true);
+    let _ = trim_memory();
     io_epoll_ctl(hn_ep, 1, sfd, TOK_SIGNAL, EPOLLIN);
     var evs: IoEvent[512] = [IoEvent { token: 0, events: 0, rsv: 0 }; 512];
     var cqes: UrCqe[512] = [UrCqe { ud: 0, res: 0, flags: 0 }; 512];

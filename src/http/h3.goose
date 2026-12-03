@@ -158,7 +158,7 @@ var h3_fr: u8[>..<] = [];
 var h3_tn: u8[>..<] = [];
 var h3_tv: u8[>..<] = [];
 var h3_qenc_tmp: u8[>..<] = [];
-var h3_sfbuf: u8[16384] = [0; 16384];
+var h3_sfbuf: u8[>..] = [];
 // Zero-alloc HTTP/3 fast-path fixed scratch buffers & burst-repeat memo
 var h3f_uri: u8[..256] = [];
 var h3f_host: u8[..128] = [];
@@ -2308,6 +2308,7 @@ fn h3_sendfile(c: Conn&, fd: i32, off: i64, cnt: i64) -> i64 {
         q_streams.items[h3_streams.items[hs].qsi].tx_wait_write = true;
         return -E_AGAIN;
     }
+    zero_grow(h3_sfbuf, 16384);
     var got: i64 = 0;
     while got < take {
         let n = hio_pread(fd, h3_sfbuf[got..take], off + got);

@@ -17,6 +17,7 @@ extern fn io_epoll_wait(ep: i32, out: IoEvent[:], timeout_ms: i32) -> i32;
 extern fn io_read(fd: i32, buf: u8[:]) -> i64;
 extern fn io_write(fd: i32, a: const u8[:]) -> i64;
 extern fn io_send_now(fd: i32, a: const u8[:]) -> i64;
+extern fn io_copy(dst: u8[:], src: const u8[:]);
 extern fn io_close(fd: i32);
 extern fn io_shutdown_wr(fd: i32);
 extern fn io_open_append(path: const u8[:]) -> i32;
@@ -218,3 +219,9 @@ extern fn ur_prep_shutdown_wr(fd: i32) -> i32;
 extern fn ur_pbuf_recycle(bid: i32);
 extern fn ur_submit_wait(out: UrCqe[:], timeout_ms: i32) -> i32;
 extern fn ur_peer_any(fd: i32, out: u8[:]) -> i32;
+
+// Read-only .rodata zero block for grow-only u8[>..] lazy slab growth without triggering shrink analysis.
+const ZERO_256: u8[256] = [0; 256];
+inline fn zero_grow(b: u8[>..]&, want: i64) {
+    while b.len < want { b.append(ZERO_256[..]); }
+}

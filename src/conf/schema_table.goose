@@ -2,7 +2,7 @@
 // flags: NGX_CONF_* argument bits and context bits; mtype: 1 core, 2 conf, 3 event, 4 http, 5 mail, 6 stream.
 struct Directive { name: u8[..40], flags: u32, mtype: u8, module: u8[..48], handler: u8[..48] }
 
-let DIRECTIVES = [
+const DIRECTIVES = [
     Directive { name: "include", flags: 0xFF000002, mtype: 2, module: "conf_module", handler: "conf_include" },
     Directive { name: "daemon", flags: 0x01010200, mtype: 1, module: "core_module", handler: "conf_set_flag_slot" },
     Directive { name: "master_process", flags: 0x01010200, mtype: 1, module: "core_module", handler: "conf_set_flag_slot" },

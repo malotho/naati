@@ -211,32 +211,14 @@ checkfree inline fn hash_fast2(a: u64, b: u64, s1: const u8[:], s2: const u8[:])
     return hash_fast_mix(h, hash_k1);
 }
 
-// Checkfree inline non-overlapping copy: avoids PLT memmove call overhead on short slices (<= 64 B).
+// Checkfree inline non-overlapping copy: uses inline gs_memcpy (avoids PLT memmove for <= 256 B).
 checkfree inline fn pf_copy(dst: u8[:], src: const u8[:]) {
-    let n = src.len;
-    if n <= 0 || n > dst.len { return; }
-    let d = dst[..n];
-    if n <= 64 {
-        for ch, i in src { d[i] = ch; }
-    } else {
-        d.move_from(src);
-    }
+    io_copy(dst, src);
 }
 
-// Checkfree inline 8-byte word equality: avoids PLT memcmp call overhead on hot repeat checks.
+// Checkfree inline equality: delegates to Goose built-in gs_memeq (overlapping 64/32-bit loads + unrolled 16B loop).
 checkfree inline fn pf_eq(a: const u8[:], b: const u8[:]) -> bool {
-    if a.len != b.len { return false; }
-    var ra = a;
-    var rb = b;
-    while ra.len >= 8 && rb.len >= 8 {
-        if hash_rd64(ra, 0) != hash_rd64(rb, 0) { return false; }
-        ra = ra[8..];
-        rb = rb[8..];
-    }
-    for ch, i in ra {
-        if i >= rb.len || ch != rb[i] { return false; }
-    }
-    return true;
+    return a == b;
 }
 
 // Constant-time byte comparison backed by OpenSSL CRYPTO_memcmp (immune to compiler short-circuiting).
@@ -245,17 +227,15 @@ inline fn ct_eq(a: const u8[:], b: const u8[:]) -> bool {
 }
 
 // True iff s contains no NUL, CR, or LF bytes (prevents HTTP response/header/protocol splitting).
-var pf_crlf_nul_bs = byte_set("");
-var pf_crlf_nul_ok: bool = false;
+fn pf_make_crlf_nul_bs() -> ByteSet {
+    var m: bool[256] = [false; 256];
+    m[0] = true; m[10] = true; m[13] = true;
+    return byte_set(m);
+}
+let pf_crlf_nul_bs = pf_make_crlf_nul_bs();
 
 inline fn no_crlf_nul(s: const u8[:]) -> bool {
     if s.len >= 16 {
-        if !pf_crlf_nul_ok {
-            var m: bool[256] = [false; 256];
-            m[0] = true; m[10] = true; m[13] = true;
-            pf_crlf_nul_bs = byte_set(m);
-            pf_crlf_nul_ok = true;
-        }
         return find_any(s, pf_crlf_nul_bs) < 0;
     }
     for c in s {

@@ -10,7 +10,7 @@ let H2_TABLE_SIZE = 4096;
 let H2_STATIC_N = 61;
 let H2_ENTS = 128;              // live dynamic entries never exceed 4096 / 32
 
-let H2_STATIC_NAMES = [
+const H2_STATIC_NAMES = [
     ":authority", ":method", ":method", ":path", ":path", ":scheme", ":scheme", ":status", ":status", ":status",
     ":status", ":status", ":status", ":status", "accept-charset", "accept-encoding", "accept-language", "accept-ranges",
     "accept", "access-control-allow-origin", "age", "allow", "authorization", "cache-control", "content-disposition",
@@ -20,7 +20,7 @@ let H2_STATIC_NAMES = [
     "proxy-authorization", "range", "referer", "refresh", "retry-after", "server", "set-cookie",
     "strict-transport-security", "transfer-encoding", "user-agent", "vary", "via", "www-authenticate",
 ];
-let H2_STATIC_VALUES = [
+const H2_STATIC_VALUES = [
     "", "GET", "POST", "/", "/index.html", "http", "https", "200", "204", "206", "304", "400", "404", "500", "",
     "gzip, deflate", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
     "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
@@ -391,7 +391,7 @@ fn pf_string_encode(out: u8[>..<]&, src: const u8[:], lower: bool) {
     if lower { for ch in src { out.push(h2_lc(ch)); } } else { out.append(src); }
 }
 
-let H2_HUFF_DEC: u32[4096] = [
+const H2_HUFF_DEC: u32[4096] = [
 0x00000004,0x00000005,0x00000007,0x00000008,0x0000000b,0x0000000c,0x00000010,0x00000013,
 0x00000019,0x0000001c,0x00000020,0x00000023,0x0000002a,0x00000031,0x00000039,0x01000040,
 0x01300100,0x01310100,0x01320100,0x01610100,0x01630100,0x01650100,0x01690100,0x016f0100,
@@ -906,7 +906,7 @@ let H2_HUFF_DEC: u32[4096] = [
 0x000000ff,0x000000ff,0x000000ff,0x000000ff,0x000000ff,0x000000ff,0x000000ff,0x000000ff,
 ];
 // Encode: code and bit length per symbol.
-let H2_HUFF_CODE: u32[256] = [
+const H2_HUFF_CODE: u32[256] = [
 0x00001ff8,0x007fffd8,0x0fffffe2,0x0fffffe3,0x0fffffe4,0x0fffffe5,0x0fffffe6,0x0fffffe7,
 0x0fffffe8,0x00ffffea,0x3ffffffc,0x0fffffe9,0x0fffffea,0x3ffffffd,0x0fffffeb,0x0fffffec,
 0x0fffffed,0x0fffffee,0x0fffffef,0x0ffffff0,0x0ffffff1,0x0ffffff2,0x3ffffffe,0x0ffffff3,
@@ -940,7 +940,7 @@ let H2_HUFF_CODE: u32[256] = [
 0x03ffffeb,0x07ffffe6,0x03ffffec,0x03ffffed,0x07ffffe7,0x07ffffe8,0x07ffffe9,0x07ffffea,
 0x07ffffeb,0x0ffffffe,0x07ffffec,0x07ffffed,0x07ffffee,0x07ffffef,0x07fffff0,0x03ffffee,
 ];
-let H2_HUFF_LEN: u8[256] = [
+const H2_HUFF_LEN: u8[256] = [
 13,23,28,28,28,28,28,28,28,24,30,28,28,30,28,28,
 28,28,28,28,28,28,30,28,28,28,28,28,28,28,28,28,
 6,10,10,12,13,6,8,11,10,10,8,11,8,6,6,6,

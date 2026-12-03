@@ -690,18 +690,16 @@ fn hx_err_status(e: i64) -> i64 {
     return 500;
 }
 
-let HX_ESC_URI: u32[8] = [0xffffffff, 0xd000002d, 0x50000000, 0xb8000001, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff];
-var hx_esc_uri_bs = byte_set("");
-var hx_esc_uri_ok: bool = false;
+const HX_ESC_URI: u32[8] = [0xffffffff, 0xd000002d, 0x50000000, 0xb8000001, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff];
+fn hx_make_esc_uri_bs() -> ByteSet {
+    var m: bool[256] = [false; 256];
+    for i in 256 { m[i] = (HX_ESC_URI[i >> 5] & ((1 as u32) << (i & 31))) != 0; }
+    return byte_set(m);
+}
+let hx_esc_uri_bs = hx_make_esc_uri_bs();
 
 fn hx_escape_uri(out: u8[>..<]&, s: const u8[:]) -> i64 {
     if s.len == 0 { return 0; }
-    if !hx_esc_uri_ok {
-        var m: bool[256] = [false; 256];
-        for i in 256 { m[i] = (HX_ESC_URI[i >> 5] & ((1 as u32) << (i & 31))) != 0; }
-        hx_esc_uri_bs = byte_set(m);
-        hx_esc_uri_ok = true;
-    }
     let k0 = find_any(s, hx_esc_uri_bs);
     if k0 < 0 { out.append(s); return 0; }
     let hex = "0123456789ABCDEF";

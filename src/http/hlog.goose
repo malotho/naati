@@ -199,19 +199,21 @@ inline fn hl_flush_mid() {
 }
 
 // Bytes the default / JSON escaping rewrites: NEON (64B) / SSE2 (16B) SIMD scan via Goose ByteSet::find_any.
-var pf_esc_bs = byte_set("");
-var pf_esc_ok: bool = false;
-var pf_esc_json_bs = byte_set("");
-var pf_esc_json_ok: bool = false;
+fn hl_make_esc_bs() -> ByteSet {
+    var m: bool[256] = [false; 256];
+    for i in 256 { let b = i as u8; m[i] = b < 0x20 || b == '"' || b == 92 || b >= 0x7f; }
+    return byte_set(m);
+}
+fn hl_make_esc_json_bs() -> ByteSet {
+    var m: bool[256] = [false; 256];
+    for i in 256 { let b = i as u8; m[i] = b <= 0x1f || b == '"' || b == 92 || b == 0x7f; }
+    return byte_set(m);
+}
+let pf_esc_bs = hl_make_esc_bs();
+let pf_esc_json_bs = hl_make_esc_json_bs();
 
 fn hl_escape_default(out: u8[>..<]&, v: const u8[:]) {
     if v.len == 0 { return; }
-    if !pf_esc_ok {
-        var m: bool[256] = [false; 256];
-        for i in 256 { let b = i as u8; m[i] = b < 0x20 || b == '"' || b == 92 || b >= 0x7f; }
-        pf_esc_bs = byte_set(m);
-        pf_esc_ok = true;
-    }
     let k0 = find_any(v, pf_esc_bs);
     if k0 < 0 { out.append(v); return; }
     let hex = "0123456789ABCDEF";
@@ -230,12 +232,6 @@ fn hl_escape_default(out: u8[>..<]&, v: const u8[:]) {
 
 fn hl_escape_json(out: u8[>..<]&, v: const u8[:]) {
     if v.len == 0 { return; }
-    if !pf_esc_json_ok {
-        var m: bool[256] = [false; 256];
-        for i in 256 { let b = i as u8; m[i] = b <= 0x1f || b == '"' || b == 92 || b == 0x7f; }
-        pf_esc_json_bs = byte_set(m);
-        pf_esc_json_ok = true;
-    }
     let k0 = find_any(v, pf_esc_json_bs);
     if k0 < 0 { out.append(v); return; }
     var pos: i64 = 0;

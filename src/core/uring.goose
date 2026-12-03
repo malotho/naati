@@ -17,11 +17,11 @@ let UR_CQE_BUFFER: u32 = 1;
 let UR_CQE_MORE: u32 = 2;
 
 let UR_PBUF_N_G: i64 = 256;
-let UR_PBUF_SZ_G: i64 = 16384;
-let UR_RX_ARENA_SZ: i64 = 4194304;
+let UR_PBUF_SZ_G: i64 = 4096;
+let UR_RX_ARENA_SZ: i64 = 1048576;
 let UR_FIXED_N_G: i64 = 4096;
 let UR_TX_N_G: i64 = 1536;
-let UR_TX_SZ_G: i64 = 32768;
+let UR_TX_SZ_G: i64 = 16384;
 let UR_TX_GROW_STEP: i32 = 4;
 let UR_RX_HIGH: i64 = 65536;
 let UR_RX_LOW: i64 = 32768;
@@ -57,8 +57,8 @@ checkfree inline fn ur_ud(tag: u64, gen: u32, idx: i64) -> u64 {
 checkfree inline fn ur_ud_tag(ud: u64) -> u64 { return ud >> 60; }
 checkfree inline fn ur_ud_gen(ud: u64) -> u32 { return ((ud >> 32) & 0x0fffffff) as! u32; }
 checkfree inline fn ur_ud_idx(ud: u64) -> i64 { return (ud & 0xffffffff) as! i64; }
-checkfree inline fn ur_rx_base_off(bid: i32, off: i32) -> i64 { return ((bid as i64) << 14) + off; }
-checkfree inline fn ur_tx_base_off(si: i32, off: i32) -> i64 { return ((si as i64) << 15) + off; }
+checkfree inline fn ur_rx_base_off(bid: i32, off: i32) -> i64 { return ((bid as i64) << 12) + off; }
+checkfree inline fn ur_tx_base_off(si: i32, off: i32) -> i64 { return ((si as i64) << 14) + off; }
 
 // Exact 64 bytes (1 cache line, naturally aligned under #pragma pack(push, 1)).
 struct UrConn {
@@ -102,12 +102,11 @@ var ur_conn0 = UrConn {};
 var ur_rx_mem = slice_pool<u8> {};
 var ur_rx_freed: i64 = 0;
 
-// Goose-owned zero-copy RX (provided buffer ring) and TX (lazily grown 128 KB send slots) arenas.
+// Goose-owned zero-copy RX (provided buffer ring) and TX (lazily grown 16 KB send slots) arenas.
 // Grow-only u8[>..] globals each own a dedicated 256 MB gs_stack whose base never moves and never shrinks.
 var ur_rx_arena: u8[>..] = [];
 var ur_tx_arena: u8[>..] = [];
-var ur_zero4k: u8[4096] = [0; 4096];
-var ur_tx: UrTxSlot[1536] = [UrTxSlot {}; 1536];
+var ur_tx: UrTxSlot[>..<] = [];
 var ur_tx_grown: i32 = 0;
 var ur_tx_free: i32[>..<] = [];
 var ur_tx_dirty: i32[>..<] = [];
@@ -133,9 +132,7 @@ var ur_cur_pos: i32 = 0;
 var ur_cur_len: i32 = 0;
 
 fn ur_init() -> bool {
-    while ur_rx_arena.len < UR_RX_ARENA_SZ {
-        ur_rx_arena.append(ur_zero4k[..]);
-    }
+    zero_grow(ur_rx_arena, UR_RX_ARENA_SZ);
     // Release physical zero pages before registering with io_uring so idle/UDP workers fault 0 B
     // and TCP workers only fault the exact provided buffers actually filled by kernel recv.
     ur_madvise_drop(ur_rx_arena[..UR_RX_ARENA_SZ]);
@@ -204,7 +201,7 @@ inline fn ur_all_tx_idle() -> bool {
 
 fn ur_log_submit(fd: i32, data: const u8[:]) -> bool {
     if !ur_active || ur_log_busy || fd < 0 || data.len == 0 { return false; }
-    while ur_log_buf.len < data.len { ur_log_buf.append(ur_zero4k[..]); }
+    zero_grow(ur_log_buf, data.len);
     ur_log_buf[..data.len].move_from(data);
     let ud = ur_ud(UR_TAG_LOG, 0, 0);
     var rc = ur_prep_write_append(fd, ur_log_buf[..data.len], ud);
@@ -441,9 +438,8 @@ fn ur_tx_alloc_slot(u: UrConn&, idx: i64) -> i32 {
             let old_n = ur_tx_grown;
             let new_n = old_n + add;
             let want_len: i64 = new_n * UR_TX_SZ_G;
-            while ur_tx_arena.len < want_len {
-                ur_tx_arena.append(ur_zero4k[..]);
-            }
+            zero_grow(ur_tx_arena, want_len);
+            while ur_tx.len < new_n { ur_tx.push(UrTxSlot {}); }
             var j: i32 = new_n - 1;
             while j >= old_n {
                 ur_tx[j] = UrTxSlot {};

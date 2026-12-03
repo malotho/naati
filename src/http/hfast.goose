@@ -104,9 +104,21 @@ var pf_fr_br_count: i64 = 0;
 var pf_fr_gz_count: i64 = 0;
 var pf_fr_gen: u64 = 1;
 
+struct PfDynEnt {
+    gen: u64 = 0,
+    addr: i64 = -1,
+    ssl_srv: i64 = -1,
+    srv: i32 = -1,
+    loc: i32 = -1,
+    uri: u8[..64] = [],
+}
+var pf_dyn_cache: PfDynEnt[16] = [PfDynEnt {}; 16];
+var pf_dyn_gen: u64 = 1;
+
 var pf_chk_path: u8[>..<] = [];
 
 fn pf_fr_clear() {
+    pf_dyn_gen++;
     if pf_fr_count == 0 && pf_fr_br_count == 0 && pf_fr_gz_count == 0 { return; }
     for i in PF_FR_N { pf_fr_meta[i].valid = false; }
     pf_fr_count = 0;
@@ -525,14 +537,17 @@ inline fn pf_fr_validate_h1_ent(slot: i64) -> bool {
     let s = slot & 255;
     let m .= pf_fr_meta[s];
     if m.kind == 1 && m.h1_date_sec == ht_sec { return true; }
+    var ok = false;
     if m.kind == 2 && m.h1_date_sec == ht_sec && m.checked_gen == pf_stat_gen
         && (m.checked_tick == ht_ticks || (m.ofc_valid_ms > 0 && ht_mono - m.checked_ms < m.ofc_valid_ms)) {
-        if m.fc_ent >= 0 && m.fc_ent < fc_ents.len {
-            let fe .= fc_ents[m.fc_ent];
-            if fe.live && fe.h == m.fc_h && fe.plen == m.fc_plen && hf_same(fe.st, m.fc_st) { return true; }
+        let ei: i64 = m.fc_ent;
+        if ei >= 0 && ei < fc_ents.len {
+            let fe .= fc_ents[ei];
+            ok = fe.live && fe.h == m.fc_h && fe.plen == m.fc_plen && hf_same(fe.st, m.fc_st);
         }
     }
-    return pf_fr_validate_h1_slow(s);
+    guard ok else { return pf_fr_validate_h1_slow(s); }
+    return true;
 }
 
 // Slow path for pf_fr_validate_h2: static stat check (Date is encoded per-connection via H2Enc).
@@ -549,14 +564,17 @@ inline fn pf_fr_validate_h2_ent(slot: i64) -> bool {
     let m .= pf_fr_meta[s];
     if !m.h2_ok { return false; }
     if m.kind == 1 { return true; }
+    var ok = false;
     if m.kind == 2 && m.checked_gen == pf_stat_gen
         && (m.checked_tick == ht_ticks || (m.ofc_valid_ms > 0 && ht_mono - m.checked_ms < m.ofc_valid_ms)) {
-        if m.fc_ent >= 0 && m.fc_ent < fc_ents.len {
-            let fe .= fc_ents[m.fc_ent];
-            if fe.live && fe.h == m.fc_h && fe.plen == m.fc_plen && hf_same(fe.st, m.fc_st) { return true; }
+        let ei: i64 = m.fc_ent;
+        if ei >= 0 && ei < fc_ents.len {
+            let fe .= fc_ents[ei];
+            ok = fe.live && fe.h == m.fc_h && fe.plen == m.fc_plen && hf_same(fe.st, m.fc_st);
         }
     }
-    return pf_fr_validate_h2_slow(s);
+    guard ok else { return pf_fr_validate_h2_slow(s); }
+    return true;
 }
 
 // Clean dynamic URI path validator (before '?'): rejects traversal, percent-encoding, control bytes, fragments.
@@ -575,9 +593,20 @@ checkfree fn pf_clean_dyn_path(uri: const u8[:]) -> bool {
 // Returns true iff the matched location has L.fast_dyn == true (safe to dispatch via hm_fast_dyn).
 fn pf_dyn_match(addr: i64, ssl_srv: i64, host: const u8[:], uri: const u8[:], out_srv: i64&, out_loc: i64&) -> bool {
     if !hc_has_fast_dyn || addr < 0 || addr >= hc_addrs.len { return false; }
+    var dslot: i64 = -1;
+    if uri.len <= 64 {
+        dslot = (hash_fast2(addr as! u64, (ssl_srv + 2) as! u64, uri, uri[0..0]) & 15) as! i64;
+        let de .= pf_dyn_cache[dslot];
+        if de.gen == pf_dyn_gen && de.addr == addr && de.ssl_srv == ssl_srv && de.uri[..] == uri {
+            out_srv = de.srv;
+            out_loc = de.loc;
+            return true;
+        }
+    }
     let A .= hc_addrs[addr];
     if A.has_regex { return false; }
     let srv = if ssl_srv >= 0 { ssl_srv } else { A.def_srv };
+    if srv != A.def_srv { return false; }
     for k in A.an_n {
         if hc_anames[A.an_start + k].srv != srv { return false; }
     }
@@ -597,6 +626,12 @@ fn pf_dyn_match(addr: i64, ssl_srv: i64, host: const u8[:], uri: const u8[:], ou
                 if L.kid_n > 0 || !L.fast_dyn { return false; }
                 out_srv = srv;
                 out_loc = li;
+                if dslot >= 0 {
+                    var de .= pf_dyn_cache[dslot];
+                    de.gen = pf_dyn_gen; de.addr = addr; de.ssl_srv = ssl_srv;
+                    de.srv = srv as! i32; de.loc = li as! i32;
+                    de.uri.clear(); de.uri.append(uri);
+                }
                 return true;
             }
             continue;
@@ -611,6 +646,12 @@ fn pf_dyn_match(addr: i64, ssl_srv: i64, host: const u8[:], uri: const u8[:], ou
     if BL.kid_n > 0 || !BL.fast_dyn { return false; }
     out_srv = srv;
     out_loc = best;
+    if dslot >= 0 {
+        var de .= pf_dyn_cache[dslot];
+        de.gen = pf_dyn_gen; de.addr = addr; de.ssl_srv = ssl_srv;
+        de.srv = srv as! i32; de.loc = best as! i32;
+        de.uri.clear(); de.uri.append(uri);
+    }
     return true;
 }
 
@@ -655,33 +696,22 @@ checkfree fn pf_ua_bad_ka(ua: const u8[:], ka_disable: i32) -> bool {
 // Replaces wire[co..co+24] ("Connection: keep-alive\r\n") with "Connection: close\r\n" (19 B) and appends optional body.
 checkfree inline fn pf_write_h1_close(out: u8[:], wire: const u8[:], co: i64, body: const u8[:]) {
     if co < 0 || co > wire.len || co > out.len { return; }
-    out[..co].move_from(wire[..co]);
+    pf_copy(out[..co], wire[..co]);
     var dst = out[co..];
     let w_rest = wire[co..];
     let cc = "Connection: close\r\n";
     if w_rest.len < 24 || dst.len < cc.len { return; }
-    let oc = dst[..cc.len];
-    for ch, i in cc { oc[i] = ch; }
+    pf_copy(dst[..cc.len], cc);
     dst = dst[cc.len..];
     let tail = w_rest[24..];
     if tail.len > dst.len { return; }
     if tail.len > 0 {
-        let ot = dst[..tail.len];
-        if tail.len <= 64 {
-            for ch, i in tail { ot[i] = ch; }
-        } else {
-            ot.move_from(tail);
-        }
+        pf_copy(dst[..tail.len], tail);
         dst = dst[tail.len..];
     }
     if body.len > dst.len { return; }
     if body.len > 0 {
-        let ob = dst[..body.len];
-        if body.len <= 64 {
-            for ch, i in body { ob[i] = ch; }
-        } else {
-            ob.move_from(body);
-        }
+        pf_copy(dst[..body.len], body);
     }
 }
 
@@ -915,11 +945,17 @@ checkfree inline fn pf_scan_h1_get(buf: const u8[:], pos: i64,
     return 0;
 }
 
-checkfree inline fn pf_clean_host(host: const u8[:]) -> bool {
+var pf_last_host: u8[..128] = [];
+
+inline fn pf_clean_host(host: const u8[:]) -> bool {
     if host.len == 0 || host.len > 128 { return false; }
+    if host == pf_last_host[..] { return true; }
     var hl: i64 = 0;
     var port: i64 = 0;
-    return hp_validate_host(host, hl, port) && hl > 0;
+    if !hp_validate_host(host, hl, port) || hl <= 0 { return false; }
+    pf_last_host.clear();
+    pf_last_host.append(host);
+    return true;
 }
 
 checkfree inline fn pf_hex_digit(ch: u8) -> i64 {
@@ -1152,18 +1188,42 @@ fn pf_scan_h1_dyn(buf: const u8[:], pos: i64,
     return 0;
 }
 
+const PF_DPAIRS = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+var pf_dyn_pre_sec: i64 = -1;
+var pf_dyn_pre0: u8[..96] = [];
+var pf_dyn_pre1: u8[..96] = [];
+
+fn pf_dyn_refresh_pre() {
+    pf_dyn_pre0.clear();
+    pf_dyn_pre0.append("HTTP/1.1 200 OK\r\nServer: nginx\r\nDate: ");
+    pf_dyn_pre0.append(ht_http);
+    pf_dyn_pre0.append("\r\nContent-Type: ");
+    pf_dyn_pre1.clear();
+    pf_dyn_pre1.append("HTTP/1.1 200 OK\r\nServer: nginx/1.30.8\r\nDate: ");
+    pf_dyn_pre1.append(ht_http);
+    pf_dyn_pre1.append("\r\nContent-Type: ");
+    pf_dyn_pre_sec = ht_sec;
+}
+
 // Formats a byte-identical NGINX HTTP/1.1 200 OK header block for L.fast_dyn responses into a reusable buffer.
 inline fn pf_write_h1_dyn_hdr(out: u8[..256]&, srv_tok: i64, ct: const u8[:], blen: i64, do_close: bool) {
+    if pf_dyn_pre_sec != ht_sec { pf_dyn_refresh_pre(); }
     out.clear();
-    out.append(if srv_tok == 0 {
-        "HTTP/1.1 200 OK\r\nServer: nginx\r\nDate: "
-    } else {
-        "HTTP/1.1 200 OK\r\nServer: nginx/1.30.8\r\nDate: "
-    });
-    out.append(ht_http);
-    out.append("\r\nContent-Type: ");
+    if srv_tok == 0 { out.append(pf_dyn_pre0[..]); } else { out.append(pf_dyn_pre1[..]); }
     out.append(ct);
     out.append("\r\nContent-Length: ");
-    format(out, blen);
+    if blen >= 0 && blen < 10 {
+        out.push('0' + (blen as! u8));
+    } else if blen >= 10 && blen < 100 {
+        let k = blen * 2;
+        out.append(PF_DPAIRS[k..k + 2]);
+    } else if blen >= 100 && blen < 10000 {
+        let hi = blen / 100;
+        let lo = (blen - hi * 100) * 2;
+        if hi < 10 { out.push('0' + (hi as! u8)); } else { out.append(PF_DPAIRS[hi * 2..hi * 2 + 2]); }
+        out.append(PF_DPAIRS[lo..lo + 2]);
+    } else {
+        format(out, blen);
+    }
     out.append(if do_close { "\r\nConnection: close\r\n\r\n" } else { "\r\nConnection: keep-alive\r\n\r\n" });
 }

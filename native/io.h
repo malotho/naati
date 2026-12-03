@@ -62,6 +62,18 @@ gs_i64 io_send_now(gs_i32 fd, sl_u8 a) {
     ssize_t n = send(fd, a.data, (size_t)a.len, MSG_DONTWAIT | MSG_NOSIGNAL);
     return n < 0 ? -errno : n;
 }
+/* Non-overlapping slice copy using Goose's inline gs_memcpy (avoids PLT memmove for <= 256 B). */
+void io_copy(sl_u8 dst, sl_u8 src) {
+    int64_t n = src.len;
+    if (n <= 0 || n > dst.len) return;
+#if GS_DEBUG
+    if ((uintptr_t)dst.data < (uintptr_t)(src.data + n) &&
+        (uintptr_t)src.data < (uintptr_t)(dst.data + n)) {
+        abort();
+    }
+#endif
+    gs_memcpy(dst.data, src.data, (size_t)n);
+}
 void io_close(gs_i32 fd) { close(fd); }
 gs_i32 io_open_append(sl_u8 path) {
     char p[4096];

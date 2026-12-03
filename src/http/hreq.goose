@@ -164,7 +164,7 @@ struct Req {
 struct OHdr { key: RStr = RStr {}, val: RStr = RStr {}, on: bool = false }
 
 // ---- character classes ----
-let HP_USUAL: u32[8] = [
+const HP_USUAL: u32[8] = [
     0x00000000, 0x7fff37d6, 0xffffffff, 0x7fffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 ];
 inline fn hp_usual(ch: u8) -> bool { return (HP_USUAL[ch >> 5] & ((1 as u32) << (ch & 0x1f))) != 0; }

@@ -10,7 +10,7 @@ let QPACK_STATIC_N = 99;
 let QPACK_MAX_CAP = 4096;          // NGINX default NGX_HTTP_V3_MAX_TABLE_CAPACITY
 let QPACK_MAX_ENTS = 128;          // 4096 / 32
 
-let QPACK_STATIC_NAMES = [
+const QPACK_STATIC_NAMES = [
     ":authority", ":path", "age", "content-disposition", "content-length", "cookie", "date", "etag",
     "if-modified-since", "if-none-match", "last-modified", "link", "location", "referer", "set-cookie",
     ":method", ":method", ":method", ":method", ":method", ":method", ":method",
@@ -37,7 +37,7 @@ let QPACK_STATIC_NAMES = [
     "user-agent", "x-forwarded-for", "x-frame-options", "x-frame-options",
 ];
 
-let QPACK_STATIC_VALUES = [
+const QPACK_STATIC_VALUES = [
     "", "/", "0", "", "0", "", "", "",
     "", "", "", "", "", "", "",
     "CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT",
