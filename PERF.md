@@ -88,23 +88,15 @@ Executed using **[HttpArena](https://github.com/http-arena/HttpArena)**'s open-s
 
 ## Third-Party Benchmarks
 
-Independent maintainer-run suites published on external hardware (see [docs/perf/third-party](https://malotho.github.io/naati/docs/perf/third-party/) for all 10 Infrastructure entries, per-profile latency/RAM, gRPC, and cross-league links):
+Independent maintainer-run suites published on external hardware (see [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) for all live links):
 
 ### HttpArena (`Infrastructure`, 64-Core AMD Threadripper PRO 3995WX)
 
-**Snapshot `2026-12-03` (`naati v0.1.4`, Alpha Round)** — official scores update continuously as new submissions are benchmarked ([live Infrastructure leaderboard](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) · [Overall Infrastructure](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) · [`naati` framework page](https://http-arena.com/frameworks/naati/) · [PR `#1906`](https://github.com/http-arena/HttpArena/pull/1906)):
+**Snapshot `2026-12-03` (`naati v0.1.4`, Alpha Round)** — live numbers and full tables update continuously on [**`naati`'s HttpArena page**](https://http-arena.com/frameworks/naati/) ([live Infrastructure leaderboard](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) · [PR `#1906`](https://github.com/http-arena/HttpArena/pull/1906)):
 
-| Rank | Server | Lang | Overall (`mem=0`) | Overall (`+Mem`) | HTTP/1.1 | HTTP/2 | HTTP/3 | Pipelined |
-|---:|---|---|---:|---:|---:|---:|---:|---:|
-| **#1** | `okena` | Assembly | **8,630** | **11,636** | **4,630** | **2,000** | **2,000** | 27.12M |
-| **#2** | `agensio` | C++ | **7,280** | **10,020** | 3,808 | 1,757 | 1,715 | 4.96M |
-| **#3** | **`naati`** | **Goose** | **7,239** | **7,625** | **4,625 (#2)** | 1,143 (#4) | **1,472 (#3)** | **43.03M (#1)** |
-| **#4** | `nginx` | C | 4,724 | 4,895 | 3,143 | 674 | 907 | 4.04M |
-| **#5** | `fit` | Go | 4,400 | 6,717 | 2,493 | 678 | 1,228 | 8.88M |
-| **#6** | `h2o` | C | 3,807 | 6,639 | 2,637 | 1,170 | — | 4.94M |
-
-- **8 Infrastructure medals:** 🥇 **1 Gold** (`Pipelined` `43.03M req/s`, `10.7×` NGINX), 🥈 **3 Silver** (`HTTP/1.1` `#2` at `4,625` vs `4,630` `#1`, `Baseline` `3.88M`, `JSON TLS` `1.79M`), 🥉 **4 Bronze** (`HTTP/3` `#3` at `1,472`, `Short-lived` `2.64M`, `Baseline H/3` `6.61M`, `Static TLS` `930k`).
-- Beats NGINX on 8 of 9 scored profiles (`Static H/3` `2.03×`, `Baseline H/2` `3.84×`; NGINX led `Static H/2` at `799k` vs `611k`), uses less than half of NGINX's RAM (`1.6 GiB` vs `3.5 GiB` on H/1.1), and is the only Infrastructure server holding `1,000,000` concurrent connections (`CON-1M` & `CON-1M-TLS`).
+- **Standings & Medals:** [**🥈 #2 HTTP/1.1**](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) (within `5.7` pts of `#1`), [**🥉 #3 Overall**](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0), [**🥇 #1 Pipelined**](https://http-arena.com/frameworks/naati/) (`43M req/s`), [**🥉 #3 HTTP/3**](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0), and **8 Infrastructure medals** (`🥇 1 · 🥈 3 · 🥉 4`).
+- **Head-to-Head vs. NGINX:** **+53% Overall**, **+47% HTTP/1.1**, **+70% HTTP/2**, and **+62% HTTP/3** (winning 8 of 9 scored profiles, including **10.7×** Pipelined, **3.8×** Baseline H/2, **2.0×** Static H/3, **1.29–1.37×** TLS, and **>50% less RAM** on H/1.1 & H/2; NGINX currently leads `Static H/2` at `0.76×`).
+- **Scale & Protocols:** Only Infrastructure server holding **1,000,000 concurrent connections** (`CON-1M` & `CON-1M-TLS`), alongside `~6.5M req/s` Unary gRPC ([gRPC board](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)) and `96.9%` HTTP/1.1 compliance ([Compare `#naati`](https://http-arena.com/compare/all/#naati)).
 
 ### Web Frameworks Benchmark (`goose/naati`)
 
