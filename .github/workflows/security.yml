@@ -3,11 +3,19 @@ name: Security
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "site/**"
+      - "LICENSE"
   pull_request:
     branches: [main]
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -16,6 +24,7 @@ jobs:
   codeql:
     name: CodeQL (C bindings & generated C)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -27,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build git \
+            build-essential gcc-14 cmake ninja-build git \
             libssl-dev libpcre2-dev zlib1g-dev libcrypt-dev
 
       - name: Cache pinned Goose compiler
@@ -46,7 +55,7 @@ jobs:
           languages: c-cpp
 
       - name: Build naati under CodeQL
-        run: make nginx
+        run: make nginx CC=gcc-14
 
       - uses: github/codeql-action/analyze@v4
         with:
@@ -56,6 +65,7 @@ jobs:
     name: OSSF Scorecard
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       security-events: write
       id-token: write
