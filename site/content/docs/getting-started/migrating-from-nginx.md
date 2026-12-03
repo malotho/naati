@@ -6,7 +6,7 @@ weight: 3
 
 **naati** is designed to replace an existing NGINX 1.x deployment without rewriting `nginx.conf`. Follow this zero-downtime checklist to validate your production config before cutting over traffic.
 
-{{< steps >}}
+{{% steps %}}
 
 ### Pre-Flight Config Validation
 
@@ -55,4 +55,4 @@ Verify:
 
 Roll out across remaining replicas or nodes. Because neither your `nginx.conf` nor your container mounts changed, rolling back at any point is a single image tag revert (`nginx:...`) or package swap.
 
-{{< /steps >}}
+{{% /steps %}}
