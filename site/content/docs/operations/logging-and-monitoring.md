@@ -1,5 +1,6 @@
 ---
 title: Logging & Monitoring
+description: "Configure JSON access logs, UDP syslog shipping, stub_status metrics, and logrotate with SIGUSR1 reopening."
 weight: 3
 ---
 
@@ -49,4 +50,4 @@ server {
 
 ## Log Rotation
 
-The Linux packages install `/etc/logrotate.d/naati`, which rotates logs daily and sends `SIGUSR1` (`naati -s reopen`) so workers seamlessly reopen log file descriptors without restarting.
+The Linux packages install `/etc/logrotate.d/naati`, which rotates logs daily and sends `SIGUSR1` to `/run/naati.pid` and `/run/nginx.pid` so workers seamlessly reopen log file descriptors without restarting.

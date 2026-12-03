@@ -1,5 +1,6 @@
 ---
 title: Architecture
+description: "High-level architecture, security model, and comparison of naati against stock NGINX 1.30.8."
 weight: 6
 ---
 

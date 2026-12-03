@@ -1,5 +1,6 @@
 ---
 title: Operations
+description: "Day-2 operations for naati: systemd units, zero-downtime reloads, performance tuning, structured logging, and troubleshooting."
 weight: 4
 ---
 

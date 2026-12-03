@@ -1,5 +1,6 @@
 ---
 title: Reference
+description: "Concise reference documentation for naati CLI flags, master/worker signals, container environment variables, and source builds."
 weight: 7
 ---
 

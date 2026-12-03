@@ -1,5 +1,6 @@
 ---
 title: Load Balancing & DNS
+description: "Configure weighted round-robin, least_conn, consistent hashing, dynamic DNS resolve and SRV discovery, and sticky sessions."
 weight: 5
 ---
 

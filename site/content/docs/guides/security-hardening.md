@@ -1,5 +1,6 @@
 ---
 title: Security Hardening
+description: "Harden edge traffic in naati with rate limits, per-IP connection caps, strict request timeouts, and auth_request gates."
 weight: 7
 ---
 

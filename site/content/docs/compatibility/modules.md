@@ -1,5 +1,6 @@
 ---
 title: Modules Matrix
+description: "Complete matrix of compiled-in HTTP, TLS, HTTP/2, HTTP/3, stream, and mail modules in naati and out-of-scope features."
 weight: 1
 ---
 

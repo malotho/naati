@@ -1,5 +1,6 @@
 ---
 title: Compatibility
+description: "Exact NGINX 1.x compatibility boundaries for naati: compiled-in modules, directives, variables, and behavioral notes."
 weight: 2
 ---
 

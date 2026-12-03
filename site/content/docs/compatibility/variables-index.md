@@ -1,5 +1,6 @@
 ---
 title: Variables Index
+description: "Built-in HTTP (97) and Stream (59) variables plus dynamic prefix families supported by naati."
 weight: 3
 ---
 

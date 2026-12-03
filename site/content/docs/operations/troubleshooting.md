@@ -1,5 +1,6 @@
 ---
 title: Troubleshooting
+description: "Diagnose common naati configuration errors, rootless port permissions, file descriptor limits, and upstream 502/504 errors."
 weight: 4
 ---
 

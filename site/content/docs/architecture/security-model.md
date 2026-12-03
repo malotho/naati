@@ -1,5 +1,6 @@
 ---
 title: Security Model
+description: "Defense-in-depth security model for naati: memory-safe core, hardened builds, privilege drop, TLS/QUIC isolation, and reporting."
 weight: 2
 ---
 
@@ -9,6 +10,7 @@ Reverse proxies sit directly on the public internet parsing untrusted bytes from
 - **HTTP/1.1**, **HTTP/2 & HPACK**, **QUIC v1 & HTTP/3 / QPACK**, **TLS 1.3 handling**, **PROXY protocol (v1 & v2)**, **DNS resolver responses**, **TLS `ssl_preread`**, **FastCGI / uwsgi / SCGI / memcached**, **mail (SMTP/IMAP/POP3)**, **cache files**, and the **configuration parser** are all written in **[Goose](https://aardappel.github.io/goose/)**, eliminating common C memory-corruption classes across the bulk of the server.
 - Per-worker CSPRNG-seeded keyed hashing protects against hash-flooding DoS; secret comparisons are constant-time; `$request_id` uses CSPRNG bytes; and sensitive TLS/QUIC key material, ticket keys, session buffers, and passphrases are zeroized in memory after use.
 - Strict **SNI/Host `421` and mTLS isolation** is enforced across HTTP/1.1, HTTP/2, HTTP/3, and stream `pass`. TLS 1.2 client-initiated renegotiation is disabled; TLS 1.3 enforces RFC 8446 record and `KeyUpdate` limits; client OCSP verification fails closed; and QUIC enforces 3× anti-amplification along with bounded reassembly and AEAD integrity limits.
+- **Protocol & DoS defenses:** Strict HTTP/1.1 and HTTP/2 request framing and header validation, HTTP/2 flood caps (rapid reset, `CONTINUATION`, `PING`/`SETTINGS`, HPACK dynamic table updates), and bounded DNS, WebDAV, mail, stream, and cache parsing.
 
 ## Hardened Builds & Native Boundary
 - Source and container builds (`Makefile`) compile with stack protector, stack-clash protection, automatic variable zero-initialization, ARM64 PAC/BTI or x86-64 CET, `_FORTIFY_SOURCE=3`, PIE, Full RELRO, and non-executable stack. Pre-built Linux packages (`.deb`/`.rpm`/tarball) compile with stack protector, `_FORTIFY_SOURCE=2`, and PIE.

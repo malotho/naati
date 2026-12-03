@@ -1,5 +1,6 @@
 ---
 title: Environment Variables
+description: "NAATI_* and NGINX_* container environment variables for envsubst config templates and cgroup worker auto-tuning."
 weight: 3
 ---
 
@@ -19,4 +20,4 @@ Only environment variables currently defined in the container are substituted â€
 
 | Variable | Compat Alias | Default | Description |
 |---|---|---|---|
-| `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE` | `NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE` | *(unset)* | Set to `1` to replace `worker_processes auto;` with the container's cgroup v1/v2 CPU quota (clamped between `1` and host `nproc`) |
+| `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE` | `NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE` | *(unset)* | Set to `1` to replace `worker_processes auto;` in `/etc/nginx/nginx.conf` with the container's cgroup v1/v2 CPU quota (clamped between `1` and host `nproc`; requires `/etc/nginx/nginx.conf` to be writable by the container user) |

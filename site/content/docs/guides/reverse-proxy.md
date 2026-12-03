@@ -1,5 +1,6 @@
 ---
 title: Reverse Proxy
+description: "Reverse proxy HTTP/1.1, HTTP/2, WebSockets, and unbuffered streaming uploads with keepalive upstream connection pools."
 weight: 1
 ---
 

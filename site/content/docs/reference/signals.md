@@ -1,5 +1,6 @@
 ---
 title: Process Signals
+description: "Master and worker process signal reference for graceful shutdown, fast stop, zero-downtime reload, and log reopening."
 weight: 2
 ---
 

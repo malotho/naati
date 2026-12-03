@@ -1,5 +1,6 @@
 ---
 title: Migrating from NGINX
+description: "Zero-downtime 5-step checklist to validate nginx.conf, clear cache directories, canary-test, and migrate from NGINX to naati."
 weight: 3
 ---
 

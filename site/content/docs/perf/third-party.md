@@ -1,5 +1,6 @@
 ---
 title: Third-Party Benchmarks
+description: "Status and links for independent third-party benchmark submissions in HttpArena and Web Frameworks Benchmark."
 weight: 2
 ---
 
@@ -12,7 +13,7 @@ This page tracks independent, external benchmark suites run and published by thi
 | Benchmark Suite | Category / Track | Pull Request | Validation Status | Official Results |
 |---|---|---|---|---|
 | **[HttpArena](https://github.com/http-arena/HttpArena)** | `Infrastructure` (reverse proxies & static-file servers) | [PR `#1906`](https://github.com/http-arena/HttpArena/pull/1906) | CI validated (100% green) | Queued for official 64-core AMD Threadripper PRO 3995WX run |
-| **[Web Frameworks Benchmark](https://github.com/the-benchmarker/web-frameworks)** | `goose / naati` (HTTP routing via `zrk`) | [PR `#10507`](https://github.com/the-benchmarker/web-frameworks/pull/10507) | 5/5 CI checks green | Awaiting merge and next automated leaderboard run |
+| **[Web Frameworks Benchmark](https://github.com/the-benchmarker/web-frameworks)** | `goose / naati` (HTTP routing via `zrk`) | [PR `#10507`](https://github.com/the-benchmarker/web-frameworks/pull/10507) | Merged (CI green) | Awaiting next automated leaderboard run |
 
 ---
 
@@ -26,7 +27,7 @@ This page tracks independent, external benchmark suites run and published by thi
   - **HTTP/2:** `baseline-h2`, `static-h2`
   - **HTTP/3 (QUIC):** `baseline-h3`, `static-h3`
 - **Additional Reference Profiles Subscribed:** `json-comp`, `8gbit`, `baseline-h2c`, `json-h2c`
-- **Implementation:** Built from tagged release with a compiled-in Goose HttpArena handler module (`harena.goose`) using Goose's stdlib JSON module (`stdlib/json.goose`), plus **naati**'s native `return`, `gzip`, and `brotli_static` fast paths.
+- **Build:** Built from a tagged release with HttpArena's benchmark routes served via **naati**'s native HTTP, `gzip`, and `brotli_static` support.
 
 Official `http-arena.com` numbers and composite rank will be linked and embedded here as soon as HttpArena publishes the batch containing PR `#1906`.
 
@@ -36,6 +37,6 @@ Official `http-arena.com` numbers and composite rank will be linked and embedded
 
 - **Repository:** [the-benchmarker/web-frameworks](https://github.com/the-benchmarker/web-frameworks)
 - **Submission:** [the-benchmarker/web-frameworks#10507](https://github.com/the-benchmarker/web-frameworks/pull/10507)
-- **Implementation:** Adds the `goose` language definition and `goose/naati` entry (`naati v0.1.1`, portable Clang `-O3 -flto=thin` build, zero-regex compiled handler for `POST /user` and `GET /user/:id` with native fast-path `GET /`).
+- **Build:** Adds the `goose` language definition and `goose/naati` entry (`naati v0.1.1`, portable Clang `-O3 -flto=thin` build) serving the Web Frameworks Benchmark routes.
 
-Official leaderboard results will be linked here once PR `#10507` is merged and included in the next automated benchmark run.
+Official leaderboard results will be linked here once included in the next automated benchmark run.

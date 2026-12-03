@@ -1,9 +1,10 @@
 ---
 title: Directives Index
+description: "Complete searchable reference of all 713 NGINX configuration directives recognized by naati and their valid contexts."
 weight: 2
 ---
 
-Complete index of **714 configuration directives** recognized by **naati**.
+Complete index of **713 configuration directives** recognized by **naati**.
 
 Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any NGINX directive is recognized and which contexts accept it. See [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}}) for directives that restrict specific modes (such as `disable_symlinks off`).
 
@@ -82,12 +83,6 @@ Use the **Search** bar above (`Ctrl+K` / `⌘K`) to instantly check whether any 
 | Directive | Contexts | Form |
 |---|---|---|
 | `ssl_object_cache_inheritable` | main | directive |
-
-### `openssl_module`
-
-| Directive | Contexts | Form |
-|---|---|---|
-| `ssl_engine` | main | directive |
 
 ### `regex_module`
 

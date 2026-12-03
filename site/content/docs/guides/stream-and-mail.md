@@ -1,5 +1,6 @@
 ---
 title: Stream (L4) & Mail
+description: "Configure Layer-4 TCP and UDP stream proxying, TLS SNI ssl_preread routing, and SMTP/IMAP/POP3 mail proxying."
 weight: 6
 ---
 

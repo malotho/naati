@@ -1,5 +1,6 @@
 ---
 title: gRPC Proxying
+description: "Proxy unary and streaming gRPC traffic over h2c and TLS with HTTP/2 keepalive pools and trailer forwarding."
 weight: 3
 ---
 

@@ -1,5 +1,6 @@
 ---
 title: Docker & Kubernetes
+description: "Deploy naati in Docker and Kubernetes with official nginx container layout parity, envsubst templates, and cgroup worker auto-tuning."
 weight: 8
 ---
 
@@ -30,7 +31,9 @@ server {
 }
 ```
 
-## Kubernetes Deployment (Unprivileged + Cgroup Auto-Tune)
+## Kubernetes Deployment (Unprivileged Pod)
+
+Pin a versioned tag such as `ghcr.io/malotho/naati:0.1.5-unprivileged` in production (or `:unprivileged` to track the latest stable release):
 
 ```yaml
 apiVersion: apps/v1
@@ -52,9 +55,6 @@ spec:
           image: ghcr.io/malotho/naati:unprivileged
           ports:
             - containerPort: 8080
-          env:
-            - name: NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE
-              value: "1"
           resources:
             limits:
               cpu: "2"
@@ -73,6 +73,8 @@ spec:
               exec:
                 command: ["/usr/sbin/naati", "-s", "quit"]
 ```
+
+*(Set `worker_processes` explicitly in your ConfigMap for unprivileged pods with CPU limits; `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1` edits `/etc/nginx/nginx.conf` in place and requires write access to that file.)*
 
 {{< callout type="info" >}}
 See [Environment Variables]({{< relref "/docs/reference/environment-variables" >}}) for all `NAATI_*` and `NGINX_*` entrypoint variables.

@@ -1,5 +1,6 @@
 ---
 title: Systemd & Zero-Downtime Reloads
+description: "Manage naati with systemd, run zero-downtime SIGHUP configuration reloads, reopen logs with SIGUSR1, and drain cleanly."
 weight: 1
 ---
 

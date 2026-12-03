@@ -1,5 +1,6 @@
 ---
 title: CLI Flags
+description: "Complete command-line interface reference for naati and the drop-in nginx symlink, including -t, -T, -s, -p, -c, and -g."
 weight: 1
 ---
 

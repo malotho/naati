@@ -1,5 +1,6 @@
 ---
 title: Drop-In Quickstart
+description: "Run naati in 60 seconds with a 1-line Docker swap, Docker Compose, unprivileged Kubernetes pod, or native Linux packages."
 weight: 1
 ---
 
@@ -39,11 +40,12 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./conf.d:/etc/nginx/conf.d:ro
     environment:
       - NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1
 ```
+
+*(Keep `/etc/nginx/nginx.conf` writable when enabling `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1`, or omit the env var if mounting a custom read-only `nginx.conf`.)*
 {{< /tab >}}
 
 {{< tab >}}
@@ -80,11 +82,14 @@ sudo systemctl enable --now nginx
 
 ## Verify & Reload
 
-Both `naati` and the symlinked `nginx` binary accept the exact same flags:
+Confirm the server is answering (port `8080` for Docker / unprivileged pods, or port `80` for Compose / Linux packages), then validate or reload using standard NGINX flags:
 
 ```sh
-naati -t          # validate configuration syntax
-naati -T          # validate and dump full resolved configuration
-naati -s reload   # zero-downtime reload (SIGHUP)
-naati -s quit     # graceful drain and shutdown (SIGQUIT)
+curl -I http://localhost:8080/   # use :80 for Compose or default Linux packages
+naati -t                         # validate configuration syntax
+naati -T                         # validate and dump full resolved configuration
+naati -s reload                  # zero-downtime reload (SIGHUP)
+naati -s quit                    # graceful drain and shutdown (SIGQUIT)
 ```
+
+*(On standalone `.deb`/`.rpm` installs without `naati-nginx-compat`, pass `-c /etc/naati/naati.conf` to `naati -t`, `-T`, and `-s` commands, or use `systemctl reload naati`.)*

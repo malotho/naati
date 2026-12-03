@@ -1,5 +1,6 @@
 ---
 title: Building from Source
+description: "Compile naati from source on Linux with the pinned Goose toolchain, FHS path overrides, and full verification suites."
 weight: 4
 ---
 
@@ -73,8 +74,10 @@ tests/cli/cli.sh
 tests/conf/syntax.sh
 tests/proc/lifecycle.sh
 
-git clone https://github.com/nginx/nginx-tests build/nginx-tests
-NGINX_TESTS_DIR="$PWD/build/nginx-tests" tests/nginx-tests/run.sh build/ref-min/sbin/nginx ref-min 4
-NGINX_TESTS_DIR="$PWD/build/nginx-tests" tests/nginx-tests/run.sh build/sbin/nginx cand 4
+# run.sh automatically clones the pinned nginx-tests revision (third_party/NGINX_TESTS_VERSION)
+tests/nginx-tests/run.sh build/ref-min/sbin/nginx ref-min 4
+tests/nginx-tests/run.sh build/sbin/nginx cand 4
 tests/nginx-tests/compare.sh cand ref-min ref-min
 ```
+
+*(See `.github/workflows/ci.yml` for the CI filter excluding currently unsupported suites such as IPv6 upstream resolution and `disable_symlinks`.)*

@@ -20,6 +20,7 @@ Thank you for your interest in contributing to **naati** ([github.com/malotho/na
 Before opening a pull request, verify your branch passes all build and verification targets:
 
 ```sh
+make goose
 make naati && make debug && make release
 make unit && make test-shm
 tools/build-nginx.sh
@@ -30,7 +31,7 @@ tests/nginx-tests/run.sh build/sbin/nginx cand 4
 tests/nginx-tests/compare.sh cand ref-min ref-min
 ```
 
-*(Pass `ref-1.30.8` as the third argument to `compare.sh` if `build/tests/ref-1.30.8.tsv` has been generated; `compare.sh` writes its local summary to `build/tests/parity.md`. When running `nginx-tests` as `root`, `tests/nginx-tests/run.sh` sets `TEST_NGINX_GLOBALS="user root;"` automatically.)*
+*(See `.github/workflows/ci.yml` for the exact CI exclusion filter covering currently unsupported suites such as IPv6 upstream resolution and `disable_symlinks`. When running `nginx-tests` as `root`, `tests/nginx-tests/run.sh` sets `TEST_NGINX_GLOBALS="user root;"` automatically.)*
 
 ## Community & Discussion
 

@@ -1,5 +1,6 @@
 ---
 title: Getting Started
+description: "Get naati running quickly with Docker, Kubernetes, Linux packages, or a step-by-step zero-downtime NGINX migration."
 weight: 1
 sidebar:
   open: true

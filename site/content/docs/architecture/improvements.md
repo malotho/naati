@@ -1,6 +1,7 @@
 ---
 title: Improvements Over NGINX & Roadmap
-weight: 4
+description: "Feature-by-feature comparison of naati against NGINX 1.30.8 and planned roadmap milestones."
+weight: 3
 ---
 
 This page summarizes what **naati** improves over stock NGINX 1.30.8 and planned areas of future work.
@@ -11,10 +12,10 @@ This page summarizes what **naati** improves over stock NGINX 1.30.8 and planned
 
 | Area | NGINX 1.30.8 | naati |
 |---|---|---|
-| **Memory-safe, compact codebase** | 226,994 lines of C with manual memory management | 62,899 lines (72% fewer lines) in a memory-safe [Goose](https://aardappel.github.io/goose/) core, eliminating common C memory-corruption classes across protocol parsing, routing, caching, and config handling |
+| **Memory-safe, compact codebase** | 226,994 lines of C with manual memory management | 66,097 lines (71% fewer lines) in a memory-safe [Goose](https://aardappel.github.io/goose/) core, eliminating common C memory-corruption classes across protocol parsing, routing, caching, and config handling |
 | **Linux `io_uring` networking** | `epoll`-only network event loop | Native Linux `io_uring` worker backend with automatic `epoll` fallback under restricted kernels or container seccomp profiles |
-| **TLS 1.3 & kTLS** | Standard `libssl` TLS 1.2/1.3 path | TLS 1.2/1.3 backed by OpenSSL 3 with RFC 8446 record-limit and `KeyUpdate` enforcement alongside opt-in Linux kTLS `SSL_sendfile` |
-| **HTTP/3 (QUIC) UDP GSO** | `quic_gso` defaults to `off` | Automatic Linux `UDP_SEGMENT` (UDP GSO) batching with `sendmmsg`/`recvmmsg` fallback |
+| **TLS 1.3 & kTLS** | Standard `libssl` TLS 1.2/1.3 path | TLS 1.2/1.3 backed by OpenSSL 3 with RFC 8446 record-limit and `KeyUpdate` enforcement alongside opt-in Linux kernel TLS (kTLS) sendfile offload |
+| **HTTP/3 (QUIC) UDP GSO** | `quic_gso` defaults to `off` | Automatic Linux UDP GSO batching with batched UDP fallback |
 | **Built-in `brotli_static`** | Requires an external third-party C module (`ngx_brotli`) | Built-in `brotli_static on\|off\|always;` across HTTP/1.1, HTTP/2, and HTTP/3 with RFC 9110 `Accept-Encoding` negotiation and `Vary: Accept-Encoding` |
 | **Lock-free shared memory** | Shared-memory zones protected by cross-process mutexes | Lock-free shared-memory zones with automatic crash recovery across workers |
 | **HTTP/2 upstream keepalive** | Late `RST_STREAM` for a previously finished stream on a reused upstream connection returns `502` | Resilient HTTP/2 upstream connection reuse avoids spurious `502` responses when a late `RST_STREAM` arrives for a completed stream |

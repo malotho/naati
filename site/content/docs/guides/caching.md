@@ -1,5 +1,6 @@
 ---
 title: HTTP Caching
+description: "Configure proxy_cache, fastcgi_cache, uwsgi_cache, and scgi_cache with lock-free shared zones, cache locks, and background updates."
 weight: 4
 ---
 

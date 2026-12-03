@@ -20,11 +20,11 @@
 | Workload | NGINX `1.30.8` (req/s) | `naati v0.1.1` (req/s) | Speedup | Server CPU/req (NGINX → naati) | Notes |
 |---|---:|---:|---:|---:|---|
 | Static 1 KB (realistic, `access_log` on) | 42,230 | **131,533** | **3.11×** | 23.7 µs → **7.6 µs** | Default realistic config |
-| Static 1 KB (tuned, `access_log off`) | 54,173 | **131,140** | **2.42×** | 18.2 µs → **7.6 µs** | `open_file_cache` enabled |
-| Many-URI static (1,000 files) | 43,384 | **83,641** | **1.93×** | 23.1 µs → **12.0 µs** | Multi-URI routing & file cache |
-| HTTP/1.1 Pipelined (depth 16) | 19,041 | **560,495** | **29.44×** | 24.8 µs → **1.8 µs** | Batched `io_uring` pipeline writes |
-| HTTP/2 Static (h2c, `h2load`) | 34,247 | **353,915** | **10.33×** | 29.2 µs → **2.8 µs** | Multiplexed HTTP/2 fast path |
-| TLS 1.3 HTTP/2 (`h2load`) | 36,244 | **283,592** | **7.82×** | 27.5 µs → **3.5 µs** | Pure-Goose TLS 1.3 framing + `libcrypto` AEAD |
+| Static 1 KB (tuned, buffered `access_log`) | 54,173 | **131,140** | **2.42×** | 18.2 µs → **7.6 µs** | Buffered `access_log` + `open_file_cache` (no-op in v0.1.1) |
+| Many-URI static (4,096 files) | 43,384 | **83,641** | **1.93×** | 23.1 µs → **12.0 µs** | Multi-URI routing across 4,096 files |
+| HTTP/1.1 Pipelined (depth 16) | 19,041 | **560,495** | **29.44×** | 24.8 µs → **1.8 µs** | 16-deep HTTP/1.1 pipelining |
+| HTTP/2 Static (h2c, `h2load`) | 34,247 | **353,915** | **10.33×** | 29.2 µs → **2.8 µs** | Multiplexed HTTP/2 |
+| TLS 1.3 HTTP/2 (`h2load`) | 36,244 | **283,592** | **7.82×** | 27.5 µs → **3.5 µs** | TLS 1.3 over HTTP/2 |
 | TLS 1.3 HTTP/1.1 Keepalive | 33,222 | **87,664** | **2.64×** | 30.1 µs → **11.4 µs** | Shared OpenSSL `3.0.13` |
 | HTTP Cache HIT (1 KB, `proxy_cache`) | 39,541 | **87,118** | **2.20×** | 25.2 µs → **11.5 µs** | Lock-free shared-zone cache |
 | HTTP Cache HIT (100 KB, `proxy_cache`) | 28,401 | **29,072** | **1.02×** | 30.7 µs → **27.2 µs** | Loopback bandwidth-bound |
@@ -55,7 +55,7 @@ Identical tuned config on both servers (`access_log off`, `open_file_cache max=1
 | Workload | NGINX `1.30.8` (req/s) | `naati v0.1.1` (req/s) | Speedup |
 |---|---:|---:|---:|
 | Static 1 KB (realistic / tuned) | 40,933 / 52,516 | **120,600 / 116,970** | **2.95× / 2.23×** |
-| Many-URI static (1,000 files) | 41,563 | **77,614** | **1.87×** |
+| Many-URI static (4,096 files) | 41,563 | **77,614** | **1.87×** |
 | HTTP/1.1 Pipelined (depth 16) | 19,048 | **496,977** | **26.09×** |
 | HTTP/2 Static (h2c) / TLS 1.3 HTTP/2 | 34,246 / 35,943 | **328,170 / 292,262** | **9.58× / 8.13×** |
 | TLS 1.3 HTTP/1.1 Keepalive | 32,914 | **92,727** | **2.82×** |
@@ -80,7 +80,7 @@ Executed using **[HttpArena](https://github.com/http-arena/HttpArena)**'s open-s
 | **#4** | **naati** *(PR `#1906`)* | **Goose** | **6,857** | **8,200** | 518,392 | **6,974,876** | 427,403 | 148,961 | 109,272 | 2,035,255 | 134,462 | 803,926 | 41,554 |
 | **#5** | **nginx** *(1.31.4 `-O3`)* | C | **4,489** | **5,188** | 399,331 | 483,364 | 346,156 | 123,443 | 88,435 | 350,002 | 107,255 | 680,243 | 50,822 |
 
-- `naati-tuned` (`v0.1.1`, `make pgo` Clang two-stage PGO + ThinLTO, inline buffered small-POST `/baseline11`, `gzip_static on`, `backlog=65535`) finished **#2 overall**, beating C++ `agensio` (`6,869`) and tuned NGINX `1.31.4` (`4,489`, winning 8/9 profiles; NGINX led `static-h3` at `50.8k` vs `41.8k`), and beating x86-64 Assembly `okena` on all 3 HTTP/1.1 connection profiles (`baseline` +17%, `pipelined` 1.90×, `limited-conn` +4.5%).
+- `naati-tuned` (`v0.1.1`, `make pgo` Clang two-stage PGO + ThinLTO, tuned `/baseline11` profile, `gzip_static on`, `backlog=65535`) finished **#2 overall**, beating C++ `agensio` (`6,869`) and tuned NGINX `1.31.4` (`4,489`, winning 8/9 profiles; NGINX led `static-h3` at `50.8k` vs `41.8k`), and beating x86-64 Assembly `okena` on all 3 HTTP/1.1 connection profiles (`baseline` +17%, `pipelined` 1.90×, `limited-conn` +4.5%).
 - `1,286` of the `1,304`-point gap to `okena` sits in `static-h2` (`-576 pts`) and `static-h3` (`-710 pts`); across the other 7 profiles combined, `naati-tuned` scores `6,319` vs `okena` `6,337`.
 - Self-hosted 6-core bare-metal run (not an official `http-arena.com` 64-core Threadripper run); see full per-profile points and latency breakdown on [docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/).
 
@@ -90,8 +90,8 @@ Executed using **[HttpArena](https://github.com/http-arena/HttpArena)**'s open-s
 
 Independent maintainer-run submissions (official numbers will be linked on [docs/perf/third-party](https://malotho.github.io/naati/docs/perf/third-party/) once published):
 
-- **[HttpArena (`Infrastructure`)](https://github.com/http-arena/HttpArena/pull/1906):** CI validated 100% green, queued for official 64-core AMD Threadripper PRO 3995WX run (`make release` Clang `-O3 -march=native -flto=thin` + compiled-in Goose handler module).
-- **[Web Frameworks Benchmark (`goose/naati`)](https://github.com/the-benchmarker/web-frameworks/pull/10507):** 5/5 CI checks green, awaiting merge and automated `zrk` run.
+- **[HttpArena (`Infrastructure`)](https://github.com/http-arena/HttpArena/pull/1906):** CI validated 100% green, queued for official 64-core AMD Threadripper PRO 3995WX run (`make release` Clang `-O3 -march=native -flto=thin`).
+- **[Web Frameworks Benchmark (`goose/naati`)](https://github.com/the-benchmarker/web-frameworks/pull/10507):** Merged; awaiting next automated `zrk` leaderboard run.
 
 ---
 
@@ -100,7 +100,8 @@ Independent maintainer-run submissions (official numbers will be linked on [docs
 To reproduce Tracks 1 and 2 locally against NGINX `1.30.8` (`build/ref-min/sbin/nginx`, matching `tools/modules.conf`):
 
 ```sh
-# 1. Build reference NGINX 1.30.8 (same module set), naati, and wrk
+# 1. Build pinned Goose compiler, reference NGINX 1.30.8 (same module set), naati, and wrk
+make goose
 tools/build-nginx.sh
 tools/build-nginx-min.sh
 tools/build-wrk.sh
@@ -110,8 +111,11 @@ make release      # Clang/GCC -O3 -march=native -flto (match flags on refmin)
 # 2. Initialize benchmark prefixes under build/bench/ (run once)
 bench/perf/setup.sh
 
-# 3. Interleaved HTTP/1.1, many-URI, proxy, HTTP/2, and cache comparisons
+# 3. Interleaved HTTP/1.1, many-URI, proxy, and HTTP/2 comparisons (CPU 0 vs CPU 1)
 bench/perf/abn.sh 5 6 refmin build/sbin/nginx
+
+# 3b. Pipelining and HTTP cache HIT workloads
+WLS="pipe cache1k cache100k" bench/perf/abn.sh 5 6 refmin build/sbin/nginx
 
 # 4. Single-core TLS 1.3 harness (bench/conf/tls-realistic.conf)
 bench/tls.sh 5 6 refmin build/sbin/nginx

@@ -1,5 +1,6 @@
 ---
 title: Performance & Benchmarks
+description: "Dedicated bare-metal benchmarks against NGINX 1.30.8, self-hosted HttpArena runs, and independent third-party leaderboards."
 weight: 5
 aliases:
   - /docs/architecture/benchmarks/

@@ -37,6 +37,7 @@ my %not_built = (
 my %excluded_dirs = (
     'load_module'  => 1,
     'ssl_ech_file' => 1,
+    'ssl_engine'   => 1,
 );
 
 sub decode_contexts {
@@ -98,6 +99,7 @@ open my $dfh, '>', "$out_dir/directives-index.md" or die "write directives-index
 print $dfh <<"EOF";
 ---
 title: Directives Index
+description: "Complete searchable reference of all $total_dirs NGINX configuration directives recognized by naati and their valid contexts."
 weight: 2
 ---
 
@@ -156,6 +158,7 @@ open my $vfh, '>', "$out_dir/variables-index.md" or die "write variables-index.m
 print $vfh <<"EOF";
 ---
 title: Variables Index
+description: "Built-in HTTP ($http_n) and Stream ($stream_n) variables plus dynamic prefix families supported by naati."
 weight: 3
 ---
 

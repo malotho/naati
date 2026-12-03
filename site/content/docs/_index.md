@@ -1,5 +1,6 @@
 ---
 title: Documentation
+description: "Documentation hub for naati: drop-in NGINX migration, quickstart, guides, compatibility reference, benchmarks, and operations."
 weight: 1
 ---
 
@@ -17,4 +18,5 @@ It runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags (`-t`, 
   {{< card link="operations" title="Operations & Tuning" subtitle="Systemd, zero-downtime reloads, log rotation, tuning, and troubleshooting." icon="cog" >}}
   {{< card link="perf" title="Performance & Benchmarks" subtitle="Bare-metal own-infrastructure benchmarks against NGINX 1.30.8 and third-party submissions." icon="chart-bar" >}}
   {{< card link="architecture" title="Architecture, Improvements & Security" subtitle="System overview, security model, and improvements over NGINX 1.30.8." icon="shield-check" >}}
+  {{< card link="reference" title="CLI, Signals & Build Reference" subtitle="Command-line flags, master/worker signals, container environment variables, and source builds." icon="terminal" >}}
 {{< /cards >}}

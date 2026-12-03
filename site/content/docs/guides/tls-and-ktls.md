@@ -1,9 +1,10 @@
 ---
-title: TLS & kTLS
+title: TLS, HTTP/3 & kTLS
+description: "Configure TLS 1.3, HTTP/2 ALPN, HTTP/3 over QUIC v1, mutual TLS, OCSP stapling, and opt-in Linux kTLS sendfile."
 weight: 2
 ---
 
-**naati** links against **OpenSSL 3** and supports SNI, HTTP/2 ALPN, shared TLS session caches, session tickets, mutual TLS (mTLS), OCSP stapling, upstream TLS verification, and opt-in kernel TLS (kTLS).
+**naati** links against **OpenSSL 3** and supports SNI, HTTP/2 ALPN, HTTP/3 (QUIC v1 with automatic Linux UDP GSO), shared TLS session caches, session tickets, mutual TLS (mTLS), OCSP stapling, upstream TLS verification, and opt-in kernel TLS (kTLS).
 
 ## Modern HTTPS + HTTP/2 Configuration
 
@@ -36,6 +37,33 @@ server {
 }
 ```
 
+## HTTP/3 & QUIC v1
+
+Enable HTTP/3 alongside HTTP/2 on port `443` (UDP + TCP). **naati** enables Linux UDP GSO batching automatically when supported by the kernel and falls back cleanly otherwise:
+
+```nginx
+server {
+    listen 443 ssl reuseport;
+    listen 443 quic reuseport;
+    http2 on;
+    http3 on;
+    quic_retry on;
+    server_name example.com;
+
+    ssl_certificate     /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;  # QUIC enforces TLS 1.3 automatically
+
+    add_header Alt-Svc 'h3=":443"; ma=86400' always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+```
+
+Ensure UDP port `443` is open in your firewall and test with `curl --http3-only -I https://example.com/`.
+
 ## Mutual TLS (mTLS) Client Verification
 
 ```nginx
@@ -60,7 +88,7 @@ server {
 
 ## Opt-In Kernel TLS (kTLS)
 
-When serving large static files over TLS on a Linux kernel with the `tls` ULP module loaded (`sudo modprobe tls`), you can opt into `SSL_sendfile` via OpenSSL `ssl_conf_command`:
+When serving large static files over TLS on a Linux kernel with the `tls` ULP module loaded (`sudo modprobe tls`), you can opt into kernel TLS (kTLS) sendfile offload via OpenSSL `ssl_conf_command`:
 
 ```nginx
 server {
