@@ -12,7 +12,7 @@ This page summarizes what **naati** improves over stock NGINX 1.30.8 and planned
 
 | Area | NGINX 1.30.8 | naati |
 |---|---|---|
-| **Memory-safe, compact codebase** | 226,994 lines of C with manual memory management | 66,097 lines (71% fewer lines) in a memory-safe [Goose](https://aardappel.github.io/goose/) core, eliminating common C memory-corruption classes across protocol parsing, routing, caching, and config handling |
+| **Memory-safe, compact codebase** | 226,994 lines of C with manual memory management | 66,321 lines (71% fewer lines) in a memory-safe [Goose](https://aardappel.github.io/goose/) core, eliminating common C memory-corruption classes across protocol parsing, routing, caching, and config handling |
 | **Linux `io_uring` networking** | `epoll`-only network event loop | Native Linux `io_uring` worker backend with automatic `epoll` fallback under restricted kernels or container seccomp profiles |
 | **TLS 1.3 & kTLS** | Standard `libssl` TLS 1.2/1.3 path | TLS 1.2/1.3 backed by OpenSSL 3 with RFC 8446 record-limit and `KeyUpdate` enforcement alongside opt-in Linux kernel TLS (kTLS) sendfile offload |
 | **HTTP/3 (QUIC) UDP GSO** | `quic_gso` defaults to `off` | Automatic Linux UDP GSO batching with batched UDP fallback |
@@ -23,7 +23,7 @@ This page summarizes what **naati** improves over stock NGINX 1.30.8 and planned
 
 ## Roadmap
 
-1. **Third-Party Benchmark Publication:** Publish official independent results on [HttpArena](https://github.com/http-arena/HttpArena/pull/1906) (`Infrastructure`) and [Web Frameworks Benchmark](https://github.com/the-benchmarker/web-frameworks/pull/10507).
+1. **Continuous Third-Party Benchmark Tracking:** Keep [HttpArena Infrastructure](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) updated with newer releases (improving memory footprint and `Static H/2`) and track [Web Frameworks Benchmark](https://github.com/the-benchmarker/web-frameworks/pull/10507) leaderboard publication.
 2. **IPv6 Upstreams, Resolver & QUIC:** Full IPv6 support for `proxy_pass` / `fastcgi_pass` / stream / mail upstreams, AAAA resolver connections, `ip6.arpa` mail PTR lookups, and IPv6 `listen ... quic`.
 3. **Zero-Downtime Live Binary Upgrade (`SIGUSR2` / `SIGWINCH`):** `.oldbin` pidfile management and inherited listening sockets for in-place binary upgrades, including bidirectional upgrades with NGINX.
 4. **Listen Port Ranges & `disable_symlinks`:** `listen addr:port1-port2` port-range syntax and full `disable_symlinks on|if_not_owner` support (currently fail-closed at `-t`).

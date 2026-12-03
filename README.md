@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://malotho.github.io/naati/">Website</a> ·
   <a href="https://github.com/malotho/naati/releases">Releases</a> ·
+  <a href="https://http-arena.com/#rescale=1&type=infrastructure&tuned=0">HttpArena</a> ·
   <a href="https://discord.gg/NRCjycufmC">Discord</a> ·
   <a href="https://x.com/naatiproxy">X (@naatiproxy)</a> ·
   <a href="LICENSE">Apache-2.0</a> ·
@@ -21,7 +22,7 @@
 
 ---
 
-**naati** runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags, reload signals, and container layouts directly — delivering high Linux performance and memory-safe request handling in **66,097 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines) while matching NGINX wire and log behavior.
+**naati** runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags, reload signals, and container layouts directly — delivering high Linux performance and memory-safe request handling in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines) while matching NGINX wire and log behavior.
 
 Because NGINX 1.x directives are backwards-compatible across releases, **naati** drops into existing NGINX 1.x deployments (1.20–1.30.x) and is continuously verified against the upstream `nginx-tests` suite.
 
@@ -43,7 +44,7 @@ docker run --rm -p 8080:80 \
   ghcr.io/malotho/naati:latest
 ```
 
-Existing `nginx -t` and `nginx -s reload` commands work unchanged. Pin versioned tags (e.g. `:0.1.5`, `:0.1.5-unprivileged`) in production; use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root pods.
+Existing `nginx -t` and `nginx -s reload` commands work unchanged. Pin versioned tags (e.g. `:0.1.6`, `:0.1.6-unprivileged`) in production; use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root pods.
 
 ### Bare Metal / Linux VMs
 
@@ -60,25 +61,27 @@ Download `.deb`, `.rpm`, or pre-built tarballs (with `SHA256SUMS`) from [GitHub 
 
 ## Performance Highlights
 
-**naati** separates dedicated bare-metal **Own Infrastructure** results ([docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/)) from independent **Third-Party Benchmarks** ([docs/perf/third-party](https://malotho.github.io/naati/docs/perf/third-party/)).
+**naati** separates independent **Third-Party Benchmarks** ([docs/perf/third-party](https://malotho.github.io/naati/docs/perf/third-party/)) from dedicated bare-metal **Own Infrastructure** runs ([docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/)).
 
-### Self-Hosted HttpArena Harness (6-Core Bare Metal, 9 Scored Profiles)
+### Third-Party Benchmarks: HttpArena (`Infrastructure`, 64-Core)
 
-Measured on Vultr Bare Metal `vbm-6c-32gb` (Xeon E-2286G, Ubuntu 24.04, Linux `6.17.0-22-generic`, `3c/6t` vs `3c/6t`) using [HttpArena](https://github.com/http-arena/HttpArena)'s `scripts/benchmark.sh`:
+Official independent results on **[http-arena.com](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0)** (AMD Threadripper PRO 3995WX, 64c/128t, Linux `6.17`). **Snapshot `2026-12-03` (`naati v0.1.4`)** — live standings update continuously as new submissions run ([live leaderboard](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) · [`naati` page](https://http-arena.com/frameworks/naati/)):
 
-| Rank | Server | Lang | Raw `/9,000` | `baseline` | `pipelined` | `baseline-h2` | `baseline-h3` |
+| Rank | Server | Lang | Overall | HTTP/1.1 | HTTP/2 | HTTP/3 | Pipelined |
 |---:|---|---|---:|---:|---:|---:|---:|
-| **#1** | **okena** | x86-64 Asm | **8,337** | 515.5k | 3.67M | **2.89M** | **974.8k** |
-| **#2** | **naati-tuned** | **Goose** | **7,033** | **603.8k** | 6.965M | 2.04M | 791.9k |
-| **#3** | **agensio** | C++ | **6,869** | 418.7k | 684.6k | 2.44M | 921.7k |
-| **#4** | **naati** *(PR `#1906`)* | **Goose** | **6,857** | 518.4k | **6.975M** | 2.04M | 803.9k |
-| **#5** | **nginx** *(1.31.4 `-O3`)* | C | **4,489** | 399.3k | 483.4k | 350.0k | 680.2k |
+| **#1** | `okena` | Assembly | **8,630** | **4,630** | **2,000** | **2,000** | 27.12M |
+| **#2** | `agensio` | C++ | **7,280** | 3,808 | 1,757 | 1,715 | 4.96M |
+| **#3** | **`naati`** | **Goose** | **7,239** | **4,625 (#2)** | 1,143 | **1,472 (#3)** | **43.03M (#1)** |
+| **#4** | `nginx` | C | 4,724 | 3,143 | 674 | 907 | 4.04M |
+| **#5** | `fit` | Go | 4,400 | 2,493 | 678 | 1,228 | 8.88M |
 
-`naati-tuned` (`v0.1.1`, Clang PGO) placed **#2 overall** — beating C++ `agensio`, beating tuned NGINX `1.31.4` on 8/9 profiles (**+56.7% composite**; NGINX led `static-h3`), and beating x86-64 Assembly `okena` on all 3 HTTP/1.1 profiles.
+**Highlights (`8` Infrastructure medals):** 🥈 **#2 HTTP/1.1** (`4,625` vs `4,630` Assembly `#1`; **+47%** over NGINX), 🥇 **#1 Pipelined** (`43.03M req/s`, **10.7×** NGINX), 🥉 **#3 Overall** (**+53%** over NGINX, beating NGINX on 8/9 scored profiles; NGINX led `Static H/2` at `799k` vs `611k`), 🥉 **#3 HTTP/3** (**2.03×** NGINX `Static H/3`), and the only Infrastructure server holding **1M concurrent connections** (`CON-1M` & `CON-1M-TLS`). See **[Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/)** for all 10 Infrastructure entries, latency/RAM, and gRPC numbers.
 
-### Matched Bare-Metal Drop-In A/B (`naati v0.1.1` vs NGINX `1.30.8`)
+- **[Web Frameworks Benchmark (`goose/naati`)](https://github.com/the-benchmarker/web-frameworks/pull/10507):** Merged; awaiting next automated leaderboard run.
 
-Dedicated Vultr Bare Metal (`vbm-4c-32gb`, Xeon E3-1270 v6, Linux `6.8.0`, OpenSSL `3.0.13`), matched Clang `18.1.3` `-O3 -march=native -flto=thin`, identical `nginx.conf`, isolated physical cores (medians of 5 interleaved rounds):
+### Own Infrastructure: Matched Bare-Metal A/B (`naati v0.1.1` vs NGINX `1.30.8`)
+
+Dedicated Vultr Bare Metal (`vbm-4c-32gb`, Xeon E3-1270 v6, Linux `6.8.0`, OpenSSL `3.0.13`), matched Clang `18.1.3` `-O3 -march=native -flto=thin`, identical `nginx.conf`, isolated physical cores (medians of 5 rounds):
 
 | Workload | NGINX `1.30.8` | `naati v0.1.1` | Speedup | Notes |
 |---|---:|---:|---:|---|
@@ -92,11 +95,6 @@ Dedicated Vultr Bare Metal (`vbm-4c-32gb`, Xeon E3-1270 v6, Linux `6.8.0`, OpenS
 | HTTP/2 Reverse Proxy (`h2proxy`) | **42,854 req/s** | 36,439 req/s | **0.85×** | NGINX leads (+18% on H2→H1 proxy) |
 
 See [`PERF.md`](PERF.md) and **[Own Infrastructure Benchmarks](https://malotho.github.io/naati/docs/perf/own-infrastructure/)** for all 3 tracks (including matched GCC `-O2`, all 17 workloads, 64 KB p99 latency, RSS, and ties), plus reproduction commands.
-
-### Third-Party Benchmarks
-
-- **[HttpArena (`Infrastructure`)](https://github.com/http-arena/HttpArena/pull/1906):** CI validated 100% green, queued for official 64-core AMD Threadripper PRO 3995WX run.
-- **[Web Frameworks Benchmark (`goose/naati`)](https://github.com/the-benchmarker/web-frameworks/pull/10507):** Merged; awaiting next automated leaderboard run.
 
 ## Build & Verify from Source (Linux)
 
@@ -118,7 +116,7 @@ Full hosted documentation is live at **[malotho.github.io/naati](https://malotho
 |---|---|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | High-level system overview |
 | [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) | Improvements over NGINX 1.30.8 and roadmap |
-| [`PERF.md`](PERF.md) | Full bare-metal benchmarks, third-party submissions, and local harness |
+| [`PERF.md`](PERF.md) | Official HttpArena snapshot, bare-metal A/B suites, and local harness |
 | [`SECURITY.md`](SECURITY.md) | Security policy, defense-in-depth overview, and vulnerability reporting |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution guidelines, Apache-2.0 terms, and verification bar |
 

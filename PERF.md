@@ -82,16 +82,33 @@ Executed using **[HttpArena](https://github.com/http-arena/HttpArena)**'s open-s
 
 - `naati-tuned` (`v0.1.1`, `make pgo` Clang two-stage PGO + ThinLTO, tuned `/baseline11` profile, `gzip_static on`, `backlog=65535`) finished **#2 overall**, beating C++ `agensio` (`6,869`) and tuned NGINX `1.31.4` (`4,489`, winning 8/9 profiles; NGINX led `static-h3` at `50.8k` vs `41.8k`), and beating x86-64 Assembly `okena` on all 3 HTTP/1.1 connection profiles (`baseline` +17%, `pipelined` 1.90×, `limited-conn` +4.5%).
 - `1,286` of the `1,304`-point gap to `okena` sits in `static-h2` (`-576 pts`) and `static-h3` (`-710 pts`); across the other 7 profiles combined, `naati-tuned` scores `6,319` vs `okena` `6,337`.
-- Self-hosted 6-core bare-metal run (not an official `http-arena.com` 64-core Threadripper run); see full per-profile points and latency breakdown on [docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/).
+- Archived self-hosted 6-core bare-metal run from before official publication; see **Third-Party Benchmarks** below for official 64-core Threadripper results and [docs/perf/own-infrastructure](https://malotho.github.io/naati/docs/perf/own-infrastructure/) for full per-profile points and latency details.
 
 ---
 
 ## Third-Party Benchmarks
 
-Independent maintainer-run submissions (official numbers will be linked on [docs/perf/third-party](https://malotho.github.io/naati/docs/perf/third-party/) once published):
+Independent maintainer-run suites published on external hardware (see [docs/perf/third-party](https://malotho.github.io/naati/docs/perf/third-party/) for all 10 Infrastructure entries, per-profile latency/RAM, gRPC, and cross-league links):
 
-- **[HttpArena (`Infrastructure`)](https://github.com/http-arena/HttpArena/pull/1906):** CI validated 100% green, queued for official 64-core AMD Threadripper PRO 3995WX run (`make release` Clang `-O3 -march=native -flto=thin`).
-- **[Web Frameworks Benchmark (`goose/naati`)](https://github.com/the-benchmarker/web-frameworks/pull/10507):** Merged; awaiting next automated `zrk` leaderboard run.
+### HttpArena (`Infrastructure`, 64-Core AMD Threadripper PRO 3995WX)
+
+**Snapshot `2026-12-03` (`naati v0.1.4`, Alpha Round)** — official scores update continuously as new submissions are benchmarked ([live Infrastructure leaderboard](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) · [Overall Infrastructure](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) · [`naati` framework page](https://http-arena.com/frameworks/naati/) · [PR `#1906`](https://github.com/http-arena/HttpArena/pull/1906)):
+
+| Rank | Server | Lang | Overall (`mem=0`) | Overall (`+Mem`) | HTTP/1.1 | HTTP/2 | HTTP/3 | Pipelined |
+|---:|---|---|---:|---:|---:|---:|---:|---:|
+| **#1** | `okena` | Assembly | **8,630** | **11,636** | **4,630** | **2,000** | **2,000** | 27.12M |
+| **#2** | `agensio` | C++ | **7,280** | **10,020** | 3,808 | 1,757 | 1,715 | 4.96M |
+| **#3** | **`naati`** | **Goose** | **7,239** | **7,625** | **4,625 (#2)** | 1,143 (#4) | **1,472 (#3)** | **43.03M (#1)** |
+| **#4** | `nginx` | C | 4,724 | 4,895 | 3,143 | 674 | 907 | 4.04M |
+| **#5** | `fit` | Go | 4,400 | 6,717 | 2,493 | 678 | 1,228 | 8.88M |
+| **#6** | `h2o` | C | 3,807 | 6,639 | 2,637 | 1,170 | — | 4.94M |
+
+- **8 Infrastructure medals:** 🥇 **1 Gold** (`Pipelined` `43.03M req/s`, `10.7×` NGINX), 🥈 **3 Silver** (`HTTP/1.1` `#2` at `4,625` vs `4,630` `#1`, `Baseline` `3.88M`, `JSON TLS` `1.79M`), 🥉 **4 Bronze** (`HTTP/3` `#3` at `1,472`, `Short-lived` `2.64M`, `Baseline H/3` `6.61M`, `Static TLS` `930k`).
+- Beats NGINX on 8 of 9 scored profiles (`Static H/3` `2.03×`, `Baseline H/2` `3.84×`; NGINX led `Static H/2` at `799k` vs `611k`), uses less than half of NGINX's RAM (`1.6 GiB` vs `3.5 GiB` on H/1.1), and is the only Infrastructure server holding `1,000,000` concurrent connections (`CON-1M` & `CON-1M-TLS`).
+
+### Web Frameworks Benchmark (`goose/naati`)
+
+- **[the-benchmarker/web-frameworks#10507](https://github.com/the-benchmarker/web-frameworks/pull/10507):** Merged (CI green); awaiting next automated `zrk` leaderboard run.
 
 ---
 

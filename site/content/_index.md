@@ -36,13 +36,13 @@ layout: hextra-home
   >}}
   {{< hextra/feature-card
     title="Built for Speed"
-    subtitle="Native Linux io_uring, TLS 1.3, QUIC/HTTP/3 with UDP GSO, built-in brotli_static, and LTO/PGO builds. Verified up to 3.1× static, 7.8× TLS HTTP/2, and 29× pipelined over tuned NGINX 1.30.8."
-    link="docs/perf/own-infrastructure"
+    subtitle="Native Linux io_uring, TLS 1.3, QUIC/HTTP/3 with UDP GSO, brotli_static, and LTO/PGO builds. Official HttpArena Infrastructure #2 HTTP/1.1, #1 Pipelined (43M req/s), and #3 Overall."
+    link="docs/perf"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(16, 185, 129, 0.14), hsla(0, 0%, 100%, 0));"
   >}}
   {{< hextra/feature-card
     title="Memory-Safe Core"
-    subtitle="66,097 lines vs 226,994 in NGINX 1.30.8 (71% smaller). Protocol parsers, QUIC/HTTP/3, TLS, hash-flood defenses, and config handling run in a memory-safe Goose core."
+    subtitle="66,321 lines vs 226,994 in NGINX 1.30.8 (71% smaller). Protocol parsers, QUIC/HTTP/3, TLS, hash-flood defenses, and config handling run in a memory-safe Goose core."
     link="docs/architecture/security-model"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(34, 211, 238, 0.13), hsla(0, 0%, 100%, 0));"
   >}}

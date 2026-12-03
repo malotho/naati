@@ -9,8 +9,8 @@ aliases:
 **naati** separates self-hosted bare-metal benchmarks from independent third-party benchmark suites so readers can always tell who ran each measurement, on what hardware, and with which compiler and configuration flags.
 
 {{< cards >}}
-  {{< card link="own-infrastructure" title="Own Infrastructure" subtitle="Dedicated bare-metal Linux benchmarks: matched NGINX 1.30.8 vs naati v0.1.1 A/B suites and self-hosted HttpArena harness runs." icon="server" >}}
-  {{< card link="third-party" title="Third-Party Benchmarks" subtitle="Independent external benchmark submissions and published leaderboards (HttpArena & Web Frameworks Benchmark)." icon="globe-alt" >}}
+  {{< card link="own-infrastructure" title="Own Infrastructure" subtitle="Dedicated bare-metal Linux benchmarks: matched NGINX 1.30.8 vs naati A/B suites and self-hosted harness runs." icon="server" >}}
+  {{< card link="third-party" title="Third-Party Benchmarks" subtitle="Official 64-core HttpArena Infrastructure results (#2 HTTP/1.1, #3 Overall) and Web Frameworks Benchmark status." icon="globe-alt" >}}
 {{< /cards >}}
 
 ## Fair Comparison Principles
