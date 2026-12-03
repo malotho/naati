@@ -1130,11 +1130,9 @@ fn q_closed_find(qc: QConn&, sid: u64) -> i32 {
 }
 
 fn q_closed_record(qc: QConn&, sid: u64, has_fin: bool, fin: u64, rmax: u64, rx_max: u64) {
-    var idx = q_closed_find(qc, sid);
-    if idx < 0 {
-        idx = qc.closed_pos;
-        qc.closed_pos = (qc.closed_pos + 1) & 31;
-    }
+    // Callers only record a stream once (either on GC from q_streams or on never-opened RESET_STREAM).
+    let idx = qc.closed_pos;
+    qc.closed_pos = (idx + 1) & 31;
     qc.closed_st[idx] = QClosedStream { sid: sid, fin: fin, rmax: rmax, rx_max: rx_max, has_fin: has_fin, used: true };
 }
 
@@ -2002,14 +2000,14 @@ fn q_process_frames(qi: i64, li: i64, pt: const u8[:], pa: const u8[24], dgram_l
             if (sid & 1) != 0 { q_close_conn(qi, false, QE_STREAM_STATE); return false; }
             if slen > ((1 as u64) << 62) - off { q_close_conn(qi, false, QE_FINAL_SIZE); return false; }
             let end = off + slen;
-            var si = q_stream_find(qi, sid);
+            let is_uni = (sid & 2) != 0;
+            let snum = (sid >> 2) + 1;
+            let max_seen = if is_uni { q_conns.items[qi].uni_max_seen } else { q_conns.items[qi].bidi_max_seen };
+            var si: i64 = if snum <= max_seen { q_stream_find(qi, sid) } else { -1 };
             if si < 0 {
                 // Check stream limits for client-initiated streams
-                let is_uni = (sid & 2) != 0;
-                let snum = (sid >> 2) + 1;
                 if !is_uni && snum > q_conns.items[qi].loc_max_bidi { q_close_conn(qi, false, QE_STREAM_LIMIT); return false; }
                 if is_uni && snum > q_conns.items[qi].loc_max_uni { q_close_conn(qi, false, QE_STREAM_LIMIT); return false; }
-                let max_seen = if is_uni { q_conns.items[qi].uni_max_seen } else { q_conns.items[qi].bidi_max_seen };
                 if snum <= max_seen {
                     // Stream was already opened and closed/GC'd: check tombstone ring or ignore late/duplicate frame
                     let ti = q_closed_find(q_conns.items[qi], sid);

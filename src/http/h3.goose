@@ -98,6 +98,7 @@ struct H3Stream {
     qpack_blocked: bool = false,
     headers_done: bool = false,
     headers_failed: bool = false,
+    proto_err: bool = false,
     seen_regular: bool = false,
     in_closed: bool = false,
     fin_sent: bool = false,
@@ -148,6 +149,19 @@ struct H3Conn {
     last_bidi_id: i64 = -4,
     processing: i64 = 0,
     st_head: i64 = -1,
+    // 1-slot encoded QPACK dyn-response header cache (avoids 4x table lookups + format per base_h3 request)
+    dc_ins: i64 = -1,
+    dc_del: i64 = -1,
+    dc_pcap: u64 = 0,
+    dc_sec: i64 = -1,
+    dc_blen: i64 = -1,
+    dc_cth: u64 = 0,
+    dc_ric: i64 = 0,
+    dc_st: u8 = 255,
+    dc_len: u8 = 0,
+    dc_buf: u8[64] = [0; 64],
+    dc_ct_len: u8 = 0,
+    dc_ct: u8[32] = [0; 32],
 }
 var h3_conns = slot_pool<H3Conn> {};
 
@@ -177,6 +191,15 @@ var h3f_prev_dropped: i64 = -1;
 var h3f_prev_ric: i64 = 0;
 var h3f_prev_slot: i64 = -1;
 var h3f_prev_frgen: u64 = 0;
+var h3f_prev_dyn: bool = false;
+var h3f_prev_dsrv: i32 = -1;
+var h3f_prev_dloc: i32 = -1;
+var h3f_prev_qpos: i32 = -1;
+var h3f_prev_uri: u8[..256] = [];
+var h3f_prev_ua: u8[..256] = [];
+var h3f_prev_ref: u8[..256] = [];
+var h3e_ct_last: u8[..64] = [];
+var h3e_ct_last_h: u64 = 0;
 
 fn h3_wake(s: i64) {
     if s < 0 || !h3_streams.items[s].live { return; }
@@ -569,7 +592,7 @@ fn h3_create_stream(qi: i64, h: i64, qsi: i64, sid: u64) -> i64 {
     fc.lfam = qc.lfam; fc.laddr = qc.laddr; fc.lport = qc.lport; fc.has_local = true;
     fc.sock = qc.sock; fc.addr = qc.addr; fc.number = qc.number;
     fc.start_ms = qc.start_ms; fc.requests = qc.requests;
-    fc.ssl = qc.ssl; fc.ssl_t0 = qc.ssl_t0; fc.ssl_tc = qc.ssl_tc; fc.ssl_srv = qc.ssl_srv; fc.ssl_re = qc.ssl_re;
+    fc.ssl = qc.ssl; fc.tls_on = qc.ssl != 0; fc.ssl_t0 = qc.ssl_t0; fc.ssl_tc = qc.ssl_tc; fc.ssl_srv = qc.ssl_srv; fc.ssl_re = qc.ssl_re;
 
     var hs: i64 = 0;
     if h3_streams.free_slots.len != 0 { hs = h3_streams.free_slots.pop(); h3_streams.items[hs] = pf_h3s0; }
@@ -671,10 +694,10 @@ fn h3_stream_closed(idx: i64) {
             if c.timedout {
                 q_stream_reset(qi, qsi, H3_GENERAL_PROTOCOL_ERROR);
             } else if !st.fin_sent {
-                q_stream_reset(qi, qsi, if c.err { H3_REQUEST_CANCELLED } else { H3_INTERNAL_ERROR });
+                q_stream_reset(qi, qsi, if st.proto_err { H3_MESSAGE_ERROR } else if c.err { H3_REQUEST_CANCELLED } else { H3_INTERNAL_ERROR });
             }
             if !st.in_closed && qsi >= 0 && q_streams.items[qsi].live && !q_streams.items[qsi].stop_sent {
-                q_stream_stop(qi, qsi, H3_NO_ERROR);
+                q_stream_stop(qi, qsi, if !st.fin_sent && st.proto_err { H3_MESSAGE_ERROR } else { H3_NO_ERROR });
             }
             // Check keepalive_requests / keepalive_time / keepalive_timeout -> GOAWAY (h3_keepalive.t)
             if h >= 0 && h3_conns.items[h].live && !h3_conns.items[h].goaway_sent && c.has_req {
@@ -707,6 +730,7 @@ fn h3_stream_fail(fci: i64, status: i64) {
     let hs = hn_conns.items[fci].h3s;
     if hs >= 0 {
         h3_streams.items[hs].headers_failed = true;
+        if status == 400 { h3_streams.items[hs].proto_err = true; }
         h3_streams.items[hs].skip_data = true;
         if cq(hn_conns.items[fci]).head_len == 0 {
             cq(hn_conns.items[fci]).head_len = h3_streams.items[hs].req_len;
@@ -1111,6 +1135,7 @@ fn h3_body_feed(hs: i64, data: const u8[:], last: bool) -> i64 {
         r.head_len += data.len;
         if r.content_length_n != -1 {
             if st.rb_received > r.content_length_n {
+                st.proto_err = true;
                 h3_req_log(fci, "client intended to send body data larger than declared");
                 return 400;
             }
@@ -1128,6 +1153,7 @@ fn h3_body_feed(hs: i64, data: const u8[:], last: bool) -> i64 {
         var st2 .= h3_streams.items[hs];
         st2.rb_rest = false;
         if r.content_length_n != -1 && r.content_length_n != st2.rb_received {
+            st2.proto_err = true;
             h3_req_log(fci, str("client prematurely closed stream: only ", st2.rb_received, " out of ", r.content_length_n,
                                 " bytes of request body received"));
             return 400;
@@ -1359,20 +1385,43 @@ fn h3_qenc_emit_fr(h: i64, slot: i64, sid: u64, out: u8[>..<]&) {
 }
 
 // Encodes fast_dyn 200 response headers into QPACK field section `out` using per-connection zero-blocking QpEnc.
+// Uses a 1-slot per-connection encoded cache when QpEnc dynamic table state, ht_sec, ct, and blen are unchanged.
 fn h3_qenc_emit_dyn(h: i64, srv_tok: i64, ct: const u8[:], blen: i64, sid: u64, out: u8[>..<]&) {
     var hc .= h3_conns.items[h];
+    let st_b: u8 = if srv_tok == 0 { 0 } else { 1 };
+    var cth: u64 = 0;
+    if ct.len > 0 && ct.len <= 64 && pf_eq(ct, h3e_ct_last[..]) {
+        cth = h3e_ct_last_h;
+    } else if ct.len > 0 {
+        cth = hash_fast(ct);
+        if ct.len <= 64 {
+            h3e_ct_last.clear();
+            h3e_ct_last.append(ct);
+            h3e_ct_last_h = cth;
+        }
+    }
+    if !hc.qenc.draining && hc.dc_len > 0 && hc.dc_ins == hc.qenc.insert_count && hc.dc_del == hc.qenc.deleted
+        && hc.dc_pcap == hc.qenc.peer_cap && hc.dc_sec == ht_sec && hc.dc_blen == blen
+        && hc.dc_st == st_b && hc.dc_cth == cth
+        && (hc.dc_ct_len as i64) == ct.len && (ct.len == 0 || pf_eq(ct, hc.dc_ct[..hc.dc_ct_len]))
+        && (hc.dc_ric == 0 || hc.qenc.in_flight_refs < QPE_MAX_INFLIGHT) {
+        if hc.dc_ric > 0 { qp_enc_track_ref(hc.qenc, sid); }
+        out.clear();
+        out.append(hc.dc_buf[..hc.dc_len]);
+        return;
+    }
     let allow_ins = hc.qenc.cap > 0 && hc.srv_qenc >= 0 && q_streams.items[hc.srv_qenc].live
         && !q_streams.items[hc.srv_qenc].tx_reset && !q_conns.items[hc.qc].closing
         && q_stream_room(hc.qc, hc.srv_qenc) >= 512;
     h3_qenc_tmp.clear();
-    let st_k: u64 = if srv_tok == 0 { 0 } else { 1 };
+    let st_k: u64 = st_b;
     let st_s = if srv_tok == 0 { "nginx" } else { "nginx/1.30.8" };
     var idx_srv = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_SRV, st_k, 92, 6, st_s);
     var idx_date = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_DATE, ht_sec as! u64, 6, 4, ht_http);
     let ct_sidx = if ct.len > 0 { qp_static_ct_idx(ct) } else { -1 };
     var idx_ct: i64 = -1;
     if ct_sidx < 0 && ct.len > 0 && ct.len <= 64 {
-        idx_ct = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_CT, hash_fast(ct), 44, 12, ct);
+        idx_ct = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_CT, cth, 44, 12, ct);
     }
     var cl_buf: u8[..24] = [];
     var idx_cl: i64 = -1;
@@ -1406,6 +1455,22 @@ fn h3_qenc_emit_dyn(h: i64, srv_tok: i64, ct: const u8[:], blen: i64, sid: u64, 
     if blen == 0 { qp_enc_indexed(out, 4); }
     else if idx_cl >= 0 { qp_enc_dyn_ref(out, ric - 1 - idx_cl); }
     else { qp_enc_name_ref(out, 4, cl_buf[..]); }
+    // Only cache once QPACK encoder table has stabilized (no new encoder instructions and dynamic/static refs active when cap > 0).
+    if !hc.qenc.draining && h3_qenc_tmp.len == 0 && out.len > 0 && out.len <= 64 && ct.len <= 32
+        && (hc.qenc.cap == 0 || (idx_srv >= 0 && idx_date >= 0 && (blen == 0 || idx_cl >= 0) && (ct.len == 0 || ct_sidx >= 0 || idx_ct >= 0))) {
+        hc.dc_ins = hc.qenc.insert_count;
+        hc.dc_del = hc.qenc.deleted;
+        hc.dc_pcap = hc.qenc.peer_cap;
+        hc.dc_sec = ht_sec;
+        hc.dc_blen = blen;
+        hc.dc_cth = cth;
+        hc.dc_ric = ric;
+        hc.dc_st = st_b;
+        hc.dc_len = out.len as! u8;
+        pf_copy(hc.dc_buf[..out.len], out[..]);
+        hc.dc_ct_len = ct.len as! u8;
+        if ct.len > 0 { pf_copy(hc.dc_ct[..ct.len], ct); }
+    }
 }
 
 // Helper for zero-alloc QPACK string decoding into fixed scratch dst (no u8[>..<] allocation).
@@ -1517,13 +1582,36 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
     let cur_ic = h3_conns.items[h].qpack.insert_count;
     let cur_dr = h3_conns.items[h].qpack.dropped;
     if h3f_prev_h == h && h3f_prev_qgen == qc0.gen && h3f_prev_ic == cur_ic && h3f_prev_dropped == cur_dr
-        && h3f_prev_slot >= 0 && h3f_prev_frgen == pf_fr_gen && flen <= 64
-        && flen == h3f_prev_raw.len && hb == h3f_prev_raw[..]
-        && pf_fr_meta[h3f_prev_slot & 255].valid {
-        slot = h3f_prev_slot;
-        ric = h3f_prev_ric;
-    } else {
+        && h3f_prev_frgen == pf_fr_gen && flen <= 64
+        && flen == h3f_prev_raw.len && pf_eq(hb, h3f_prev_raw[..]) {
+        if !h3f_prev_dyn && h3f_prev_slot >= 0 && pf_fr_meta[h3f_prev_slot & 255].valid {
+            slot = h3f_prev_slot;
+            ric = h3f_prev_ric;
+        } else if h3f_prev_dyn && h3f_prev_dloc >= 0 {
+            dyn_srv = h3f_prev_dsrv;
+            dyn_loc = h3f_prev_dloc;
+            ric = h3f_prev_ric;
+            let Ld .= hc_locs[dyn_loc];
+            if Ld.ka_timeout == 0 || qc0.requests + 1 >= Ld.ka_requests || (Ld.ka_time > 0 && ht_mono - qc0.start_ms >= Ld.ka_time) {
+                return false;
+            }
+            let uall = h3f_prev_uri[..];
+            let qp: i64 = h3f_prev_qpos;
+            let upath = if qp >= 0 { uall[..qp] } else { uall };
+            let uargs = if qp >= 0 { uall[qp + 1..] } else { uall[0..0] };
+            var dyn_st: i64 = 0;
+            if !hm_fast_dyn(dyn_srv, dyn_loc, M_GET, upath, uargs, upath[0..0], dyn_st, hm_fd_ct, hm_fd_body)
+                || dyn_st != 200 || hm_fd_ct.len == 0 {
+                return false;
+            }
+            is_dyn = true;
+        } else {
+            h3f_prev_h = -1;
+        }
+    }
+    if slot < 0 && !is_dyn {
         h3f_prev_h = -1;
+        h3f_prev_dyn = false;
         var base: i64 = 0;
         var p: i64 = 2;
         if hb[0] != 0 || hb[1] != 0 {
@@ -1686,6 +1774,7 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
             if reg_hdrs > pf_fr_meta[s0].max_headers { return false; }
             if flen <= 64 {
                 h3f_prev_h = h;
+                h3f_prev_dyn = false;
                 h3f_prev_qgen = qc0.gen;
                 h3f_prev_ic = cur_ic;
                 h3f_prev_dropped = cur_dr;
@@ -1696,7 +1785,7 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
                 h3f_prev_raw.append(hb);
             }
         } else if hc_has_fast_dyn {
-            if !h2f_clean_host(h3f_host[..]) { return false; }
+            if !pf_clean_host(h3f_host[..]) { return false; }
             let uall = h3f_uri[..];
             var qpos: i64 = -1;
             for ch, k in uall { if ch == '?' { qpos = k; break; } }
@@ -1715,6 +1804,27 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
             if !hm_fast_dyn(dyn_srv, dyn_loc, M_GET, upath, uargs, upath[0..0], dyn_st, hm_fd_ct, hm_fd_body)
                 || dyn_st != 200 || hm_fd_ct.len == 0 {
                 return false;
+            }
+            if flen <= 64 {
+                h3f_prev_h = h;
+                h3f_prev_dyn = true;
+                h3f_prev_qgen = qc0.gen;
+                h3f_prev_ic = cur_ic;
+                h3f_prev_dropped = cur_dr;
+                h3f_prev_ric = ric;
+                h3f_prev_slot = -1;
+                h3f_prev_dsrv = dyn_srv as! i32;
+                h3f_prev_dloc = dyn_loc as! i32;
+                h3f_prev_qpos = qpos as! i32;
+                h3f_prev_frgen = pf_fr_gen;
+                h3f_prev_raw.clear();
+                h3f_prev_raw.append(hb);
+                h3f_prev_uri.clear();
+                h3f_prev_uri.append(uall);
+                h3f_prev_ua.clear();
+                h3f_prev_ua.append(h3f_ua[..]);
+                h3f_prev_ref.clear();
+                h3f_prev_ref.append(h3f_ref[..]);
             }
             is_dyn = true;
         } else {
@@ -1800,7 +1910,11 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
     if (sid as! i64) > h3_conns.items[h].last_bidi_id { h3_conns.items[h].last_bidi_id = sid as! i64; }
     if st_on { st_add(16, 1); }
     if alog_file >= 0 {
-        hl_access_fast_peer(qc.pfam, qc.peer, qc.peer6, alog_file, h3f_uri[..], blen, h3f_ref[..], h3f_ua[..], " HTTP/3.0\" 200 ");
+        if is_dyn && h3f_prev_h == h && h3f_prev_dyn {
+            hl_access_fast_peer(qc.pfam, qc.peer, qc.peer6, alog_file, h3f_prev_uri[..], blen, h3f_prev_ref[..], h3f_prev_ua[..], " HTTP/3.0\" 200 ");
+        } else {
+            hl_access_fast_peer(qc.pfam, qc.peer, qc.peer6, alog_file, h3f_uri[..], blen, h3f_ref[..], h3f_ua[..], " HTTP/3.0\" 200 ");
+        }
     }
     if !is_inline {
         q_stream_close(qi, qsi);

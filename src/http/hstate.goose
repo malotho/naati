@@ -63,6 +63,7 @@ struct Conn {
     // server chosen by SNI (-1 none) and the regex name that chose it
     ssl: u64 = 0, ssl_t0: i64 = -1, ssl_tc: i64 = -1, ssl_srv: i64 = -1, ssl_re: u64 = 0,   // ssl_tc: the configuration of the context in use
     t13: i32 = -1,                                           // fast TLS 1.3 record layer slot (tls/tio.goose), -1 OpenSSL
+    tls_on: bool = false,                                    // true whenever this connection (or H2/H3 stream) runs over TLS (even after c.ssl is freed post-T13 handoff)
     ssl_hs: bool = false, ssl_plain: bool = false, ssl_rejected: bool = false, ssl_quiet: bool = false,
     ssl_ocspw: bool = false,                                 // the handshake is done, the client certificate check (ssl_ocsp) runs
     h2: i64 = -1,                                            // HTTP/2 connection record (h2_conns), -1 none
@@ -75,6 +76,7 @@ struct Conn {
 
 var hn_conns = slot_pool<Conn> {};
 var hn_reqs = slot_pool<Req> {};
+var ht_ssl_dropped: i64 = 0;
 // Connection generations live beside the pool: alloc_index overwrites the slot (gen included), so the next
 // connection in a slot (a client connection or an HTTP/2 stream) takes its generation from here, and a late event
 // or timer of the previous one, whose token carries the old generation, is dropped.
@@ -376,7 +378,7 @@ fn cn_has_pending(c: Conn&) -> bool {
 }
 // sendfile, or for TLS a file piece read into a buffer and written as records (ngx_ssl_send_chain without kTLS)
 fn cn_sendfile(c: Conn&, ffd: i32, pos: i64, count: i64) -> i64 {
-    if c.ssl == 0 {
+    if !c.tls_on {
         if c.ur_id >= 0 {
             if ur_conn_tx_busy(c.ur_id) { ur_conn_want_tx_wake(c.ur_id); return -E_AGAIN; }
             let n = hio_sendfile(c.fd, ffd, pos, count);

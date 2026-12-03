@@ -29,6 +29,8 @@
 #define UR_FIXED_N    4096U
 
 static int ur_fd = -1;
+static int ur_enter_fd = -1;
+static unsigned ur_enter_flags = 0;
 static int ur_fixed_ok = 0;
 static void *ur_sq_map = MAP_FAILED;
 static size_t ur_sq_map_sz = 0;
@@ -58,6 +60,16 @@ static uint16_t ur_pbuf_tail = 0;
 
 void ur_shutdown(void) {
     ur_pbuf_base = NULL;
+#ifdef IORING_ENTER_REGISTERED_RING
+    if (ur_enter_flags && ur_fd >= 0) {
+        struct io_uring_rsrc_update rfd;
+        memset(&rfd, 0, sizeof rfd);
+        rfd.offset = (uint32_t)ur_enter_fd;
+        syscall(__NR_io_uring_register, ur_fd, IORING_UNREGISTER_RING_FDS, &rfd, 1);
+    }
+#endif
+    ur_enter_fd = -1;
+    ur_enter_flags = 0;
     /* Close the io_uring fd first so the kernel stops accessing registered/mapped rings before munmap. */
     if (ur_fd >= 0) { close(ur_fd); ur_fd = -1; }
     if (ur_pbuf_ring) { munmap(ur_pbuf_ring, ur_pbuf_ring_sz); ur_pbuf_ring = NULL; ur_pbuf_ring_sz = 0; }
@@ -189,6 +201,18 @@ gs_i32 ur_setup(sl_u8 rx_arena) {
         ur_fixed_ok = 1;
     }
 #endif
+    ur_enter_fd = ur_fd;
+    ur_enter_flags = 0;
+#ifdef IORING_ENTER_REGISTERED_RING
+    struct io_uring_rsrc_update rfd;
+    memset(&rfd, 0, sizeof rfd);
+    rfd.offset = -1U;
+    rfd.data = (uint64_t)(unsigned)ur_fd;
+    if (syscall(__NR_io_uring_register, ur_fd, IORING_REGISTER_RING_FDS, &rfd, 1) == 1) {
+        ur_enter_fd = (int)rfd.offset;
+        ur_enter_flags = IORING_ENTER_REGISTERED_RING;
+    }
+#endif
     return 1;
 }
 
@@ -232,7 +256,7 @@ static gs_i32 ur_flush_sq(unsigned flags) {
     for (;;) {
         uint32_t to_submit = ur_sq_local_tail - __atomic_load_n(ur_sq_head, __ATOMIC_ACQUIRE);
         if (to_submit == 0) return 0;
-        long r = syscall(__NR_io_uring_enter, ur_fd, to_submit, 0, flags, NULL, 0);
+        long r = syscall(__NR_io_uring_enter, ur_enter_fd, to_submit, 0, flags | ur_enter_flags, NULL, 0);
         if (r < 0) {
             if (errno == EINTR) continue;
             return -errno;
@@ -444,11 +468,11 @@ gs_i32 ur_submit_wait(sl_UrCqe_g out, gs_i32 timeout_ms) {
         struct io_uring_getevents_arg arg;
         memset(&arg, 0, sizeof arg);
         arg.ts = (uintptr_t)&ts;
-        long er = syscall(__NR_io_uring_enter, ur_fd, to_submit, 1, IORING_ENTER_GETEVENTS | IORING_ENTER_EXT_ARG, &arg, sizeof arg);
+        long er = syscall(__NR_io_uring_enter, ur_enter_fd, to_submit, 1, IORING_ENTER_GETEVENTS | IORING_ENTER_EXT_ARG | ur_enter_flags, &arg, sizeof arg);
         if (er < 0 && errno != EINTR && errno != ETIME) return -errno;
         cq_tail = __atomic_load_n(ur_cq_tail, __ATOMIC_ACQUIRE);
     } else if (to_submit > 0 || avail == 0) {
-        long er = syscall(__NR_io_uring_enter, ur_fd, to_submit, 0, IORING_ENTER_GETEVENTS, NULL, 0);
+        long er = syscall(__NR_io_uring_enter, ur_enter_fd, to_submit, 0, IORING_ENTER_GETEVENTS | ur_enter_flags, NULL, 0);
         if (er < 0 && errno != EINTR && errno != ETIME && errno != EAGAIN && errno != EBUSY) return -errno;
         cq_tail = __atomic_load_n(ur_cq_tail, __ATOMIC_ACQUIRE);
     }

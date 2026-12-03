@@ -67,6 +67,7 @@ fn ht_check(idx: i64) -> i64 {
         if ssl == 0 { hn_close(idx); return -1; }
         tls_13_track(ssl);
         c.ssl = ssl;
+        c.tls_on = true;
         c.ssl_t0 = ti;
         c.ssl_tc = ti;
         c.ssl_hs = true;
@@ -206,10 +207,11 @@ fn ht_handshake(idx: i64) -> i64 {
 fn ht_request_checks(r: Req&) -> i64 {
     var c .= rc_of(r);
     if !hc_addrs[c.addr].ssl && !hc_addrs[c.addr].quic { return 0; }
-    if c.ssl == 0 {
+    if !c.tls_on {
         hl_req_error(r, 7, -1, "client sent plain HTTP request to HTTPS port");
         return 497;
     }
+    if c.ssl == 0 { return 0; }
     let T .= tl_confs[hs_srv_tls(r.srv)];
     if T.verify <= 0 { return 0; }
     var e: u8[>..] = [];
@@ -271,29 +273,49 @@ fn ht_virtual_server(r: Req&, host: const u8[:], best: i64&) -> i64 {
 }
 
 // The handshake (and the client certificate check) is over: HTTP/2 when ALPN chose "h2" (ngx_http_ssl_handshake_handler),
-// else requests. 1: go on reading requests, 0: the connection is HTTP/2 now.
+// else requests. 1: go on reading requests, 0: the connection is HTTP/2 now (or closed on OOM).
 fn ht_handshaked(idx: i64) -> i64 {
     var c .= hn_conns.items[idx];
     c.ssl_hs = false;
     c.rready = true;
-    c.t13 = tl_fast_attach(c.ssl, c.fd, tl_confs[c.ssl_tc].buffer_size);
+    let srv = if c.ssl_srv >= 0 { c.ssl_srv } else { hc_addrs[c.addr].def_srv };
+    var is_h2 = false;
+    if hc_srvs[srv].h2_on || hc_addrs[c.addr].h2 {
+        var p: u8[>..] = [];
+        tls_alpn(c.ssl, p);
+        if p == "h2" { is_h2 = true; }
+    }
+    let old_ssl = c.ssl;
+    let drop_ssl = old_ssl != 0 && c.ssl_re == 0 && hc_addrs[c.addr].ssl_can_drop;
+    let ti = tl_fast_attach(old_ssl, c.fd, tl_confs[c.ssl_tc].buffer_size, drop_ssl);
+    if ti == -2 {
+        tl_conn_done(old_ssl);
+        c.ssl = 0;
+        hn_close(idx);
+        return 0;
+    }
+    c.t13 = ti;
     if c.t13 >= 0 {
         c.ktls = false;
+        if drop_ssl {
+            tl_conn_done(old_ssl);
+            c.ssl = 0;
+            ht_ssl_dropped++;
+            if ht_ssl_dropped >= 16 {
+                ht_ssl_dropped = 0;
+                let _ = trim_memory();
+                io_malloc_trim();
+            }
+        }
         if ur_active && c.fd >= 0 {
             io_epoll_ctl(hn_ep, 2, c.fd, 0, 0);
             ur_conn_attach(idx, c.gen, c.fd);
             c.ur_id = idx as i32;
-            ur_conn_promote_fixed(c.ur_id);
             tl_fast_set_ur(c.t13, c.ur_id);
         }
     }
     else { tls_13_untrack(c.ssl); }
-    let srv = if c.ssl_srv >= 0 { c.ssl_srv } else { hc_addrs[c.addr].def_srv };
-    if hc_srvs[srv].h2_on || hc_addrs[c.addr].h2 {
-        var p: u8[>..] = [];
-        tls_alpn(c.ssl, p);
-        if p == "h2" { h2_init(idx); return 0; }
-    }
+    if is_h2 { h2_init(idx); return 0; }
     return 1;
 }
 

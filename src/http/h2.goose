@@ -48,6 +48,12 @@ let H2_DEFAULT_FRAME_SIZE: i64 = 16384;
 let H2_MAX_FRAME_SIZE: i64 = 16777215;
 let H2_LOCAL_MAX_FRAME_SIZE: i64 = 131072;
 let H2_INT_OCTETS = 4;
+
+// Header/CONTINUATION frame size cap: 16 KiB (RFC 9113 default) under default large_client_header_buffers (<=16k),
+// rising to H2_LOCAL_MAX_FRAME_SIZE (128 KiB) when the server explicitly raises large_client_header_buffers > 16k.
+inline fn h2_max_hdr_frame_size(S: HSrv&) -> i64 {
+    return if S.large_size > 16384 { H2_LOCAL_MAX_FRAME_SIZE } else { 16384 };
+}
 let H2_STATE_BUFFER_SIZE = 16;
 
 let F_DATA = 0;
@@ -142,7 +148,7 @@ struct H2Stream {
     ck_off: i64 = 0, ck_cap: i64 = 0, ck_len: i64 = 0, ck_n: i64 = 0,   // cookie values joined with "; "
     initialized: bool = false, waiting: bool = false, blocked: bool = false, exhausted: bool = false,
     in_closed: bool = false, out_closed: bool = false, rst_sent: bool = false, no_flow_control: bool = false,
-    skip_data: bool = false, seen_regular: bool = false, pending_run: bool = false,
+    skip_data: bool = false, seen_regular: bool = false, pending_run: bool = false, proto_err: bool = false,
     body_wait: bool = false, body_wait_tried: bool = false, bw_unarmed: bool = false,
     fin_q: bool = false,                    // the frame with END_STREAM is queued
     fin_sep: bool = false,                  // END_STREAM goes in a frame of its own (an unbuffered upstream response)
@@ -567,7 +573,9 @@ fn h2f_out_flush(h: i64) {
     h2_conns.items[h].out = f;
     h2_conns.items[h].out_blk_prev = -1;
     h2_conns.items[h].wblocked = true;
-    if cc.ur_id >= 0 { ur_conn_want_tx_wake(cc.ur_id); }
+    if cc.ur_id >= 0 {
+        if cc.t13 >= 0 { ur_conn_arm_pollout(cc.ur_id); } else { ur_conn_want_tx_wake(cc.ur_id); }
+    }
 }
 
 // ngx_http_v2_queue_frame: ahead of newer frames of lower priority, never ahead of blocked or control frames.
@@ -722,7 +730,7 @@ fn h2_send_output_queue(h: i64) -> i64 {
             n = cn_writev3(cc, hn_mem.items[f0.off + f0.pos..f0.off + f0.len],
                                hn_mem.items[f1.off + f1.pos..f1.off + f1.len],
                                hn_mem.items[f2.off + f2.pos..f2.off + f2.len]);
-        } else if cc.ur_id >= 0 && cc.ssl == 0 {
+        } else if cc.ur_id >= 0 && !cc.tls_on {
             // Direct zero-copy gather from hn_mem frames straight into Goose's ur_tx_arena (skips h2_scratch copy).
             let f0 .= h2_frames.items[h2_order[i]];
             var slot: i32 = -1;
@@ -749,7 +757,7 @@ fn h2_send_output_queue(h: i64) -> i64 {
                 want = written;
                 n = written;
             }
-        } else if cc.ssl != 0 && (h2_frames.items[h2_order[i]].len - h2_frames.items[h2_order[i]].pos) >= 16384 {
+        } else if cc.tls_on && (h2_frames.items[h2_order[i]].len - h2_frames.items[h2_order[i]].pos) >= 16384 {
             // Large queued TLS frame (>= 1 full 16 KiB TLS record): seal directly without h2_scratch copy.
             let fr .= h2_frames.items[h2_order[i]];
             want = fr.len - fr.pos;
@@ -769,7 +777,7 @@ fn h2_send_output_queue(h: i64) -> i64 {
         if n < 0 {
             if -n == E_AGAIN {
                 // (a one-byte TLS record piece may be held with nothing reported: the first frame stays first)
-                if cc.ssl != 0 && h2_order[i] >= 0 { h2_frames.items[h2_order[i]].blocked = true; }
+                if cc.tls_on && h2_order[i] >= 0 { h2_frames.items[h2_order[i]].blocked = true; }
                 again = true;
                 break;
             }
@@ -787,7 +795,7 @@ fn h2_send_output_queue(h: i64) -> i64 {
         }
         // a short write that ends on a frame boundary: the next frame starts the retry (a TLS write may hold its
         // first byte), so it is blocked too and nothing is linked in front of it
-        if short && cc.ssl != 0 && i >= 0 && h2_order[i] >= 0 { h2_frames.items[h2_order[i]].blocked = true; again = true; }
+        if short && cc.tls_on && i >= 0 && h2_order[i] >= 0 { h2_frames.items[h2_order[i]].blocked = true; again = true; }
         if again { break; }
     }
     // relink what is left, newest first (h2_order[0] is the newest)
@@ -812,7 +820,9 @@ fn h2_send_output_queue(h: i64) -> i64 {
     var c2 .= h2_conns.items[h];
     if head >= 0 {
         c2.wblocked = true;
-        if cc.ur_id >= 0 { ur_conn_want_tx_wake(cc.ur_id); }
+        if cc.ur_id >= 0 {
+            if cc.t13 >= 0 { ur_conn_arm_pollout(cc.ur_id); } else { ur_conn_want_tx_wake(cc.ur_id); }
+        }
         let L .= h2_loc(h);
         c2.tkind = T_WRITE;
         hn_timer(h2_tcp(h), c2.conn, L.send_timeout);
@@ -1057,27 +1067,41 @@ const H2E_DIGITS = "000102030405060708091011121314151617181920212223242526272829
 var h2e_ct_last: u8[..64] = [];
 var h2e_ct_last_h: u64 = 0;
 
+inline fn h2_ct_hash_cached(ct: const u8[:]) -> u64 {
+    if ct.len > 0 && ct.len <= 64 && pf_eq(ct, h2e_ct_last[..]) {
+        return h2e_ct_last_h;
+    }
+    let cth = hash_fast(ct);
+    if ct.len > 0 && ct.len <= 64 {
+        h2e_ct_last.clear();
+        h2e_ct_last.append(ct);
+        h2e_ct_last_h = cth;
+    }
+    return cth;
+}
+
 // Encodes compact per-connection HPACK response headers for a fast_dyn 200 response using H2Enc.
+// Uses a 1-slot per-connection encoded cache when dynamic table state, ht_sec, ct, and blen match.
 fn h2_enc_emit_dyn(h: i64, srv_tok: i64, ct: const u8[:], blen: i64, out: u8[>..<]&) {
+    var e .= h2_encs[h];
+    let st_b: u8 = if srv_tok == 0 { 0 } else { 1 };
+    let cth = h2_ct_hash_cached(ct);
+    if !e.pending_upd && e.dc_len > 0 && e.dc_added == e.added && e.dc_del == e.deleted
+        && e.dc_sec == ht_sec && e.dc_blen == blen && e.dc_st == st_b && e.dc_cth == cth
+        && (e.dc_ct_len as i64) == ct.len && pf_eq(ct, e.dc_ct[..e.dc_ct_len]) {
+        out.clear();
+        out.append(e.dc_buf[..e.dc_len]);
+        return;
+    }
+    let had_upd = e.pending_upd;
+    let added0 = e.added;
     out.clear();
     h2_enc_begin(h, out);
-    var e .= h2_encs[h];
     out.push(136);   // :status 200
-    let st_k: u64 = if srv_tok == 0 { 0 } else { 1 };
+    let st_k: u64 = st_b;
     let st_s = if srv_tok == 0 { "nginx" } else { "nginx/1.30.8" };
     h2_enc_hdr(e, out, H2E_SRV, st_k, 54, 6, st_s, true);
     h2_enc_hdr(e, out, H2E_DATE, ht_sec as! u64, 33, 4, ht_http, true);
-    var cth: u64 = 0;
-    if ct.len > 0 && ct.len <= 64 && ct == h2e_ct_last[..] {
-        cth = h2e_ct_last_h;
-    } else {
-        cth = hash_fast(ct);
-        if ct.len > 0 && ct.len <= 64 {
-            h2e_ct_last.clear();
-            h2e_ct_last.append(ct);
-            h2e_ct_last_h = cth;
-        }
-    }
     h2_enc_hdr(e, out, H2E_CT, cth, 31, 12, ct, ct.len <= 64);
     if blen >= 0 && blen < 10 {
         let p = blen * 2 + 1;
@@ -1089,6 +1113,19 @@ fn h2_enc_emit_dyn(h: i64, srv_tok: i64, ct: const u8[:], blen: i64, out: u8[>..
         h2_tmpv.clear();
         format(h2_tmpv, blen);
         h2_enc_cl(e, out, blen, h2_tmpv[..]);
+    }
+    // Only cache pure non-mutating header blocks (zero dynamic-table insertions & no 0x20 size update prefix).
+    if !had_upd && e.added == added0 && !e.pending_upd && out.len > 0 && out.len <= 32 && ct.len > 0 && ct.len <= 32 {
+        e.dc_added = e.added;
+        e.dc_del = e.deleted;
+        e.dc_sec = ht_sec;
+        e.dc_blen = blen;
+        e.dc_cth = cth;
+        e.dc_st = st_b;
+        e.dc_len = out.len as! u8;
+        pf_copy(e.dc_buf[..out.len], out[..]);
+        e.dc_ct_len = ct.len as! u8;
+        pf_copy(e.dc_ct[..ct.len], ct);
     }
 }
 
@@ -1207,7 +1244,7 @@ fn h2_header_filter(r: Req&) {
     if r.o_loc >= 0 && ohs(r)[r.o_loc].on && ohs(r)[r.o_loc].val.len > 0 {
         if oh_val(r, r.o_loc)[0] == '/' && L.absolute_redirect {
             var loc: u8[>..<] = [];
-            let is_ssl = rc_of(r).ssl != 0;
+            let is_ssl = rc_of(r).tls_on;
             loc.append(if is_ssl { "https://" } else { "http://" });
             if L.server_name_in_redirect { loc.append(hs(hc_srvs[r.srv].name)); }
             else if r.host.len > 0 { loc.append(rq_s(r, r.host)); }
@@ -1515,7 +1552,7 @@ fn h2_s_head(h: i64, pos: i64, end: i64) -> i64 {
     c.sid = h2_u32(h2_rbuf, pos + 5) & 0x7fffffff;
     let typ = head & 0xff;
     let p = pos + 9;
-    if c.length > H2_LOCAL_MAX_FRAME_SIZE {
+    if c.length > H2_LOCAL_MAX_FRAME_SIZE || ((typ == 1 || typ == 9) && c.length > h2_max_hdr_frame_size(h2_srv(h))) {
         h2_log(h, str("client sent frame with length ", c.length, " exceeding max frame size"));
         return h2_conn_error(h, H2_SIZE_ERROR);
     }
@@ -1800,7 +1837,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     let L0 .= h2_loc(h);
     let tcp0 .= h2_tcp(h);
     if L0.ka_timeout == 0 || tcp0.requests + 1 >= L0.ka_requests || ht_mono - tcp0.start_ms > L0.ka_time { return -1; }
-    let is_tls = tcp0.ssl != 0;
+    let is_tls = tcp0.tls_on;
     let fend = pos0 + flen;
     if pos0 < 0 || fend < pos0 || fend > h2_rbuf.len { return -1; }
     let hb = h2_rbuf[pos0..fend];
@@ -1813,7 +1850,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     var staged_bytes: i64 = 0;
     // Ultra-fast burst-repeat check: identical non-mutating HPACK payload within the same h2_read_handler pass.
     // For fast_dyn hits, skips redundant HPACK/route parsing ONLY and still invokes hm_fast_dyn live per request.
-    if h2f_prev_h == h && h2f_prev_frgen == pf_fr_gen && flen <= 64 && flen == h2f_prev_raw.len && hb == h2f_prev_raw[..] {
+    if h2f_prev_h == h && h2f_prev_frgen == pf_fr_gen && flen <= 64 && flen == h2f_prev_raw.len && pf_eq(hb, h2f_prev_raw[..]) {
         if !h2f_prev_dyn && h2f_prev_slot >= 0 && pf_fr_meta[h2f_prev_slot & 255].valid {
             slot = h2f_prev_slot;
         } else if h2f_prev_dyn && h2f_prev_dloc >= 0 {
@@ -2025,7 +2062,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
                 h2f_prev_raw.append(hb);
             }
         } else if hc_has_fast_dyn {
-            if !h2f_clean_host(h2f_host[..]) { return -1; }
+            if !pf_clean_host(h2f_host[..]) { return -1; }
             let uall = h2f_uri[..];
             var qpos: i64 = -1;
             for ch, k in uall { if ch == '?' { qpos = k; break; } }
@@ -2251,6 +2288,113 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
     return fend;
 }
 
+// Tight burst loop for consecutive identical fast_dyn GET HEADERS frames already sitting in h2_rbuf.
+// Keeps h2_fast_headers compact while bypassing per-frame dispatch/HPACK/header-encode overhead on multiplexed bursts.
+// Still invokes hm_fast_dyn live for every stream and enforces all RFC 9113 flow-control/keepalive/stream limits.
+fn h2_fast_dyn_burst(h: i64, pos0: i64, end: i64) -> i64 {
+    var p = pos0;
+    let rlen = h2f_prev_raw.len;
+    let step = 9 + rlen;
+    if rlen <= 0 || rlen > 64 || end - p < step { return p; }
+    let dsrv: i64 = h2f_prev_dsrv;
+    let dloc: i64 = h2f_prev_dloc;
+    if dloc < 0 || h2f_out_h != h { return p; }
+    let e .= h2_encs[h];
+    let Ld .= hc_locs[dloc];
+    let st_b: u8 = if Ld.server_tokens == 0 { 0 } else { 1 };
+    if e.pending_upd || e.dc_len == 0 || e.dc_ct_len == 0 || e.dc_added != e.added || e.dc_del != e.deleted
+        || e.dc_sec != ht_sec || e.dc_st != st_b || !Ld.alog_off {
+        return p;
+    }
+    let S .= h2_srv(h);
+    let max_new = 2 * S.h2_streams;
+    let c0 .= h2_conns.items[h];
+    if c0.goaway || c0.out >= 0 || c0.processing >= S.h2_streams { return p; }
+    let fsz = c0.frame_size;
+    let dfs = if Ld.h2_chunk < fsz { Ld.h2_chunk } else { fsz };
+    let hp_len: i64 = e.dc_len;
+    let dc_blen = e.dc_blen;
+    let dc_ct_len: i64 = e.dc_ct_len;
+    if dfs <= 0 || dc_blen <= 0 || dc_blen > dfs || dc_blen > c0.init_window { return p; }
+    let tcp0 .= h2_tcp(h);
+    if !tcp0.tls_on && tcp0.ur_id >= 0 && h2f_out_len == 0 { return p; }
+    let L0 .= h2_loc(h);
+    if L0.ka_timeout == 0 || Ld.ka_timeout == 0 || ht_mono - tcp0.start_ms > L0.ka_time || ht_mono - tcp0.start_ms > Ld.ka_time { return p; }
+    let ka_max = if L0.ka_requests < Ld.ka_requests { L0.ka_requests } else { Ld.ka_requests };
+    let uall = h2f_prev_uri[..];
+    let qp: i64 = h2f_prev_qpos;
+    let upath = if qp >= 0 { uall[..qp] } else { uall };
+    let uargs = if qp >= 0 { uall[qp + 1..] } else { uall[0..0] };
+    let wire_one = 18 + hp_len + dc_blen;
+    var last_sid = c0.last_sid;
+    var new_st = c0.new_streams;
+    var swin = c0.send_window;
+    var reqs = tcp0.requests;
+    var added_wire: i64 = 0;
+    var added_pl: i64 = 0;
+    var added_n: i64 = 0;
+    while p + step <= end {
+        let head = h2_u32(h2_rbuf, p);
+        if (head & 0xff) != 1 || (head >> 8) != rlen || h2_rbuf[p + 4] != (FL_END_STREAM | FL_END_HEADERS) { break; }
+        let sid = h2_u32(h2_rbuf, p + 5) & 0x7fffffff;
+        if sid <= last_sid || (sid & 1) == 0 { break; }
+        if !pf_eq(h2_rbuf[p + 9..p + step], h2f_prev_raw[..]) { break; }
+        if new_st >= max_new || reqs + 1 >= ka_max || swin < dc_blen { break; }
+        var dyn_st: i64 = 0;
+        if !hm_fast_dyn(dsrv, dloc, M_GET, upath, uargs, upath[0..0], dyn_st, hm_fd_ct, hm_fd_body)
+            || dyn_st != 200 || hm_fd_body.len != dc_blen
+            || hm_fd_ct.len != dc_ct_len || !pf_eq(hm_fd_ct[..], e.dc_ct[..dc_ct_len]) {
+            break;
+        }
+        if h2f_out_len + wire_one > 65536 {
+            // Commit accumulated counters before flushing so connection state stays exact on write error/block.
+            var cf .= h2_conns.items[h];
+            cf.last_sid = last_sid;
+            cf.new_streams = new_st;
+            cf.priority_limit += added_n * S.h2_streams;
+            cf.send_window = swin;
+            cf.total_bytes += added_wire;
+            cf.payload_bytes += added_pl;
+            h2_tcp(h).requests = reqs;
+            if st_on && added_n > 0 { st_add(16, added_n); }
+            added_wire = 0; added_pl = 0; added_n = 0;
+            h2f_out_flush(h);
+            if !h2_conns.items[h].live || h2_tcp(h).err || h2_conns.items[h].out >= 0 { return p; }
+        }
+        if h2f_out.len < h2f_out_len + wire_one { h2f_out_ensure(h2f_out_len + wire_one); }
+        h2f_out_h = h;
+        var wp = h2f_out_len;
+        h2_write_fhead(h2f_out[wp..wp + 9], hp_len, F_HEADERS, FL_END_HEADERS, sid);
+        wp += 9;
+        pf_copy(h2f_out[wp..wp + hp_len], e.dc_buf[..hp_len]);
+        wp += hp_len;
+        h2_write_fhead(h2f_out[wp..wp + 9], dc_blen, F_DATA, FL_END_STREAM, sid);
+        wp += 9;
+        pf_copy(h2f_out[wp..wp + dc_blen], hm_fd_body[..dc_blen]);
+        h2f_out_len = wp + dc_blen;
+        last_sid = sid;
+        new_st++;
+        swin -= dc_blen;
+        reqs++;
+        added_wire += wire_one;
+        added_pl += rlen + hp_len + dc_blen;
+        added_n++;
+        p += step;
+    }
+    if added_n > 0 {
+        var c .= h2_conns.items[h];
+        c.last_sid = last_sid;
+        c.new_streams = new_st;
+        c.priority_limit += added_n * S.h2_streams;
+        c.send_window = swin;
+        c.total_bytes += added_wire;
+        c.payload_bytes += added_pl;
+        h2_tcp(h).requests = reqs;
+        if st_on { st_add(16, added_n); }
+    }
+    return p;
+}
+
 fn h2_s_headers(h: i64, pos0: i64, end: i64) -> i64 {
     if (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting {
         let fp = h2_fast_headers(h, pos0, end);
@@ -2331,7 +2475,7 @@ fn h2_s_headers_slow(h: i64, pos0: i64, end: i64) -> i64 {
                 c.skip_len = 0;
                 return h2_s_header_block(h, pos, end);
             }
-        } else if tnode >= 0 && h2_nodes.items[tnode].srv_rst {
+        } else if tnode >= 0 && h2_nodes.items[tnode].srv_rst && (c.flags & FL_END_STREAM) != 0 {
             // RFC 9113 §5.1: ignore late in-flight trailer HEADERS after server sent RST_STREAM (keep HPACK synced).
             let S .= h2_srv(h);
             c.stream = -1;
@@ -2786,7 +2930,7 @@ fn h2_handle_continuation(h: i64, pos0: i64, end: i64, handler: i64) -> i64 {
     let src = pos;
     pos += 9;
     let clen = head >> 8;
-    if clen > H2_LOCAL_MAX_FRAME_SIZE {
+    if clen > h2_max_hdr_frame_size(h2_srv(h)) {
         h2_log(h, str("client sent CONTINUATION frame with length ", clen, " exceeding max frame size"));
         return h2_conn_error(h, H2_SIZE_ERROR);
     }
@@ -3097,7 +3241,7 @@ fn h2_create_stream(h: i64) -> i64 {
     fc.sock = t.sock; fc.addr = t.addr; fc.number = t.number; fc.start_ms = t.start_ms; fc.requests = t.requests;
     fc.pp_done = t.pp_done; fc.pp_have = t.pp_have; fc.pb_off = t.pb_off; fc.pb_cap = t.pb_cap;
     fc.pp_sl = t.pp_sl; fc.pp_dl = t.pp_dl; fc.pp_tl = t.pp_tl; fc.pp_sport = t.pp_sport; fc.pp_dport = t.pp_dport;
-    fc.ssl = t.ssl; fc.ssl_t0 = t.ssl_t0; fc.ssl_tc = t.ssl_tc; fc.ssl_srv = t.ssl_srv; fc.ssl_re = t.ssl_re;
+    fc.ssl = t.ssl; fc.tls_on = t.tls_on; fc.ssl_t0 = t.ssl_t0; fc.ssl_tc = t.ssl_tc; fc.ssl_srv = t.ssl_srv; fc.ssl_re = t.ssl_re;
     var s: i64 = 0;   // the default value, one copy; the generation comes from beside the pool
     if h2_streams.free_slots.len != 0 { s = h2_streams.free_slots.pop(); h2_streams.items[s] = pf_h2s0; }
     else { s = h2_streams.items.len; h2_streams.items.push(pf_h2s0); }
@@ -3172,6 +3316,7 @@ fn h2_head_text(fc: Conn&, t: const u8[:]) {
 // The request fails with a status before it runs (ngx_http_finalize_request from header processing).
 fn h2_stream_fail(fci: i64, status: i64) {
     let s = hn_conns.items[fci].h2s;
+    if s >= 0 && status == 400 { h2_streams.items[s].proto_err = true; }
     // $request_length: the header block so far (stream->request->request_length = h2c->state.length)
     if s >= 0 && cq(hn_conns.items[fci]).head_len == 0 { cq(hn_conns.items[fci]).head_len = h2_streams.items[s].req_len; }
     hn_conns.items[fci].st = CS_READ;
@@ -3763,6 +3908,7 @@ fn h2_body_feed(s: i64, data: const u8[:], last: bool) -> i64 {
         r.head_len += data.len;
         if r.content_length_n != -1 {
             if st.rb_received > r.content_length_n {
+                st.proto_err = true;
                 h2_req_log(fci, "client intended to send body data larger than declared");
                 return 400;
             }
@@ -3780,6 +3926,7 @@ fn h2_body_feed(s: i64, data: const u8[:], last: bool) -> i64 {
         var st2 .= h2_streams.items[s];
         st2.rb_rest = false;
         if r.content_length_n != -1 && r.content_length_n != st2.rb_received {
+            st2.proto_err = true;
             h2_req_log(fci, str("client prematurely closed stream: only ", st2.rb_received, " out of ", r.content_length_n,
                                 " bytes of request body received"));
             return 400;
@@ -4054,7 +4201,7 @@ fn h2_stream_closed(idx: i64) {
     let st = h2_streams.items[s];
     if !st.rst_sent && !h2_tcp(h).err {
         var status: i64 = -1;
-        if !st.fin_q { status = if c.timedout { H2_PROTOCOL_ERROR } else { H2_INTERNAL_ERROR }; }
+        if !st.fin_q { status = if c.timedout || st.proto_err { H2_PROTOCOL_ERROR } else { H2_INTERNAL_ERROR }; }
         else if !st.in_closed { status = H2_NO_ERROR; }
         if status >= 0 {
             if st.node >= 0 { h2_nodes.items[st.node].srv_rst = true; }
@@ -4107,7 +4254,7 @@ fn h2_init(idx: i64) {
     c.h2 = h;
     c.st = CS_H2;
     if !c.nodelay && c.pfam != 1 && c.fd >= 0 { c.nodelay = true; hio_nodelay(c.fd); }
-    if c.ur_id >= 0 { ur_conn_promote_fixed(c.ur_id); }
+    if !c.tls_on && c.ur_id >= 0 { ur_conn_promote_fixed(c.ur_id); }
     st_class(c, 0);
     if h2_rbuf.len != hc_h2_recv { h2_rbuf.resize(hc_h2_recv, 0); }
     h2_send_settings(h);
@@ -4170,7 +4317,7 @@ fn h2_read_handler(h: i64) {
                 let head = h2_u32(h2_rbuf, p);
                 let typ = head & 0xff;
                 let flen = head >> 8;
-                if typ == 1 && flen <= H2_LOCAL_MAX_FRAME_SIZE && (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting {
+                if typ == 1 && flen <= h2_max_hdr_frame_size(h2_srv(h)) && (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting {
                     var c1 .= h2_conns.items[h];
                     c1.length = flen;
                     c1.flags = h2_rbuf[p + 4] as i64;
@@ -4178,6 +4325,11 @@ fn h2_read_handler(h: i64) {
                     let fp = h2_fast_headers(h, p + 9, end);
                     if fp >= 0 {
                         p = fp;
+                        if p < end && h2f_prev_h == h && h2f_prev_dyn && h2f_out_h == h {
+                            p = h2_fast_dyn_burst(h, p, end);
+                            if !h2_conns.items[h].live { h2f_prev_h = -1; return; }
+                            if h2_tcp(h).err { h2f_prev_h = -1; h2_finalize(h, 0); return; }
+                        }
                         if p == end { break; }
                         continue;
                     }
@@ -4270,7 +4422,7 @@ fn h2_lingering_close(h: i64) {
     let L .= h2_loc(h);
     if L.lingering_close == 0 { h2_close(h); return; }
     if x.lingering_time == 0 { x.lingering_time = ht_sec + L.lingering_time / 1000; }
-    if c.ssl != 0 { cn_tls_shutdown(c, 0); c.ssl_quiet = true; }
+    if c.tls_on { cn_tls_shutdown(c, 0); c.ssl_quiet = true; }
     if c.ur_id >= 0 { ur_conn_shutdown_wr(c.ur_id); } else { io_shutdown_wr(c.fd); }
     x.mode = M_LINGER;
     x.tkind = T_READ;
@@ -4370,6 +4522,7 @@ fn h2_free_conn(idx: i64) {
         h2_streams.items[i].live = false;     // (h2_close ends them first)
         hn_conns.items[st.fc].h2s = -1;
         hn_conns.items[st.fc].ssl = 0;
+        hn_conns.items[st.fc].tls_on = false;
     }
     h2_drop_queue(h);
     var x .= h2_conns.items[h];
