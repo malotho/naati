@@ -38,7 +38,7 @@
   <tr>
     <td valign="top" width="33%">
       <h4>🔁 1-Line Drop-In Swap</h4>
-      Same <code>nginx.conf</code>, CLI, and signals — change one <code>FROM</code> line. Built-in <code>brotli_static</code>, over 50% less RAM than NGINX, and a non-root image ready for strict Kubernetes and OpenShift.<br /><br />
+      Same <code>nginx.conf</code>, CLI, and signals — change one <code>FROM</code> line. Over 50% less RAM than NGINX, non-root K8s/OpenShift image, and built-in <code>brotli_static</code> (15–25% smaller assets than gzip, zero compression CPU, no third-party module).<br /><br />
       <a href="https://malotho.github.io/naati/docs/getting-started/migrating-from-nginx/">Migration guide ↗</a>
     </td>
     <td valign="top" width="33%">

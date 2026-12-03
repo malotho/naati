@@ -38,7 +38,7 @@ http {
 
 - **`reuseport` + `worker_cpu_affinity auto;`:** Eliminates accept-queue contention across cores on multi-core Linux hosts by giving each worker its own kernel listen queue pinned to a CPU core.
 - **Native `io_uring`, UDP GSO & zero-copy defaults:** **naati** automatically enables Linux `io_uring` (falling back to `epoll` where restricted), Linux UDP GSO batching for HTTP/3, `sendfile` for large static files, and `TCP_NODELAY` in HTTP without extra config directives.
-- **Precompressed static assets:** Pair `brotli_static on;` and `gzip_static on;` with pre-compressed `.br` / `.gz` assets to avoid per-request compression CPU overhead.
+- **Precompressed static assets:** Pair `brotli_static on;` and `gzip_static on;` with build-time `.br` / `.gz` assets (see below).
 - **Upstream `keepalive`:** Always pair `keepalive 64;` with `proxy_http_version 1.1; proxy_set_header Connection "";` to eliminate per-request TCP handshake overhead to backends.
 - **Container CPU limits:** In Docker or Kubernetes with CPU quotas, set `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1` (requires writable `/etc/nginx/nginx.conf`) or set `worker_processes` explicitly to match the cgroup quota rather than host physical cores.
 - **Linux kernel sysctls** for high connection counts:
@@ -46,7 +46,20 @@ http {
 ```sh
 sudo sysctl -w \
   net.core.somaxconn=65535 \
+  net.core.netdev_max_backlog=16384 \
   net.ipv4.tcp_max_syn_backlog=65535 \
-  net.ipv4.ip_local_port_range="1024 65535" \
-  net.core.netdev_max_backlog=16384
+  net.ipv4.ip_local_port_range="1024 65535"
+```
+
+## Built-In `brotli_static` (Precompressed Static Assets)
+
+- **Smaller payloads than gzip:** Build-time Brotli (level 11) typically shrinks JS, CSS, HTML, and SVG assets **15–25% smaller than gzip**, speeding up page loads and reducing egress bandwidth bills.
+- **Zero per-request compression CPU:** Compress static files once during `npm run build` or CI (Vite, Webpack, Hugo, etc.), and **naati** streams `.br` bytes straight from disk via `sendfile` with automatic `Accept-Encoding` negotiation and `Vary: Accept-Encoding`.
+- **Built into naati (unlike stock NGINX):** Standard NGINX only ships `gzip_static` — getting `brotli_static` requires compiling and maintaining Google's third-party `ngx_brotli` C module. In **naati**, `brotli_static on|off|always;` works out of the box across HTTP/1.1, HTTP/2, and HTTP/3 with zero extra modules.
+
+```nginx
+location /assets/ {
+    brotli_static on;   # serves .br files when client sends Accept-Encoding: br
+    gzip_static on;     # fallback for clients without Brotli support
+}
 ```
