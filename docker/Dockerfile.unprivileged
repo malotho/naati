@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Non-root unprivileged drop-in image for Kubernetes / OpenShift (listens on 8080).
 
-FROM debian:trixie-slim AS builder
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential \
@@ -32,7 +32,7 @@ RUN rm -f src/core/build_conf.goose && \
       ERROR_LOG_PATH=/var/log/nginx/error.log \
       PID_PATH=/tmp/nginx.pid
 
-FROM debian:trixie-slim AS runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 LABEL org.opencontainers.image.title="naati-unprivileged" \
       org.opencontainers.image.description="Unprivileged high-performance drop-in replacement for NGINX written in Goose" \

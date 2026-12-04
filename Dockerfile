@@ -3,7 +3,7 @@
 # Compatible with standard NGINX 1.x container layouts (/etc/nginx, /usr/share/nginx/html,
 # /docker-entrypoint.d/, /usr/sbin/nginx -> /usr/sbin/naati, SIGQUIT graceful stop).
 
-FROM debian:trixie-slim AS builder
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential \
@@ -35,7 +35,7 @@ RUN rm -f src/core/build_conf.goose && \
       ERROR_LOG_PATH=/var/log/nginx/error.log \
       PID_PATH=/run/nginx.pid
 
-FROM debian:trixie-slim AS runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 LABEL org.opencontainers.image.title="naati" \
       org.opencontainers.image.description="High-performance drop-in replacement for NGINX written in Goose" \

@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/malotho/naati/releases"><img src="https://img.shields.io/github/v/release/malotho/naati?style=flat-square&amp;color=00d084" alt="Latest Release" /></a>
-  <a href="https://github.com/malotho/naati/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/malotho/naati/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI" /></a>
+  <a href="https://github.com/malotho/naati/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/malotho/naati/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI" /></a> <a href="https://github.com/malotho/naati/actions/workflows/security.yml"><img src="https://img.shields.io/github/actions/workflow/status/malotho/naati/security.yml?branch=main&amp;style=flat-square&amp;label=Security" alt="Security" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-3b82f6?style=flat-square" alt="Apache-2.0 License" /></a>
   <a href="https://malotho.github.io/naati/"><img src="https://img.shields.io/badge/Docs-malotho.github.io%2Fnaati-0ea5e9?style=flat-square" alt="Documentation" /></a>
   <br />
