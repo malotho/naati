@@ -30,6 +30,7 @@ import http.hlog;
 import http.hout;
 import http.hproc;
 import http.hfilter;
+import http.hlimit;
 import upstream.uengine;
 import conf.http_conf;
 
@@ -318,7 +319,7 @@ fn sr_init_req(q: Req&, s: i64, uri: RStr, args: RStr) {
     q.sr_out = false;
     q.ssi_ctx = -1;
     q.gu_z = -1; q.gu_end = false; q.gu_done = false;
-    q.sl_on = false; q.sl_sub = false; q.sl_sr = -1; q.sl_last = false; q.sl_active = false; q.sl_has_etag = false;
+    q.sl_on = false; q.sl_sub = false; q.sl_sr = -1; q.sl_last = false; q.sl_active = false; q.sl_has_etag = false; q.sl_range = RStr {};
     q.rb_pos = 0; q.rb_start = 0; q.rb_end = 0; q.rb_done = false;
     q.ssi_m = -1;
     q.action = 0;
@@ -513,6 +514,11 @@ recursive fn sr_finalize(idx: i64, s: i64, rc0: i64) {
         }
         sr_pool.items[s].done = true;
         sr_pool.items[s].wh = SW_EMPTY;
+        lc_release_all(r);
+        if !sr_pool.items[s].in_memory && !sr_pool.items[s].waited && sr_pool.items[s].ps == SP_NONE {
+            if c.up >= 0 { up_release(idx); }
+            bf_done(r);
+        }
         sr_pool.items[mi].count--;
         if sr_pool.items[s].background { return; }
         let ph = sr_pool.items[pi].pp_head;
@@ -919,6 +925,7 @@ fn sr_free_conn(idx: i64) {
         hn_free_run(S.mo_off, S.mo_cap);
         if S.f_fd >= 0 { io_close(S.f_fd); S.f_fd = -1; }
         if !S.is_main {
+            lc_release_all(S.req);
             if S.up >= 0 { up_release_ui(S.up); S.up = -1; }
             if S.oh_cap > 0 { hn_oh.free_slice(hn_oh.items[S.oh_off..S.oh_off + S.oh_cap]); }
             bf_done(S.req);

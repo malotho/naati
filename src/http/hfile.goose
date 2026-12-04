@@ -55,12 +55,32 @@ fn hf_data(f: HFile&) -> u8[:] {
 
 fn hf_secs(ns: i64) -> i64 { return div_euclid(ns, 1000000000); }
 
+fn hf_evict_lru() -> bool {
+    var best: i64 = -1;
+    var oldest: i64 = 0x7fffffffffffffff;
+    for &y, i in fc_ents {
+        if y.live && y.refcnt == 0 && y.cap > 0 && y.used < oldest {
+            oldest = y.used;
+            best = i;
+        }
+    }
+    if best < 0 { return false; }
+    var v .= fc_ents[best];
+    fc_data.free_slice(fc_data.items[v.off..v.off + v.cap]);
+    fc_bytes -= v.cap;
+    v.cap = 0;
+    v.live = false;
+    return true;
+}
+
 // Reads the whole file into a new cache entry. Returns false when the file changed while it was read.
 fn hf_load(e: FcEnt&, path: const u8[:], fd: i32, st: FileStat) -> bool {
     let need = st.size + path.len + 1;
     if e.cap > 0 { fc_data.free_slice(fc_data.items[e.off..e.off + e.cap]); fc_bytes -= e.cap; e.cap = 0; }
     e.live = false;
-    if fc_bytes + need > FC_BUDGET { return false; }
+    while fc_bytes + need > FC_BUDGET {
+        if !hf_evict_lru() { return false; }
+    }
     let s = fc_data.alloc_slice(need);
     e.off = fc_data.items.range_index(s);
     e.cap = need;
@@ -68,11 +88,21 @@ fn hf_load(e: FcEnt&, path: const u8[:], fd: i32, st: FileStat) -> bool {
     var got: i64 = 0;
     while got < st.size {
         let n = hio_pread(fd, fc_data.items[e.off + got..e.off + st.size], got);
-        if n <= 0 { return false; }
+        if n <= 0 {
+            fc_data.free_slice(fc_data.items[e.off..e.off + e.cap]);
+            fc_bytes -= e.cap;
+            e.cap = 0;
+            return false;
+        }
         got += n;
     }
     var st2 = hf_stat0();
-    if hio_fstat(fd, st2) != 0 || !hf_same(st, st2) { return false; }
+    if hio_fstat(fd, st2) != 0 || !hf_same(st, st2) {
+        fc_data.free_slice(fc_data.items[e.off..e.off + e.cap]);
+        fc_bytes -= e.cap;
+        e.cap = 0;
+        return false;
+    }
     e.plen = path.len;
     e.h = hash_keyed(path);
     e.et.clear(); e.et.push('"'); pf_hex(e.et, hf_secs(st.mtime_ns)); e.et.push('-'); pf_hex(e.et, st.size); e.et.push('"');

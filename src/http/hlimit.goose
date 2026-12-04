@@ -138,17 +138,25 @@ fn lz_victim(Z: LzZone&, want: LzRec, conn: bool, fver: i64&) -> i64 {
 }
 
 // A new record went into slot mine; if a concurrent insert put the same key earlier in the window, give ours up.
-fn lz_lost_race(Z: LzZone&, want: LzRec, mine: i64) -> bool {
+fn lz_lost_race(Z: LzZone&, want: LzRec, mine: i64, is_conn: bool) -> bool {
     var rec = LzRec {};
     var slot: i64 = 0;
     var ver: i64 = 0;
     var free: i64 = 0;
     var fver: i64 = 0;
     if !lz_scan(Z, want, slot, ver, rec, free, fver) || slot == mine { return false; }
-    let v = lz_load(Z.shm, mine, rec);
-    if v >= 0 && rec.h == want.h {
-        rec.h = 1;
-        lz_store(Z.shm, mine, v, rec);
+    for _ in 64 {
+        let v = lz_load(Z.shm, mine, rec);
+        if v < 0 { continue; }
+        if !(rec.h == want.h && rec.klen == want.klen && rec.key == want.key) { break; }
+        if is_conn {
+            if rec.val > 1 { rec.val--; }
+            else { rec.val = 0; rec.h = 1; }
+        } else {
+            if rec.count > 0 { break; }
+            rec.h = 1;
+        }
+        if lz_store(Z.shm, mine, v, rec) { break; }
     }
     return true;
 }
@@ -171,9 +179,10 @@ fn lr_excess(Z: LzZone&, rec: LzRec, now: i64, ms_out: i64&) -> i64 {
 }
 
 // ngx_http_limit_req_lookup
-fn lr_lookup(Z: LzZone&, lim: LzLimit, key: const u8[:], account: bool, ep: i64&, node: i64&) -> i64 {
+fn lr_lookup(Z: LzZone&, lim: LzLimit, key: const u8[:], account: bool, ep: i64&, node: i64&, key_h: u64&) -> i64 {
     var want = LzRec {};
     lz_key(Z, key, want);
+    key_h = want.h;
     for _ in 64 {
         var rec = LzRec {};
         var slot: i64 = 0;
@@ -203,10 +212,11 @@ fn lr_lookup(Z: LzZone&, lim: LzLimit, key: const u8[:], account: bool, ep: i64&
         }
         want.last = now;
         want.val = 0;
-        want.count = if account { 0 } else { 1 };
+        want.count = 0;
         if !lz_store(Z.shm, free, fver, want) { continue; }
-        if lz_lost_race(Z, want, free) { continue; }
-        node = free;
+        if lz_lost_race(Z, want, free, false) { continue; }
+        // Brand-new key is already accounted for (val=0, last=now): do not double-count in lr_settle (NGX_OK semantics).
+        node = -1;
         return if account { LR_OK } else { LR_AGAIN };
     }
     // what ngx_slab_alloc and the module log when a zone has no room
@@ -228,11 +238,12 @@ fn hn_zone_log(level: i64, msg: const u8[:]) {
 
 // The requests counted in a record between lookup and account: one less (ngx_http_limit_req_unlock), or the
 // accounting itself (ngx_http_limit_req_account) which returns the excess.
-fn lr_settle(Z: LzZone&, slot: i64, account: bool) -> i64 {
-    for _ in 64 {
+fn lr_settle(Z: LzZone&, slot: i64, key_h: u64, account: bool) -> i64 {
+    for _ in 256 {
         var rec = LzRec {};
         let ver = lz_load(Z.shm, slot, rec);
         if ver < 0 { continue; }
+        if rec.h != key_h { return 0; }
         var excess: i64 = 0;
         if account {
             var ms: i64 = 0;
@@ -240,13 +251,14 @@ fn lr_settle(Z: LzZone&, slot: i64, account: bool) -> i64 {
             if ms != 0 { rec.last = ht_ms; }
             rec.val = excess;
         }
-        rec.count--;
+        if rec.count > 0 { rec.count--; }
         if lz_store(Z.shm, slot, ver, rec) { return excess; }
     }
     return 0;
 }
 
 var lr_nodes: i64[>..<] = [];
+var lr_hashes: u64[>..<] = [];
 
 // ngx_http_limit_req_handler
 fn lr_handler(r: Req&) -> i64 {
@@ -254,6 +266,7 @@ fn lr_handler(r: Req&) -> i64 {
     let L .= hc_locs[r.loc];
     if L.lr_n == 0 { return RC_DECLINED; }
     lr_nodes.clear();
+    lr_hashes.clear();
     var key: u8[>..<] = [];
     var excess: i64 = 0;
     var rc = LR_NONE;
@@ -264,6 +277,7 @@ fn lr_handler(r: Req&) -> i64 {
         key.clear();
         http_eval_cv(r, Z.key, key);
         lr_nodes.push(-1);
+        lr_hashes.push(0);
         if key.len == 0 { n++; continue; }
         if key.len > 65535 {
             hl_req_error(r, 4, -1, str("the value of the \"", hs(Z.key_text), "\" key is more than 65535 bytes: \"", key, "\""));
@@ -271,9 +285,11 @@ fn lr_handler(r: Req&) -> i64 {
             continue;
         }
         var node: i64 = -1;
-        rc = lr_lookup(Z, lim, key, n == L.lr_n - 1, excess, node);
+        var kh: u64 = 0;
+        rc = lr_lookup(Z, lim, key, n == L.lr_n - 1, excess, node, kh);
         if rc != LR_AGAIN { break; }
         lr_nodes[n] = node;
+        lr_hashes[n] = kh;
         n++;
     }
     if rc == LR_NONE { return RC_DECLINED; }
@@ -287,7 +303,7 @@ fn lr_handler(r: Req&) -> i64 {
             format(m, " by zone \"", hs(lz_zones[lz_limits[L.lr_start + li].zone].name), "\"");
             hl_req_error(r, L.lr_level, -1, m);
         }
-        for k in n { if lr_nodes[k] >= 0 { lr_settle(lz_zones[lz_limits[L.lr_start + k].zone], lr_nodes[k], false); } }
+        for k in n { if lr_nodes[k] >= 0 { lr_settle(lz_zones[lz_limits[L.lr_start + k].zone], lr_nodes[k], lr_hashes[k], false); } }
         if L.lr_dry { r.lr_status = 5; return RC_DECLINED; }
         r.lr_status = 3;
         return L.lr_status;
@@ -302,7 +318,7 @@ fn lr_handler(r: Req&) -> i64 {
         k--;
         if lr_nodes[k] < 0 { continue; }
         let lim = lz_limits[L.lr_start + k];
-        let e = lr_settle(lz_zones[lim.zone], lr_nodes[k], true);
+        let e = lr_settle(lz_zones[lim.zone], lr_nodes[k], lr_hashes[k], true);
         if e <= lim.delay { continue; }
         let d = (e - lim.delay) * 1000 / lz_zones[lim.zone].rate;
         if d > delay { delay = d; excess = e; li = k; }
@@ -322,9 +338,10 @@ fn lr_handler(r: Req&) -> i64 {
 
 // ---------------------------------------------------------------- limit_conn
 // One more connection for key: 0 taken (slot), 1 the limit is reached, 2 no room in the zone.
-fn lc_take(Z: LzZone&, limit: i64, key: const u8[:], node: i64&) -> i64 {
+fn lc_take(Z: LzZone&, limit: i64, key: const u8[:], node: i64&, key_h: u64&) -> i64 {
     var want = LzRec {};
     lz_key(Z, key, want);
+    key_h = want.h;
     for _ in 64 {
         var rec = LzRec {};
         var slot: i64 = 0;
@@ -342,7 +359,7 @@ fn lc_take(Z: LzZone&, limit: i64, key: const u8[:], node: i64&) -> i64 {
         want.val = 1;
         want.count = 0;
         if !lz_store(Z.shm, free, fver, want) { continue; }
-        if lz_lost_race(Z, want, free) { continue; }
+        if lz_lost_race(Z, want, free, true) { continue; }
         node = free;
         return 0;
     }
@@ -350,31 +367,37 @@ fn lc_take(Z: LzZone&, limit: i64, key: const u8[:], node: i64&) -> i64 {
 }
 
 // ngx_http_limit_conn_cleanup: one connection less; the record goes when none is left.
-fn lc_release(Z: LzZone&, slot: i64) {
-    for _ in 64 {
+fn lc_release(Z: LzZone&, slot: i64, key_h: u64) {
+    for _ in 256 {
         var rec = LzRec {};
         let ver = lz_load(Z.shm, slot, rec);
         if ver < 0 { continue; }
-        if rec.h < 2 { return; }
-        rec.val--;
+        if rec.h < 2 || rec.h != key_h { return; }
+        if rec.val > 0 { rec.val--; }
         if rec.val <= 0 { rec.val = 0; rec.h = 1; }
         if lz_store(Z.shm, slot, ver, rec) { return; }
     }
 }
 
-// The limit_conn records this request holds: a chain in the request arena from r.lc_head (zone, slot, next).
+// The limit_conn records this request holds: a chain in the request arena from r.lc_head (zone, slot, next, key_h).
 fn lc_release_all(r: Req&) {
     var off = r.lc_head;
     r.lc_head = -1;
     while off >= 0 {
-        var rec: u8[24] = [0; 24];
-        let s = rq_s(r, RStr { off: off, len: 24 });
-        for k in 24 { rec[k] = s[k]; }
+        var rec: u8[32] = [0; 32];
+        let s = rq_s(r, RStr { off: off, len: 32 });
+        for k in 32 { rec[k] = s[k]; }
         var zone: i64 = 0;
         var slot: i64 = 0;
         var next: i64 = 0;
-        for k in 8 { zone |= (rec[k] as i64) << (8 * k); slot |= (rec[8 + k] as i64) << (8 * k); next |= (rec[16 + k] as i64) << (8 * k); }
-        lc_release(lz_zones[zone], slot);
+        var kh: u64 = 0;
+        for k in 8 {
+            zone |= (rec[k] as i64) << (8 * k);
+            slot |= (rec[8 + k] as i64) << (8 * k);
+            next |= (rec[16 + k] as i64) << (8 * k);
+            kh |= (rec[24 + k] as u64) << ((8 * k) as u64);
+        }
+        lc_release(lz_zones[zone], slot, kh);
         off = if next == 0xffffffffffff { -1 } else { next };
     }
 }
@@ -396,7 +419,8 @@ fn lc_handler(r: Req&) -> i64 {
         }
         r.lc_status = 1;
         var node: i64 = -1;
-        let rc = lc_take(Z, lim.conn, key, node);
+        var kh: u64 = 0;
+        let rc = lc_take(Z, lim.conn, key, node, kh);
         if rc != 0 {
             if rc == 1 {
                 hl_req_error(r, L.lc_level, -1, str("limiting connections", if L.lc_dry { ", dry run," } else { "" }, " by zone \"", hs(Z.name), "\""));
@@ -407,12 +431,13 @@ fn lc_handler(r: Req&) -> i64 {
             r.lc_status = 2;
             return L.lc_status;
         }
-        var rec: u8[24] = [0; 24];
+        var rec: u8[32] = [0; 32];
         let next = if r.lc_head < 0 { 0xffffffffffff } else { r.lc_head };
         for k in 8 {
             rec[k] = ((lim.zone >> (8 * k)) & 255) as u8;
             rec[8 + k] = ((node >> (8 * k)) & 255) as u8;
             rec[16 + k] = ((next >> (8 * k)) & 255) as u8;
+            rec[24 + k] = ((kh >> ((8 * k) as u64)) & 255) as u8;
         }
         let s = rq_add(r, rec);
         r.lc_head = s.off;

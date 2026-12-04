@@ -90,7 +90,7 @@ struct SSess {
     pp_have: bool = false, pb_off: i64 = 0, pb_cap: i64 = 0, pp_sl: i64 = 0, pp_dl: i64 = 0, pp_tl: i64 = 0,
     pp_sport: i64 = 0, pp_dport: i64 = 0,
     // limit_conn
-    lc_status: i64 = 0, lc_n: i64 = 0, lc_z: i64[8] = [0; 8], lc_s: i64[8] = [0; 8],
+    lc_status: i64 = 0, lc_n: i64 = 0, lc_z: i64[8] = [0; 8], lc_s: i64[8] = [0; 8], lc_h: u64[8] = [0; 8],
     // ssl_preread
     sp_have: bool = false, sp_v0: u8 = 0, sp_v1: u8 = 0, sp_host: u8[..256] = [], sp_has_host: bool = false,
     sp_alpn: u8[..256] = [], sp_has_alpn: bool = false,
@@ -599,7 +599,7 @@ fn ss_close_up(s: SSess&) {
 }
 
 fn ss_lc_release(s: SSess&) {
-    for i in s.lc_n { lc_release(lz_zones[s.lc_z[i]], s.lc_s[i]); }
+    for i in s.lc_n { lc_release(lz_zones[s.lc_z[i]], s.lc_s[i], s.lc_h[i]); }
     s.lc_n = 0;
 }
 
@@ -684,7 +684,8 @@ fn ss_limit_conn(s: SSess&) -> i64 {
         }
         s.lc_status = 1;
         var node: i64 = -1;
-        let rc = lc_take(Z, lim.conn, key, node);
+        var kh: u64 = 0;
+        let rc = lc_take(Z, lim.conn, key, node, kh);
         if rc != 0 {
             if rc == 1 {
                 ss_log(s, L.lc_level, -1, str("limiting connections", if L.lc_dry { ", dry run," } else { "" }, " by zone \"", hs(Z.name), "\""), true);
@@ -695,8 +696,8 @@ fn ss_limit_conn(s: SSess&) -> i64 {
             s.lc_status = 2;
             return 503;
         }
-        if s.lc_n < 8 { s.lc_z[s.lc_n] = lim.zone; s.lc_s[s.lc_n] = node; s.lc_n++; }
-        else { lc_release(Z, node); }
+        if s.lc_n < 8 { s.lc_z[s.lc_n] = lim.zone; s.lc_s[s.lc_n] = node; s.lc_h[s.lc_n] = kh; s.lc_n++; }
+        else { lc_release(Z, node, kh); }
     }
     return 0;
 }

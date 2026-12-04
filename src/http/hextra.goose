@@ -76,6 +76,9 @@ fn flv_handler(r: Req&) -> i64 {
     }
     hx_content_type(r);
     r.allow_ranges = true;
+    // Shifted FLV responses (?start=) have a synthetic 13-byte header + file tail: restrict to single ranges
+    // (like mp4/slice) so multi-range requests fall back cleanly to streamed 200 OK instead of materializing in RAM.
+    if start != 0 { r.single_range = true; }
     var done = false;
     let rc = hm_send_header(r, done);
     if done {
@@ -105,12 +108,22 @@ fn flv_handler(r: Req&) -> i64 {
             f.fd = -1;
             continue;
         }
+        let span = fb - fa;
+        if span < 0 || span > 16777216 - ho_buf.len {
+            io_close(f.fd); f.fd = -1;
+            rc_of(r).err = true;
+            return RC_ERROR;
+        }
         let at = ho_buf.len;
-        ho_buf.resize(at + (fb - fa), 0);
+        ho_buf.resize(at + span, 0);
         var got: i64 = 0;
-        while got < fb - fa {
-            let rd = hio_pread(f.fd, ho_buf[at + got..at + fb - fa], fa + got);
-            if rd <= 0 { break; }
+        while got < span {
+            let rd = hio_pread(f.fd, ho_buf[at + got..at + span], fa + got);
+            if rd <= 0 {
+                io_close(f.fd); f.fd = -1;
+                rc_of(r).err = true;
+                return RC_ERROR;
+            }
             got += rd;
         }
     }

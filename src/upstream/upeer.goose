@@ -348,7 +348,7 @@ fn us_free_local(s: UpSel&, failed: bool) -> bool {
     s.peer = -1;
     if us_single(b, s.backup) {
         if p.fails > 0 { p.fails = 0; }
-        p.conns--;
+        if p.conns > 0 { p.conns--; }
         s.tries = 0;
         return false;
     }
@@ -365,7 +365,7 @@ fn us_free_local(s: UpSel&, failed: bool) -> bool {
     } else {
         if p.accessed < p.checked { p.fails = 0; }
     }
-    p.conns--;
+    if p.conns > 0 { p.conns--; }
     if s.tries > 0 { s.tries--; }
     return disabled;
 }

@@ -47,6 +47,7 @@ import http.h3;
 
 let TOK_LISTEN: u64 = 0xFFFFFFFF00000000;
 let TOK_SIGNAL: u64 = 0xFFFFFFFE00000000;
+let TOK_QDRAIN: u64 = 0xFFFFFFFD00000000;
 let EPOLLEXCLUSIVE: u32 = 0x10000000;
 let EPOLLERR_: u32 = 8;
 let EPOLLHUP_: u32 = 16;
@@ -359,7 +360,7 @@ fn hn_listen_ctl(on: bool) {
     var ur_canceled = false;
     for &s, i in hc_socks {
         if s.fd < 0 { continue; }
-        if !on && s.quic && q_live > 0 { continue; }
+        if !on && s.quic && q_sock_needed(i) { continue; }
         if ur_active && s.stream < 0 && s.mail < 0 && !s.quic && !s.udp {
             if on {
                 if !ur_listen_armed[i] {
@@ -754,7 +755,9 @@ fn hn_send(idx: i64) {
         if r.bf_error { c.err = true; hn_close_request(idx, 0); return; }
     }
     if r.chunked_out && !c.bf_on {
-        if ho_kind == 2 && !r.header_only && ho_len > 65536 {
+        if ho_kind == 3 && !r.header_only {
+            // multipart/byteranges from a file streams through hn_mp_stage with chunk framing
+        } else if ho_kind == 2 && !r.header_only && ho_len > 65536 {
             let hend = r.header_size;
             if hend < ho_buf.len {
                 var pre: u8[>..<] = [];
@@ -850,6 +853,9 @@ fn hn_wr2(c: Conn&, a: const u8[:], b: const u8[:]) -> i64 {
     if c.h3s >= 0 { return h3_write(c, a, b); }
     return cn_writev3(c, a, b, hn_scratch[0..0]);
 }
+fn hn_wr3(c: Conn&, a: const u8[:], b: const u8[:], d: const u8[:]) -> i64 {
+    return cn_writev3(c, a, b, d);
+}
 fn hn_wrfile(c: Conn&, fd: i32, off: i64, cnt: i64) -> i64 {
     if c.h2s >= 0 { return h2_sendfile(c, fd, off, cnt); }
     if c.h3s >= 0 { return h3_sendfile(c, fd, off, cnt); }
@@ -877,16 +883,37 @@ fn hn_write_error(idx: i64, e: i64) {
 // the closing boundary.
 fn hn_mp_stage(c: Conn&) {
     var r .= cq(c);
-    var t: u8[>..] = [];
+    var t: u8[>..<] = [];
     if c.mp_next < c.mp_n {
-        let g = hn_mp.items[c.mp_off + c.mp_next];
+        let idx = c.mp_next;
+        let g = hn_mp.items[c.mp_off + idx];
         c.mp_next++;
-        t.append(rq_s(r, c.mp_bhdr));
-        format(t, g.start, "-", g.end - 1, "/", c.mp_total, "\r\n\r\n");
+        var hdr: u8[>..] = [];
+        hdr.append(rq_s(r, c.mp_bhdr));
+        format(hdr, g.start, "-", g.end - 1, "/", c.mp_total, "\r\n\r\n");
+        let glen = g.end - g.start;
+        if r.chunked_out {
+            if idx > 0 { t.append("\r\n"); }
+            format_int(t, hdr.len + glen, 16);
+            t.append("\r\n");
+        }
+        t.append(hdr[..]);
         c.fpos = c.mp_base + g.start;
         c.fend = c.mp_base + g.end;
     } else {
-        t.append(rq_s(r, c.mp_tail));
+        let tail = rq_s(r, c.mp_tail);
+        if r.chunked_out {
+            if c.mp_n > 0 { t.append("\r\n"); }
+            if tail.len > 0 {
+                format_int(t, tail.len, 16);
+                t.append("\r\n");
+                t.append(tail);
+                t.append("\r\n");
+            }
+            if !sr_main_open(c) { ho_last_chunk(r, t); }
+        } else {
+            t.append(tail);
+        }
         hn_mp_free(c);
     }
     hn_grow(c.ob_off, c.ob_cap, t.len);
@@ -974,6 +1001,7 @@ fn hn_bf_stage(c: Conn&) {
 fn hn_continue_write(idx: i64) {
     var c .= hn_conns.items[idx];
     if cq(c).sr >= 0 { sr_defer(cq(c).sr, SW_FIN, 0); return; }
+    if c.delayed { return; }
     // limit_rate (ngx_http_write_filter): a byte budget for this pass, then a delay
     var budget = hn_rate_limit(c, cq(c));
     if budget <= 0 { hn_rate_wait(c, idx, budget); return; }
@@ -2075,9 +2103,9 @@ fn hn_drive(idx: i64) {
             if hn_conns.items[idx].gen != c.gen { return; }
             continue;
         }
-        if st == CS_DELAY {
+        if st == CS_DELAY || st == CS_SUBWAIT {
             // ngx_http_test_reading while the request waits: a client that went away ends the request with 499
-            if !c.rready { return; }
+            if !c.rready && !c.err && !c.eof { return; }
             let n = hn_peek(c);
             if n > 0 { return; }                                   // pipelined data: left for the next request
             if n < 0 && -n == E_AGAIN { c.rready = false; return; }
@@ -2283,10 +2311,12 @@ fn hn_signals(sfd: i32) {
                 proc_set_title("nginx: worker process is shutting down");
                 hn_exiting = true;
                 if ccf.shutdown_timeout_ms > 0 { hn_shutdown_at = ht_mono + ccf.shutdown_timeout_ms; }
+                // Drain any queued QUIC ACKs/packets from shared listeners before migrating to drain_fd and closing them.
+                for &s, si in hc_socks { if s.fd >= 0 && s.quic { q_udp_recv(si); } }
+                q_shutdown(hn_ep, TOK_QDRAIN);
                 hn_listen_ctl(false);
                 ss_shutdown();
-                q_shutdown();
-                for &s in hc_socks { if s.fd >= 0 && !(s.quic && q_live > 0) { io_close(s.fd as i32); s.fd = -1; } }
+                for &s, si in hc_socks { if s.fd >= 0 && !(s.quic && q_sock_needed(si)) { io_close(s.fd as i32); s.fd = -1; } }
                 hn_close_idle();
                 up_ka_close_all();
             }
@@ -2333,6 +2363,10 @@ fn hn_dispatch_epoll(sfd: i32, evs: IoEvent[:], n: i32) {
         if sr_pending() { sr_drain(); }
         let ev = evs[i];
         if ev.token == TOK_SIGNAL { hn_signals(sfd); continue; }
+        if (ev.token & 0xFFFFFFFF00000000) == TOK_QDRAIN {
+            q_drain_recv((ev.token & 0xFFFFFFFF) as i64);
+            continue;
+        }
         if (ev.token & 0xFFFFFFFF00000000) == TOK_LISTEN {
             let si = (ev.token & 0xFFFFFFFF) as i64;
             if hc_socks[si].quic { q_udp_recv(si); continue; }
@@ -2616,8 +2650,17 @@ fn http_worker_loop(sfd: i32) {
     ht_tick();
     // logs opened by the master before a USR1 rotation would otherwise be inherited by respawned workers
     http_reopen_logs();
-    // "listen ... reuseport": this worker's own socket of each such address (ngx_event_process_init skips the others)
-    for &s in hc_socks { if s.rp_n > 0 { s.fd = hc_rpfds[s.rp_start + hc_worker_index % s.rp_n]; } }
+    // "listen ... reuseport": keep only this worker's own socket and close the other N-1 inherited fds
+    // so reducing worker_processes on SIGHUP never leaves dead SO_REUSEPORT sockets open in draining workers.
+    for &s in hc_socks {
+        if s.rp_n > 0 {
+            let mine = hc_worker_index % s.rp_n;
+            s.fd = hc_rpfds[s.rp_start + mine];
+            for k in s.rp_n {
+                if k != mine { io_close(hc_rpfds[s.rp_start + k] as i32); }
+            }
+        }
+    }
     hn_ep = io_epoll_create();
     up_ep = hn_ep;
     uz_init_worker();

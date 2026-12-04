@@ -107,7 +107,7 @@ docker run --rm -p 8080:80 \
 See [**malotho/naati-examples**](https://github.com/malotho/naati-examples) for runnable real-world 1-line migrations (WordPress + PHP-FPM + MariaDB, Node.js + Redis load balancer, and React SPA) with unmodified upstream `nginx.conf` files.
 
 > [!TIP]
-> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.9`, `:0.1.9-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
+> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.10`, `:0.1.10-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
 
 ## Supported Features
 

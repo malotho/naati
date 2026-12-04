@@ -125,6 +125,7 @@ struct M4Trak {
 // ---- ngx_http_mp4_file_t ----
 var m4_mem: u8[>..<] = [];
 var m4_tr: M4Trak[>..<] = [];
+var m4_traks_seen: i64 = 0;
 var m4_out: M4Buf[>..<] = [];
 var m4_name: u8[>..<] = [];          // file.name
 var m4_ent: i64 = -1;                // the file's content cache entry, or -1: read m4_fd
@@ -505,6 +506,9 @@ fn m4_read_mvhd(ads: u64) -> i64 {
 }
 
 fn m4_read_trak(ads: u64) -> i64 {
+    if ads < 8 { return m4_fail_in("mp4 trak atom too small"); }
+    m4_traks_seen++;
+    if m4_tr.len >= 64 || m4_traks_seen > 256 { return m4_fail_in("too many mp4 trak atoms"); }
     m4_tr.push(M4Trak {});
     for i in M4_NOUT { m4_out.push(M4Buf {}); }
     let t = m4_tr.len - 1;
@@ -687,9 +691,11 @@ fn m4_read_stsz(ads: u64) -> i64 {
         if 12 + (entries as u64) * 4 > ads { return m4_fail_q("mp4 stsz atom too small"); }
         m4_set(t, M4_STSZ_DATA, table, table + (entries as i64) * 4);
     } else {
-        // all samples are the same size
+        // all samples are the same size (preserve full atom including any trailing bytes)
         let atom_size = 8 + (ads as! i64);
+        if h + atom_size > m4_mem.len { return m4_fail_q("mp4 stsz atom too small"); }
         m4_s32(h, atom_size as! u32);
+        m4_set(t, M4_STSZ, h, h + atom_size);
         m4_tr[t].size += atom_size as! u64;
     }
     m4_next(ads);
@@ -756,7 +762,7 @@ fn m4_crop_stts(t: i64, start: bool) -> i64 {
         if m4_seek_key_frame(t, start_sample as! u32, key_prefix) != M4_OK { return M4_ERROR; }
         start_sample -= key_prefix;
         while rest < key_prefix {
-            T.prefix += rest * duration;
+            T.prefix += (rest as u64) * (duration as u64);
             key_prefix -= rest;
             entry -= 8;
             entries++;
@@ -764,7 +770,7 @@ fn m4_crop_stts(t: i64, start: bool) -> i64 {
             duration = m4_g32(entry + 4);
             rest = count;
         }
-        T.prefix += key_prefix * duration;
+        T.prefix += (key_prefix as u64) * (duration as u64);
         T.duration += T.prefix;
         rest -= key_prefix;
         m4_s32(entry, count - rest);
@@ -929,10 +935,10 @@ fn m4_crop_stsc(t: i64, start: bool) -> i64 {
     let dpos = m4_out[m4_ob(t, M4_STSC_DATA)].pos;
     let end = m4_out[m4_ob(t, M4_STSC_DATA)].last;
     var entry = dpos;
+    var prev_samples: u32 = samples;
     var chunk = m4_g32(entry);
     samples = m4_g32(entry + 4);
     var id = m4_g32(entry + 8);
-    var prev_samples: u32 = 0;
     var next_chunk: u32 = 0;
     var n: u64 = 0;
     var found = false;
@@ -1024,6 +1030,7 @@ fn m4_update_stsc(t: i64) -> i64 {
     if m4_crop_stsc(t, true) != M4_OK { return M4_ERROR; }
     if m4_crop_stsc(t, false) != M4_OK { return M4_ERROR; }
     let data = m4_out[m4_ob(t, M4_STSC_DATA)];
+    if data.pos == data.last { m4_out[m4_ob(t, M4_STSC_DATA)].on = false; }
     let start_chunk = m4_tr[t].start_chunk as! u32;
     var entry = data.pos;
     while entry < data.last {
@@ -1284,6 +1291,7 @@ fn m4_atofp(line: const u8[:], point0: i64) -> i64 {
 fn m4_reset(f: HFile&, path: const u8[:], start: i64, length: u64) {
     m4_mem.clear();
     m4_tr.clear();
+    m4_traks_seen = 0;
     m4_out.clear();
     m4_err.clear();
     m4_name.clear();

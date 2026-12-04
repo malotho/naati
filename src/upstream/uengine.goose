@@ -144,7 +144,7 @@ struct UpCtx {
     // trailer lines of the response ("name: value\r\n"..., u->headers_in.trailers) for $upstream_trailer_*
     tr_off: i64 = 0, tr_cap: i64 = 0, tr_len: i64 = 0, trl_all: RStr = RStr {},
     // TLS to the upstream (proxy_pass https://): wanted, the connection, the name it was checked against
-    ssl_on: bool = false, ssl: u64 = 0, ssl_name: u8[..256] = [], ssl_cert_h: u64 = 0,
+    ssl_on: bool = false, ssl: u64 = 0, ssl_name: u8[..256] = [], ssl_name_h: u64 = 0, ssl_cert_h: u64 = 0,
     cc: UpCache = UpCache {},        // the cache (upstream/ucache.goose)
 }
 
@@ -407,11 +407,15 @@ fn up_handler(r: Req&) -> i64 {
     let ui = up_get(r.conn);
     var u .= up_pool.items[ui];
     let L .= hc_locs[r.loc];
+    let prev_cc_made = u.cc.made;
+    let prev_cc_status = u.cc.status;
+    if prev_cc_made { uc_release(u); u.cc = UpCache {}; }
     u.loc = r.loc;
     u.phase = UP_IDLE;
     let hh = if r.ch != 0 { r.ch } else { hc_locs[r.loc].handler };
     u.module = if hh == HH_MEMCACHED { UM_MEMCACHED } else if hh == HH_FASTCGI { UM_FASTCGI } else if hh == HH_GRPC { UM_GRPC } else { UM_PROXY };
     if hh == HH_UWSGI { u.module = UM_UWSGI; } else if hh == HH_SCGI { u.module = UM_SCGI; }
+    if prev_cc_made && um_conf(u).cc.on == 0 { u.cc.status = prev_cc_status; }
     if u.module == UM_PROXY && L.px.u.pass < 0 {
         hl_req_error(r, 2, -1, "no upstream configuration");
         return 500;
@@ -526,6 +530,11 @@ fn up_init_request(idx: i64, ui: i64) {
         }
         if found < 0 {
             if u.res_unix {
+                if host.len > 112 {
+                    up_log(r, 3, -1, str("too long unix socket path \"", host, "\""), "");
+                    up_finalize(idx, ui, 500);
+                    return;
+                }
                 u.direct = true; u.dunix = true;
                 u.dpath.clear(); u.dpath.append(host);
                 u.dname.clear(); format(u.dname, "unix:", host);
@@ -756,7 +765,7 @@ fn up_connect(idx: i64, ui: i64) {
     u.eof = false; u.err = false; u.timedout = false; u.ferr = false; u.pp_blk = false; u.ob_head = -1;
     // a cached keepalive connection to that peer
     if u.ub >= 0 && up_blocks[u.ub].ka > 0 {
-        let fd = up_ka_take(u.ub, addr, port, path, u);
+        let fd = up_ka_take(r, u.ub, addr, port, path, u);
         if fd >= 0 {
             u.fd = fd;
             u.cached = true;
@@ -776,6 +785,7 @@ fn up_connect(idx: i64, ui: i64) {
         up_finalize(idx, ui, 500);
         return;
     }
+    if !unix { hio_nodelay(fd); }
     if um_conf(u).socket_keepalive { uio_so_keepalive(fd); }
     if !unix && um_conf(u).bind_set && !um_conf(u).bind_off && um_conf(u).bind.n > 0 {
         up_scratch.clear();
@@ -963,6 +973,14 @@ fn up_send(idx: i64, ui: i64) {
     }
     if !u.wready { return; }
     loop {
+        if u.p2.on && u.p2.out_len > 0 && !px2_mid_frame(u) {
+            px2_flush(u);
+            if u.p2.out_len > 0 {
+                u.wready = false;
+                if !up_more_mode { up_timer(u, ui, um_conf(u).send_timeout); }
+                return;
+            }
+        }
         // chunked request body (unbuffered, ngx_http_proxy_body_output_filter): "size CRLF data CRLF" per piece
         if u.send_body && u.sch && u.sfr_pos == u.sfr.len && u.body_pos == u.fr_end && u.st_pos == u.st_len && !u.s_last {
             u.sfr.clear();
@@ -1055,6 +1073,7 @@ fn up_send(idx: i64, ui: i64) {
             up_next(idx, ui, FT_ERROR);
             return;
         }
+        if n > 0 { u.request_sent = true; }
         u.c_sent += n;
         u.st[u.cur].bytes_sent += n;
         var k = n;
@@ -1065,10 +1084,11 @@ fn up_send(idx: i64, ui: i64) {
         let bl = body.len;
         if k >= bl { u.body_pos += bl; k -= bl; } else { u.body_pos += k; k = 0; }
         u.st_pos += k;
-        // an unbuffered body: what the upstream took leaves the buffer
+        // an unbuffered body: what the upstream took leaves the buffer once it reaches client_body_buffer_size
+        // (keeping smaller bodies intact in memory for $request_body, matching NGINX *_request_buffering.t)
         if u.nobuf && !u.cb_spill && up_body_full(u) && u.body_pos == u.cb_len && u.body_pos == u.fr_end && u.st_pos == u.st_len && u.sfr_pos == u.sfr.len {
             u.cb_len = 0; u.body_pos = 0; u.fr_end = 0;
-        } else if u.nobuf && !u.sch && !u.sfc && !u.sh2 && up_body_full(u) && u.body_pos == u.cb_len {
+        } else if u.nobuf && !u.sch && !u.sfc && !u.sh2 && !u.cb_spill && up_body_full(u) && u.body_pos == u.cb_len {
             u.cb_len = 0; u.body_pos = 0;
         }
     }
@@ -1078,6 +1098,10 @@ fn up_send(idx: i64, ui: i64) {
         // the rest of the body is still to come from the client
         if !u.cb_done {
             hn_timer(c, idx, L.client_body_timeout);
+            if c.h2s >= 0 && (u.cb_len == 0 || u.body_pos >= u.cb_len) {
+                let brc = h2_body_read(idx, ui);
+                if brc > 1 { up_finalize(idx, ui, brc); return; }
+            }
             if c.h3s >= 0 && u.cb_len < up_body_bufsize(u) && h3_has_buffered_body(c.h3s) { h3_wake(c.h3s); }
         }
         return;
@@ -1109,6 +1133,16 @@ fn up_read_head(idx: i64, ui: i64) {
         let rc0 = um_parse_head(r, u);
         if rc0 == -3 { up_next(idx, ui, FT_INVALID_HEADER); return; }
         if rc0 != UC_AGAIN { up_untimer(u); if !up_head_done(idx, ui) { return; } }
+    }
+    if u.err {
+        up_log(r, 4, -1, "recv() failed", "reading response header from upstream");
+        up_next(idx, ui, FT_ERROR);
+        return;
+    }
+    if u.eof {
+        up_log(r, 4, -1, "upstream prematurely closed connection", "reading response header from upstream");
+        up_next(idx, ui, FT_ERROR);
+        return;
     }
     loop {
         if !u.rready { return; }
@@ -1405,6 +1439,9 @@ fn up_send_response(idx: i64, ui: i64) {
     let C .= um_conf(u);   // resolved once: u.module and u.loc do not change here
     let L .= hc_locs[u.loc];
     if u.has_body && !u.cb_done && !u.p2.more && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
+    if u.p2.on && !u.p2.end_stream && um_conf(u).pass_trailers {
+        r.expect_trailers = true;
+    }
     ho_reset();
     let rc = ho_send_header(r);
     if rc != 0 || r.post_action {
@@ -1642,6 +1679,10 @@ fn up_pipe(idx: i64, ui: i64) {
         var r .= cq(c);
         var u .= up_pool.items[ui];
         if u.phase != UP_PIPE { return; }
+        if (c.rready || c.err || c.eof) && !u.body_done {
+            up_check_broken(idx, ui);
+            if hn_conns.items[idx].up != ui || up_pool.items[ui].phase != UP_PIPE { return; }
+        }
         let L .= hc_locs[u.loc];
         // write what is pending
         let wr = up_flush(idx, ui);
@@ -1678,10 +1719,23 @@ fn up_pipe(idx: i64, ui: i64) {
         // proxy_limit_rate (ngx_event_pipe_read_upstream): pace the reads of a buffered response
         var rend = u2.b_cap;
         if u2.limit_rate > 0 && u2.buffering {
-            let lim = u2.limit_rate * (ht_sec - u2.p_start + 1) - u2.st[u2.cur].response_length;
+            let dt = ht_sec - u2.p_start + 1;
+            let allowed = if dt <= 0 { 0 } else if dt > HN_UNLIMITED / u2.limit_rate { HN_UNLIMITED } else { u2.limit_rate * dt };
+            let lim = if allowed == HN_UNLIMITED { HN_UNLIMITED } else { allowed - u2.st[u2.cur].response_length };
             if lim <= 0 {
                 u2.rdelayed = true;
-                up_timer(u2, ui, (-lim) * 1000 / u2.limit_rate + 1);
+                let neg = -lim;
+                var d: i64 = 1;
+                if neg == 0 {
+                    d = 1000 / u2.limit_rate;
+                    if d < 1 { d = 1; }
+                } else if neg > HN_UNLIMITED / 1000 {
+                    d = 60000;
+                } else {
+                    d = neg * 1000 / u2.limit_rate + 1;
+                }
+                if d > 60000 { d = 60000; }
+                up_timer(u2, ui, d);
                 return;
             }
             if rend - u2.b_last > lim { rend = u2.b_last + lim; }
@@ -1743,7 +1797,10 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
             if r.bf_error { c.err = true; up_client_error(idx, ui); return -1; }
             up_bf_out(c, r);
         }
-        if r.chunked_out && u.framed && u.b_sent == u.frame_end { u.framed = false; }
+        if r.chunked_out && u.framed && u.b_sent == u.frame_end {
+            u.framed = false;
+            if u.crlf_owed { up_ob_append(c, "\r\n"); u.crlf_owed = false; }
+        }
         // postpone_output (ngx_http_write_filter), per response: buffered output under the limit waits for more, a flush or
         // the end; not after a write of this response stopped short (ngx_http_writer then sends r->out), and not for a chunked
         // or HTTP/2 upstream body (their buffers reach the write filter as recycled/flushing ones, as ref-min shows: the first
@@ -1777,8 +1834,11 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
         let a = hn_mem.items[c.ob_off + c.ob_pos..c.ob_off + aend];
         let d = if u.header_only_out { hn_mem.items[0..0] } else { hn_mem.items[u.b_off + u.b_sent..u.b_off + dlim] };
         if a.len + d.len == 0 { break; }
-        if budget != HN_UNLIMITED { budget -= a.len + d.len; }
-        let n = hn_wr2(c, a, d);
+        let send_crlf = r.chunked_out && r.bf_mask == 0 && c.h2s < 0 && c.h3s < 0 && u.framed && u.crlf_owed
+            && dlim == u.frame_end && (budget == HN_UNLIMITED || a.len + d.len + 2 <= budget);
+        let want = a.len + d.len + (if send_crlf { 2 } else { 0 });
+        if budget != HN_UNLIMITED { budget -= want; }
+        let n = if send_crlf { hn_wr3(c, a, d, "\r\n") } else { hn_wr2(c, a, d) };
         if n < 0 {
             if -n == E_AGAIN {
                 u.pp_blk = true;
@@ -1792,10 +1852,17 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
         }
         pf_sent(c, n);
         var k = n;
-        if k >= a.len { c.ob_pos += a.len; k -= a.len; u.b_sent += k; } else { c.ob_pos += k; }
+        if k >= a.len { c.ob_pos += a.len; k -= a.len; } else { c.ob_pos += k; k = 0; }
+        if k >= d.len { u.b_sent += d.len; k -= d.len; } else { u.b_sent += k; k = 0; }
+        if send_crlf && u.b_sent == u.frame_end {
+            u.framed = false;
+            u.crlf_owed = false;
+            if k == 1 { up_ob_append(c, "\n"); }
+            else if k == 0 { up_ob_append(c, "\r\n"); }
+        }
         if u.ob_head >= 0 && c.ob_pos > u.ob_head { u.ob_head = -1; }
-        if n < a.len + d.len { u.pp_blk = true; }
-        if n < a.len + d.len && budget != HN_UNLIMITED { budget = 0; }
+        if n < want { u.pp_blk = true; }
+        if n < want && budget != HN_UNLIMITED { budget = 0; }
     }
     c.ob_pos = 0;
     c.ob_len = 0;
@@ -1925,7 +1992,7 @@ fn up_check_broken(idx: i64, ui: i64) {
     var c .= hn_conns.items[idx];
     var u .= up_pool.items[ui];
     let L .= hc_locs[u.loc];
-    if um_conf(u).ignore_client_abort || !c.rready { return; }
+    if cq(c).sr >= 0 || um_conf(u).ignore_client_abort || (!c.rready && !c.err && !c.eof) { return; }
     let n = hn_peek(c);
     if n > 0 { return; }   // data (a pipelined request): the socket stays readable for later
     if n < 0 && -n == E_AGAIN { c.rready = false; return; }
@@ -2142,6 +2209,10 @@ fn up_body_open(r: Req&, u: UpCtx&) -> bool {
     let B = if L.px_body >= 0 { up_bodylocs[L.px_body] } else { BodyLoc {} };
     var dir: u8[>..] = [];
     if B.temp_path.len > 0 { dir.append(hs(B.temp_path)); } else { format(dir, hc_prefix, "client_body_temp"); }
+    if dir.len + 12 > 256 {
+        hl_req_error(r, 3, -1, str("client_body_temp_path too long: \"", dir, "\""));
+        return false;
+    }
     uio_mkdir(dir, 448);
     loop {
         up_temp_seq++;
@@ -2290,6 +2361,7 @@ fn up_body_continue(idx: i64, ui: i64) {
 
 // ---- keepalive connections (ngx_http_upstream_keepalive_module), per worker ----
 struct KaConn { ub: i64 = -1, addr: u32 = 0, port: i64 = 0, path: u8[..112] = [], fd: i32 = -1, gen: u32 = 0, ssl: u64 = 0,
+                ssl_on: bool = false, ssl_tu: i64 = -1, ssl_name_h: u64 = 0, ssl_cert_h: u64 = 0,
                 requests: i64 = 0, start: i64 = 0, used: i64 = 0, deadline: i64 = 0,
                 // an HTTP/2 connection (proxy_http_version 2): the last stream id and the connection windows
                 h2: bool = false, h2_id: i64 = 0, h2_send: i64 = 0, h2_init: i64 = 0, h2_recv: i64 = 0,
@@ -2324,16 +2396,24 @@ fn pf_ka_unlink(i: i64) {
     pf_kaf.push(i);
 }
 
-fn up_ka_take(ub: i64, addr: u32, port: i64, path: const u8[:], u: UpCtx&) -> i32 {
+fn up_ka_take(r: Req&, ub: i64, addr: u32, port: i64, path: const u8[:], u: UpCtx&) -> i32 {
     var best = -1;
     let want_h2 = (u.module == UM_PROXY && hc_locs[u.loc].px.http_version == 2000) || u.module == UM_GRPC;
+    var want_tu: i64 = -1;
+    var want_nh: u64 = 0;
+    var want_ch: u64 = 0;
+    up_tls_key(r, u, want_tu, want_nh, want_ch);
     loop {
         best = -1;
         if ub >= pf_kah.len { return -1; }
         var i = pf_kah[ub];   // most recent first: the first match is the one with the highest use mark
         while i >= 0 {
             let k .= up_ka[i];
-            if k.fd >= 0 && k.addr == addr && k.port == port && k.path[..] == path && k.h2 == want_h2 { best = i; break; }
+            if k.fd >= 0 && k.addr == addr && k.port == port && k.path[..] == path && k.h2 == want_h2
+                && k.ssl_on == u.ssl_on
+                && (!u.ssl_on || (k.ssl_tu == want_tu && k.ssl_name_h == want_nh && k.ssl_cert_h == want_ch)) {
+                best = i; break;
+            }
             i = k.next;
         }
         if best < 0 { return -1; }
@@ -2345,6 +2425,8 @@ fn up_ka_take(ub: i64, addr: u32, port: i64, path: const u8[:], u: UpCtx&) -> i3
     var k .= up_ka[best];
     let fd = k.fd;   // stays registered: up_connect re-points its token (EPOLL_CTL_MOD)
     u.ssl = k.ssl;
+    u.ssl_name_h = k.ssl_name_h;
+    u.ssl_cert_h = k.ssl_cert_h;
     k.ssl = 0;
     u.c_requests = k.requests;
     u.c_start = k.start;
@@ -2382,6 +2464,10 @@ fn up_ka_put(u: UpCtx&, pi: i64) -> bool {
     k.addr = u.sel.paddr; k.port = u.sel.pport; if pi < up_peers.len { k.path.append(hs(p.unix)); }
     k.fd = u.fd;
     k.ssl = u.ssl;
+    k.ssl_on = u.ssl_on;
+    k.ssl_tu = if u.ssl_on { up_tu(u) } else { -1 };
+    k.ssl_name_h = if u.ssl_on { u.ssl_name_h } else { 0 };
+    k.ssl_cert_h = if u.ssl_on { u.ssl_cert_h } else { 0 };
     u.ssl = 0;
     k.requests = u.c_requests;
     k.start = u.c_start;
@@ -2536,6 +2622,8 @@ fn up_xa_redirect(idx: i64, ui: i64) {
         if keep && kpeer >= 0 && up_ka_put(u, kpeer) { u.fd = -1; }
         else { up_fd_close(u); }
     }
+    uc_release(u);
+    u.cc = UpCache {};
     u.phase = UP_DONE;
     if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
     var uri: u8[>..<] = [];
@@ -2629,6 +2717,10 @@ fn up_store_open(r: Req&, u: UpCtx&) {
     if um_conf(u).store == 0 || u.status_n != 200 || r.header_only || !u.buffering { return; }
     var dir: u8[>..] = [];
     format(dir, hc_prefix, um_temp_dir(u));
+    if dir.len + 12 > 256 {
+        hl_req_error(r, 3, -1, str("proxy_temp_path too long: \"", dir, "\""));
+        return;
+    }
     uio_mkdir(dir, 448);
     loop {
         up_store_seq++;
@@ -2747,23 +2839,37 @@ fn up_cache_revalidated(idx: i64, ui: i64) {
     var r .= cq(c);
     var u .= up_pool.items[ui];
     if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
-    var valid = u.cc.valid_sec;
+    let reval_nocache = !u.cc.cacheable || u.cc.no_cache || u.cc.expired;
+    var valid = if reval_nocache { 0 } else { u.cc.valid_sec };
     var upd = u.cc.updating_sec;
     var err = u.cc.error_sec;
     up_cache_drop_peer(u);
     u.cc.status = CS_REVALIDATED;
+    // Reset header-derived state accumulated during the 304 so uc_send_head re-parses cached Vary/flags cleanly once
+    u.cc.vary = RStr {};
+    u.cc.no_cache = false;
+    u.cc.expired = false;
+    u.cc.xa_seen = false;
+    u.cc.valid_sec = 0; u.cc.updating_sec = 0; u.cc.error_sec = 0;
+    u.cc.cacheable = true;
     var rc: i64 = 500;
     if uc_reload(u) { rc = uc_send_head(idx, ui); }
     if rc == 1 { rc = 500; }
-    if valid == 0 { valid = u.cc.valid_sec; upd = u.cc.updating_sec; err = u.cc.error_sec; }
-    if valid == 0 {
-        let v = uc_valid(um_conf(u).cc, u.status_n);
-        if v != 0 { valid = uc_sat(ht_sec, v); }
-    }
-    if valid != 0 {
-        u.cc.valid_sec = valid; u.cc.updating_sec = upd; u.cc.error_sec = err;
-        u.cc.date = ht_sec;
-        uc_update_header(r, u);
+    if !reval_nocache {
+        if valid == 0 {
+            valid = u.cc.valid_sec;
+            if upd == 0 { upd = u.cc.updating_sec; }
+            if err == 0 { err = u.cc.error_sec; }
+        }
+        if valid == 0 {
+            let v = uc_valid(um_conf(u).cc, u.status_n);
+            if v != 0 { valid = uc_sat(ht_sec, v); }
+        }
+        if valid != 0 {
+            u.cc.valid_sec = valid; u.cc.updating_sec = upd; u.cc.error_sec = err;
+            u.cc.date = ht_sec;
+            uc_update_header(r, u);
+        }
     }
     uc_free(u);
     if rc != 0 { up_client_finalize(idx, rc); return; }

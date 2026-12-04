@@ -35,6 +35,13 @@ gs_i32 sio_udp_socket(void) {
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     return fd < 0 ? -errno : fd;
 }
+/* connect() a bound UDP socket to a specific 24-byte peer address (used for SIGQUIT QUIC draining). */
+gs_i32 sio_udp_connect(gs_i32 fd, sl_u8 peer) {
+    struct sockaddr_storage ss;
+    if (peer.len < 24) return -EINVAL;
+    socklen_t l = gs_addr_in(peer.data, &ss);
+    return connect(fd, (struct sockaddr *)&ss, l) < 0 ? -errno : 0;
+}
 /* recvfrom: bytes or -errno; the sender in peer (24 bytes). */
 gs_i64 sio_recvfrom(gs_i32 fd, sl_u8 buf, sl_u8 peer) {
     struct sockaddr_storage ss; socklen_t l = sizeof ss;

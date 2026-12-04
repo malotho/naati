@@ -577,7 +577,7 @@ fn to_event(token: u64, events: u32) {
                 return;
             }
             if n == 0 { break; }
-            if f.resp.len + n > 16384 { f.over = true; } else { f.resp.append(buf[..n]); }
+            if f.resp.len + n > 16384 { f.over = true; break; } else { f.resp.append(buf[..n]); }
         }
         var resp: u8[>..] = [];
         resp.append(f.resp);

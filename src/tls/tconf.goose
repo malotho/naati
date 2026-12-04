@@ -74,7 +74,7 @@ var tl_leaves: u64[>..<] = [];      // leaf certificates of the contexts, in loa
 
 // The cycle object cache (ngx_openssl_cache_module): certificates and keys loaded for contexts, kept across reloads
 // (ssl_object_cache_inheritable) and reused while their file keeps its inode and mtime.
-struct TlCfgItem { kind: i64 = 0, path: u8[..2048] = [], h: u64 = 0, ino: u64 = 0, mtime: i64 = 0, gen: i64 = 0 }
+struct TlCfgItem { kind: i64 = 0, path: u8[..2048] = [], h: u64 = 0, dev: u64 = 0, ino: u64 = 0, mtime: i64 = 0, gen: i64 = 0 }
 var tl_cfg_items: TlCfgItem[>..<] = [];
 var tl_cfg_gen: i64 = 0;
 fn tl_obj_free(kind: i64, h: u64) {
@@ -99,13 +99,23 @@ fn tl_reset() {
     }
 }
 
-fn tl_file_id(path: const u8[:], ino: u64&, mtime: i64&) {
+fn tl_mtime_same(a: i64, b: i64) -> bool {
+    if a == b { return true; }
+    // Whole-second utime() / coarse FS zeroes sub-second nanoseconds: compare whole seconds (ssl_cache_reload.t),
+    // while sub-second kernel write timestamps detect same-second in-place replacements.
+    if a % 1000000000 == 0 || b % 1000000000 == 0 {
+        return div_euclid(a, 1000000000) == div_euclid(b, 1000000000);
+    }
+    return false;
+}
+fn tl_file_id(path: const u8[:], dev: u64&, ino: u64&, mtime: i64&) {
     var st = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 };
-    if io_stat(path, st) == 0 { ino = st.ino; mtime = st.mtime_ns / 1000000000; } else { ino = 0; mtime = 0; }
+    if io_stat(path, st) == 0 { dev = st.dev; ino = st.ino; mtime = st.mtime_ns; }
+    else { dev = 0; ino = 0; mtime = 0; }
 }
 // A chain (kind 0), key (kind 1), CA list (kind 2) or CRL list (kind 3) through the object cache (ngx_ssl_cache_fetch):
-// an object of this cycle is reused as is, one of the previous cycle while its file keeps inode and mtime. owned: the
-// caller frees it (not cached).
+// an object of this cycle is reused as is, one of the previous cycle while its file keeps dev, inode, and mtime.
+// owned: the caller frees it (not cached).
 fn tl_cfg_fetch(kind: i64, path: const u8[:], T: TlsConf&, owned: bool&, e: u8[>..]&) -> u64 {
     owned = true;
     let data = path.len >= 5 && path[..5] == "data:";
@@ -115,13 +125,14 @@ fn tl_cfg_fetch(kind: i64, path: const u8[:], T: TlsConf&, owned: bool&, e: u8[>
             if x.gen == tl_cfg_gen && x.kind == kind && x.path[..] == path { owned = false; return x.h; }
         }
     }
+    var dev: u64 = 0;
     var ino: u64 = 0;
     var mt: i64 = 0;
-    if file { tl_file_id(path, ino, mt); }
+    if file { tl_file_id(path, dev, ino, mt); }
     if path.len <= 2048 {
         for &x, i in tl_cfg_items {
             if x.gen != tl_cfg_gen - 1 || x.kind != kind || !(x.path[..] == path) { continue; }
-            if !file || (ino != 0 && x.ino == ino && x.mtime == mt) {
+            if !file || (ino != 0 && x.dev == dev && x.ino == ino && tl_mtime_same(x.mtime, mt)) {
                 var y = x;
                 y.gen = tl_cfg_gen;
                 tl_cfg_items.push(y);
@@ -138,7 +149,7 @@ fn tl_cfg_fetch(kind: i64, path: const u8[:], T: TlsConf&, owned: bool&, e: u8[>
     else if kind == 1 { h = tl_pkey_load(path, tl_passwords(T), !T.pw_none, enc, e); }
     else { h = tls_crl_load(path, e); }
     if h == 0 || path.len > 2048 || enc != 0 { return h; }
-    var x = TlCfgItem { kind: kind, h: h, ino: ino, mtime: mt, gen: tl_cfg_gen };
+    var x = TlCfgItem { kind: kind, h: h, dev: dev, ino: ino, mtime: mt, gen: tl_cfg_gen };
     x.path.append(path);
     tl_cfg_items.push(x);
     owned = false;

@@ -141,6 +141,12 @@ fn mir_create(r: Req&) -> i64 {
         q.method_name_get = r.method_name_get;
         q.method_get_forced = r.method_get_forced;
         q.has_args = r.has_args;
+        if !L.mir_body {
+            sr_pool.items[s].fake_body = true;
+            q.content_length_n = -1;
+            q.h_clen = Hv {};
+            q.chunked = false;
+        }
     }
     return RC_DECLINED;
 }
@@ -192,8 +198,16 @@ fn ad_after(r: Req&) {
 // $slice_range (ngx_http_slice_range_variable): the main request makes the context on first use.
 fn sl_var(r: Req&, out: u8[>..<]&) -> bool {
     if r.sl_sub {
+        if r.sl_range.len > 0 {
+            out.append(rq_s(r, r.sl_range));
+            return true;
+        }
         let m .= sr_main_req(r.conn);
         out.append(rq_s(r, m.sl_range));
+        return true;
+    }
+    if r.sr >= 0 && sr_pool.items[r.sr].background && r.sl_range.len > 0 {
+        out.append(rq_s(r, r.sl_range));
         return true;
     }
     if !r.sl_on {
@@ -254,6 +268,7 @@ fn sl_parse_cr(v: const u8[:], start: i64&, end: i64&, total: i64&) -> bool {
         if end >= cut && (end > cut || d > 7) { return false; }
         end = end * 10 + d; p++;
     }
+    if end == 9223372036854775807 { return false; }
     end++;
     while p < v.len && v[p] == ' ' { p++; }
     if p >= v.len || v[p] != '/' { return false; }
@@ -273,13 +288,19 @@ fn sl_parse_cr(v: const u8[:], start: i64&, end: i64&, total: i64&) -> bool {
         p++;
     }
     while p < v.len && v[p] == ' ' { p++; }
-    return p == v.len;
+    if p != v.len || start >= end || (total != -1 && end > total) { return false; }
+    return true;
 }
 
 // ngx_http_slice_header_filter: a 206 slice response becomes a part of a 200 of the whole length. 0, or RC_ERROR.
 fn sl_header(r: Req&) -> i64 {
     if r.o_status != 206 {
-        if r.sr < 0 { r.sl_on = false; return 0; }
+        if r.sr < 0 {
+            r.sl_on = false;
+            r.sl_active = false;
+            r.bf_mask &= ~(BF_SLICE | BF_RANGE);
+            return 0;
+        }
         hl_req_error(r, 4, -1, str("unexpected status code ", r.o_status, " in slice response"));
         return RC_ERROR;
     }
@@ -304,8 +325,12 @@ fn sl_header(r: Req&) -> i64 {
     }
     if !sl_parse_cr(cr, start, end, total) { hl_req_error(r, 4, -1, "invalid range in slice response"); return RC_ERROR; }
     if total == -1 { hl_req_error(r, 4, -1, "no complete length in slice response"); return RC_ERROR; }
-    let want_end = if start + size < total { start + size } else { total };
-    if start != mstart || end != want_end {
+    if start != mstart || total <= start {
+        hl_req_error(r, 4, -1, str("unexpected range in slice response: ", start, "-", end));
+        return RC_ERROR;
+    }
+    let want_end = if size >= total - start { total } else { start + size };
+    if end != want_end {
         hl_req_error(r, 4, -1, str("unexpected range in slice response: ", start, "-", end, ", expected: ", mstart, "-", want_end));
         return RC_ERROR;
     }
@@ -405,5 +430,6 @@ fn sl_body(r: Req&, data: const u8[:], last: bool, out: u8[>..<]&) {
     let s = sr_create(r, uri, args, SRF_CLONE, SP_NONE, -1);
     if s < 0 { r.bf_error = true; return; }
     sr_pool.items[s].req.sl_sub = true;
+    sr_pool.items[s].req.sl_range = r.sl_range;
     r.sl_sr = s;
 }

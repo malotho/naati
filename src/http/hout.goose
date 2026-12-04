@@ -518,7 +518,12 @@ fn ho_send_header(r: Req&) -> i64 {
     if r.sl_on && sl_header(r) != 0 { return RC_ERROR; }
     if !r.disable_nm && r.o_status == 200
         && (r.h_if_unmod.off >= 0 || r.h_if_match.off >= 0 || r.h_ims.off >= 0 || r.h_inm.off >= 0)
-        && ho_not_modified(r) == RC_412 { return RC_412; }
+        && ho_not_modified(r) == RC_412 {
+        r.bf_mask &= ~(BF_SLICE | BF_RANGE);
+        r.sl_on = false;
+        r.sl_active = false;
+        return RC_412;
+    }
     let L .= hc_locs[r.loc];
     if !L.fast_hdr || r.o_xcharset.len > 0 {
         ho_headers(r);
@@ -531,7 +536,12 @@ fn ho_send_header(r: Req&) -> i64 {
     }
     if r.allow_ranges && r.o_status == 200 && r.o_clen != -1 && r.http_version >= 1000 && L.max_ranges != 0 {
         let rc = ho_range_header(r);
-        if rc != 0 { return rc; }
+        if rc != 0 {
+            r.bf_mask &= ~(BF_SLICE | BF_RANGE);
+            r.sl_on = false;
+            r.sl_active = false;
+            return rc;
+        }
     }
     if (r.bf_mask & BF_SLICE) != 0 { sl_header_post(r); }
     if r.http_version < 2000 && (r.o_clen == -1 || r.expect_trailers) { ho_chunked_filter(r); }
@@ -743,6 +753,9 @@ fn hx_special(r: Req&, error: i64) -> i64 {
         if error == 400 || error == 497 || error == 495 || error == 496 { r.lingering_close = false; }
     }
     r.o_ctype = RStr {};
+    r.bf_mask &= ~(BF_SLICE | BF_RANGE);
+    r.sl_on = false;
+    r.sl_active = false;
     if !r.error_page && L.ep_n > 0 && r.uri_changes != 0 {
         if !L.recursive_error_pages { r.error_page = true; }
         for i in L.ep_n {
@@ -850,6 +863,7 @@ fn ho_chunk_body(r: Req&) {
         io_close(ho_fd);
         ho_fd = -1;
     }
+    if ho_kind == 3 && ho_fd >= 0 { io_close(ho_fd); ho_fd = -1; }
     ho_kind = 0;
     ho_buf.resize(hend, 0);
     if body.len > 0 {

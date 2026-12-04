@@ -29,7 +29,6 @@ import quic.qwire;
 import quic.qcrypto;
 
 let Q_CID_HT_SIZE = 4096;
-let Q_STREAM_TX_BUF: i64 = 262144;
 let Q_TX_MAX: i32 = 54;                 // 54 * 1200 = 64800 B (exact max single IPv4/IPv6 UDP_SEGMENT GSO train)
 let Q_INIT_CWND: i64 = 12000;          // 10 * 1200 (RFC 9002 §7.2)
 let Q_MAX_ACK_RANGES = 16;
@@ -345,6 +344,9 @@ struct QConn {
     idle_ms: i64 = 60000,
     last_rx_ms: i64 = 0,
     last_tx_ms: i64 = 0,
+    idle_tx_armed: bool = false,
+    draining: bool = false,
+    drain_fd: i32 = -1,
     timer_ms: i64 = 0,
     // Control frame flags
     need_hs_done: bool = false,
@@ -365,6 +367,11 @@ var q_ack_st: i64[>..<] = [];
 var q_ack_gen: u32 = 0;
 var q_rx_ack_ranges: QAckRange[..32] = [];
 var q_min_timer_ms: i64 = 0;
+var q_ep: i32 = -1;
+
+inline fn q_conn_fd(qc: QConn&) -> i32 {
+    return if qc.drain_fd >= 0 { qc.drain_fd } else { hc_socks[qc.sock].fd as i32 };
+}
 
 // Scratch buffers (single-threaded worker loop; lazily allocated on first QUIC activity)
 var q_rx_batch: u8[>..<] = [];                  // 16 x 16384 recvmmsg batch (lazily allocated only when QUIC active)
@@ -1062,16 +1069,22 @@ fn q_stream_open(qi: i64, sid: u64) -> i64 {
     return q_stream_new(qi, sid);
 }
 
+fn q_stream_tx_lim(qi: i64) -> i64 {
+    let lim = q_conns.items[qi].stream_buf_size as i64;
+    return if lim < 16384 { 16384 } else { lim };
+}
+
 fn q_stream_room(qi: i64, si: i64) -> i64 {
     if si < 0 || !q_streams.items[si].live { return -32; }
     let st .= q_streams.items[si];
     if st.tx_reset || q_conns.items[qi].closing { return -32; }
+    let lim = q_stream_tx_lim(qi);
     let used = (st.tx_end - st.tx_base) as i64;
-    if used >= Q_STREAM_TX_BUF {
+    if used >= lim {
         q_streams.items[si].tx_wait_write = true;
         return -E_AGAIN;
     }
-    return Q_STREAM_TX_BUF - used;
+    return lim - used;
 }
 
 fn q_stream_write(qi: i64, si: i64, data: const u8[:], fin: bool) -> i64 {
@@ -1286,6 +1299,8 @@ fn q_stream_close(qi: i64, si: i64) {
 fn q_stream_compact(qi: i64, si: i64) {
     if si < 0 || !q_streams.items[si].live { return; }
     var st .= q_streams.items[si];
+    let tx_lim = q_stream_tx_lim(qi);
+    let wake_min = if tx_lim / 4 < 16384 { tx_lim / 4 } else { 16384 };
     if st.tx_data_inflight == 0 && st.tx_lost < 0 {
         // O(1) fast path: all sent STREAM frames are ACKed (zero sent_head scan).
         if st.tx_sent > st.tx_base {
@@ -1295,7 +1310,7 @@ fn q_stream_compact(qi: i64, si: i64) {
                 hn_mem.items[st.tx_off..st.tx_off + rem].move_from(hn_mem.items[st.tx_off + drop..st.tx_off + drop + rem]);
             }
             st.tx_base = st.tx_sent;
-            if st.tx_wait_write && Q_STREAM_TX_BUF - rem >= 16384 && !st.closed_app {
+            if st.tx_wait_write && tx_lim - rem >= wake_min && !st.closed_app {
                 st.tx_wait_write = false;
                 h3_on_writable(qi, si, st.id);
             }
@@ -1313,7 +1328,7 @@ fn q_stream_compact(qi: i64, si: i64) {
     // Closed app stream with data still in flight/lost: no more bytes will be written, so skip walk & memmove until drained.
     if st.closed_app { return; }
     // Open stream: defer mid-flight compaction unless writer is waiting or buffer is >= half full.
-    if !st.tx_wait_write && ((st.tx_end - st.tx_base) as i64) < (Q_STREAM_TX_BUF / 2) { return; }
+    if !st.tx_wait_write && ((st.tx_end - st.tx_base) as i64) < (tx_lim / 2) { return; }
     let sgen = st.gen;
     var min_off = st.tx_sent;
     // Check lost spans
@@ -1341,7 +1356,7 @@ fn q_stream_compact(qi: i64, si: i64) {
             hn_mem.items[st.tx_off..st.tx_off + rem].move_from(hn_mem.items[st.tx_off + drop..st.tx_off + drop + rem]);
         }
         st.tx_base = min_off;
-        if st.tx_wait_write && Q_STREAM_TX_BUF - rem >= 16384 && !st.closed_app {
+        if st.tx_wait_write && tx_lim - rem >= wake_min && !st.closed_app {
             st.tx_wait_write = false;
             h3_on_writable(qi, si, st.id);
         }
@@ -1419,8 +1434,42 @@ fn q_destroy_conn(qi: i64) {
         tl_free(qc.ssl);
         qc.ssl = 0;
     }
+    if qc.drain_fd >= 0 {
+        if q_tx_n > 0 && q_tx_fd == qc.drain_fd { q_tx_flush_batch(); }
+        if q_ep >= 0 { io_epoll_ctl(q_ep, 2, qc.drain_fd, 0, 0); }
+        io_close(qc.drain_fd);
+        qc.drain_fd = -1;
+    }
     q_live--;
     q_conns.free(qi);
+}
+
+fn q_has_pending_tx(qi: i64) -> bool {
+    let qc .= q_conns.items[qi];
+    if qc.txq_head >= 0 || qc.sp[QL_APP].sent_head >= 0 || qc.sp[QL_HS].sent_head >= 0 || qc.sp[QL_INIT].sent_head >= 0 {
+        return true;
+    }
+    var si = qc.st_head;
+    while si >= 0 {
+        let st .= q_streams.items[si];
+        if !st.tx_reset && (st.tx_base < st.tx_end || st.tx_lost >= 0 || (st.tx_fin && !st.tx_fin_sent)) {
+            return true;
+        }
+        si = st.next;
+    }
+    return false;
+}
+
+fn q_try_finish_drain(qi: i64) {
+    if qi < 0 || qi >= q_conns.items.len { return; }
+    let qc .= q_conns.items[qi];
+    if !qc.live || !qc.draining || qc.closing || qc.active_reqs > 0 { return; }
+    if q_has_pending_tx(qi) { return; }
+    q_close_conn(qi, false, QE_NO_ERROR);
+    if q_conns.items[qi].live {
+        q_conns.items[qi].close_at = ht_mono + 50;
+        q_update_timer(qi);
+    }
 }
 
 fn q_close_conn_msg(qi: i64, app: bool, err: u64, msg: const u8[:]) {
@@ -1739,8 +1788,10 @@ fn q_ocsp_resume(qi: i64, gen: u32) {
 fn q_on_ack(qi: i64, li: i64, largest: u64, ack_delay_raw: u64, ranges: const QAckRange[:]) {
     var qc .= q_conns.items[qi];
     var sp .= qc.sp[li];
+    let in_flight_before = qc.in_flight;
     var newly_acked_bytes: i64 = 0;
     var largest_newly_acked_ms: i64 = -1;
+    var max_acked_ms: i64 = -1;
     q_ack_st.clear();
     q_ack_gen++;
     if q_ack_gen == 0 {
@@ -1771,6 +1822,7 @@ fn q_on_ack(qi: i64, li: i64, largest: u64, ack_delay_raw: u64, ranges: const QA
                 qc.in_flight -= pk.bytes;
                 if qc.in_flight < 0 { qc.in_flight = 0; }
                 newly_acked_bytes += pk.bytes;
+                if pk.sent_ms > max_acked_ms { max_acked_ms = pk.sent_ms; }
             }
             if pk.pn == largest && pk.ack_eliciting { largest_newly_acked_ms = pk.sent_ms; }
             if (pk.pn as i64) > sp.largest_acked { sp.largest_acked = pk.pn as i64; }
@@ -1827,7 +1879,10 @@ fn q_on_ack(qi: i64, li: i64, largest: u64, ack_delay_raw: u64, ranges: const QA
         }
         qc.pto_count = 0;
     }
-    if newly_acked_bytes > 0 {
+    // Detect lost packets (packet threshold = 3 or time threshold = max(9/8 * max(srtt, latest), 1ms))
+    // before growing cwnd so loss-triggering ACKs enter congestion recovery first (RFC 9002 §7.3.2).
+    q_detect_lost(qi, li);
+    if newly_acked_bytes > 0 && max_acked_ms > qc.cong_rec_start && in_flight_before * 2 >= qc.cwnd {
         if qc.cwnd < qc.ssthresh {
             qc.cwnd += newly_acked_bytes;
         } else {
@@ -1835,10 +1890,9 @@ fn q_on_ack(qi: i64, li: i64, largest: u64, ack_delay_raw: u64, ranges: const QA
         }
         if qc.cwnd > 4194304 { qc.cwnd = 4194304; }
     }
-    // Detect lost packets (packet threshold = 3 or time threshold = max(9/8 * max(srtt, latest), 1ms))
-    q_detect_lost(qi, li);
     // Compact TX buffers of newly acked streams
     for k in q_ack_st.len { q_stream_compact(qi, q_ack_st[k]); }
+    q_try_finish_drain(qi);
     q_post(qi);
 }
 
@@ -2589,6 +2643,7 @@ fn q_create_conn(si: i64, pa: const u8[24], cli_dcid: const u8[:], cli_scid: con
     qc.start_ms = ht_mono;
     qc.last_rx_ms = ht_mono;
     qc.last_tx_ms = ht_mono;
+    qc.idle_tx_armed = true;
     q_unpack_peer(qc, pa);
     // Bound local socket address
     var lp = HPeer { addr: 0, port: 0 };
@@ -2717,6 +2772,11 @@ fn q_record_sent(qi: i64, li: i64, pn: u64, bytes: i64, ack_el: bool, n_items: i
     if ack_el {
         qc.in_flight += bytes;
         sp.last_ae_ms = ht_mono;
+        // RFC 9000 §10.1: restart idle timer on first ack-eliciting packet sent after receiving a packet
+        if qc.idle_tx_armed {
+            qc.last_tx_ms = ht_mono;
+            qc.idle_tx_armed = false;
+        }
     }
 }
 
@@ -3020,7 +3080,6 @@ fn q_build_space_pkt(qi: i64, li: i64, max_bytes: i64, out: u8[:], is_pto: bool)
     sp.next_pn++;
     if li == QL_APP { qc.tx_app_pkts++; }
     qc.tx_bytes += total;
-    qc.last_tx_ms = ht_mono;
     if !qc.closing { q_record_sent(qi, li, pn, total, ack_el, ni); }
     return total;
 }
@@ -3056,7 +3115,7 @@ fn q_discard_space(qi: i64, li: i64) {
 fn q_send_ping_pkt(qi: i64) {
     var qc .= q_conns.items[qi];
     if !qc.tx_keys[QL_APP].ready { return; }
-    let fd = hc_socks[qc.sock].fd as i32;
+    let fd = q_conn_fd(qc);
     if fd < 0 { return; }
     var sp .= qc.sp[QL_APP];
     let pn = sp.next_pn;
@@ -3075,7 +3134,6 @@ fn q_send_ping_pkt(qi: i64) {
     sp.next_pn++;
     qc.tx_app_pkts++;
     qc.tx_bytes += total;
-    qc.last_tx_ms = ht_mono;
     q_record_sent(qi, QL_APP, pn, total, true, 0);
     q_tx_enqueue(fd, q_txpkt[..total], qc.peer_raw[..]);
 }
@@ -3097,7 +3155,7 @@ fn q_send_mtu_probe(qi: i64) {
     if target > Q_MAX_MTU { target = Q_MAX_MTU; }
     if target <= qc.mtu { qc.mtu_done = true; return; }
     if qc.in_flight + target > qc.cwnd { return; }
-    let fd = hc_socks[qc.sock].fd as i32;
+    let fd = q_conn_fd(qc);
     if fd < 0 { return; }
     var sp .= qc.sp[QL_APP];
     let pn = sp.next_pn;
@@ -3126,7 +3184,6 @@ fn q_send_mtu_probe(qi: i64) {
     }
     if sr < 0 { return; }
     qc.tx_bytes += total;
-    qc.last_tx_ms = ht_mono;
     qc.mtu_probe = total;
     qc.mtu_probe_pn = pn as i64;
     q_record_sent(qi, QL_APP, pn, total, true, 0);
@@ -3135,7 +3192,7 @@ fn q_send_mtu_probe(qi: i64) {
 fn q_send_path_pkt(qi: i64, frame_type: u64, data8: const u8[:], peer: const u8[24], pad_target: i64) -> i64 {
     var qc .= q_conns.items[qi];
     if !qc.tx_keys[QL_APP].ready { return 0; }
-    let fd = hc_socks[qc.sock].fd as i32;
+    let fd = q_conn_fd(qc);
     if fd < 0 { return 0; }
     var sp .= qc.sp[QL_APP];
     let pn = sp.next_pn;
@@ -3159,7 +3216,6 @@ fn q_send_path_pkt(qi: i64, frame_type: u64, data8: const u8[:], peer: const u8[
     sp.next_pn++;
     qc.tx_app_pkts++;
     qc.tx_bytes += total;
-    qc.last_tx_ms = ht_mono;
     var ni: i32 = 0;
     if frame_type == QF_PATH_CHALLENGE {
         q_tmp_items[0] = QSentItem { kind: QI_PATH_CHAL };
@@ -3174,7 +3230,7 @@ fn q_flush(qi: i64) {
     if qi < 0 || qi >= q_conns.items.len || !q_conns.items[qi].live { return; }
     q_ensure_bufs();
     var qc .= q_conns.items[qi];
-    let fd = hc_socks[qc.sock].fd as i32;
+    let fd = q_conn_fd(qc);
     if fd < 0 { return; }
     // Standalone CONNECTION_CLOSE datagram so coalescing never truncates or drops it
     if qc.closing {
@@ -3275,11 +3331,14 @@ fn q_flush(qi: i64) {
     }
     if hit_cap && q_conns.items[qi].live && !q_conns.items[qi].closing && !q_conns.items[qi].mig_active {
         let qcr .= q_conns.items[qi];
-        if qcr.in_flight < qcr.cwnd && (qcr.addr_validated || q_amp_rem(qcr) >= 64) {
+        // Cap un-ACKed back-to-back GSO spin bursts at 128 KiB so receiver SO_RCVBUF (default 212 KiB) never tail-drops;
+        // further trains up to full cwnd are driven via ACK clocking in q_on_ack.
+        if qcr.in_flight < qcr.cwnd && qcr.in_flight < 131072 && (qcr.addr_validated || q_amp_rem(qcr) >= 64) {
             q_post_next(qi);
         }
     }
     if !q_tx_batching { q_tx_flush_batch(); }
+    q_try_finish_drain(qi);
     q_update_timer(qi);
 }
 
@@ -3389,6 +3448,7 @@ fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24]) {
             }
             qc.rx_bytes += pkt.len;
             qc.last_rx_ms = ht_mono;
+            qc.idle_tx_armed = true;
             if li == QL_HS {
                 qc.addr_validated = true;
                 q_discard_space(qi, QL_INIT);
@@ -3478,6 +3538,7 @@ fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24]) {
             qc.rx_bytes += pkt.len;
             qc.ku_rx_bytes += pkt.len;
             qc.last_rx_ms = ht_mono;
+            qc.idle_tx_armed = true;
             qc.addr_validated = true;
             if qc.hs_done {
                 q_discard_space(qi, QL_INIT);
@@ -3519,6 +3580,35 @@ fn q_udp_recv(si: i64) {
     q_tx_flush_batch();
 }
 
+// Entry point from http_worker_loop on EPOLLIN for a per-connection SIGQUIT draining UDP socket
+fn q_drain_recv(qi: i64) {
+    if qi < 0 || qi >= q_conns.items.len { return; }
+    let fd = q_conns.items[qi].drain_fd;
+    let si = q_conns.items[qi].sock;
+    if !q_conns.items[qi].live || fd < 0 { return; }
+    q_ensure_bufs();
+    if q_rx_batch.len < 262144 { q_rx_batch.resize(262144, 0); }
+    var pa: u8[24] = [0; 24];
+    q_tx_batching = true;
+    for batch in 16 {
+        let cnt = sio_recvmmsg(fd, q_rx_batch[..], 16384, q_rx_peers[..], q_rx_lens[..], 16);
+        if cnt <= 0 { break; }
+        for j in cnt {
+            if !q_conns.items[qi].live { break; }
+            let n: i64 = q_rx_lens[j];
+            if n <= 0 || n > 16384 { continue; }
+            let poff = j * 24;
+            pa[..].move_from(q_rx_peers[poff..poff + 24]);
+            let boff = j * 16384;
+            q_handle_dgram(si, q_rx_batch[boff..boff + n], pa);
+        }
+        if !q_conns.items[qi].live || cnt < 16 { break; }
+    }
+    q_tx_batching = false;
+    q_run_posted();
+    q_tx_flush_batch();
+}
+
 fn q_run_posted() {
     q_tx_batching = true;
     var k: i64 = 0;
@@ -3536,13 +3626,16 @@ fn q_run_posted() {
 }
 
 // ---- Timers (Loss / PTO / Idle / Close) ----
-fn q_pto_ms(qc: QConn&) -> i64 {
+fn q_base_pto_ms(qc: QConn&) -> i64 {
     var pto = qc.srtt_ms + (if 4 * qc.rttvar_ms > 10 { 4 * qc.rttvar_ms } else { 10 }) + 25;
     if pto < 250 { pto = 250; }
+    return pto;
+}
+
+fn q_pto_ms(qc: QConn&) -> i64 {
     var sh = qc.pto_count;
     if sh > 4 { sh = 4; }
-    pto = pto << sh;
-    return pto;
+    return q_base_pto_ms(qc) << sh;
 }
 
 inline fn q_timer_track(ms: i64) {
@@ -3553,8 +3646,9 @@ fn q_update_timer(qi: i64) {
     var qc .= q_conns.items[qi];
     if !qc.live { return; }
     if qc.closing { qc.timer_ms = qc.close_at; q_timer_track(qc.timer_ms); return; }
+    let base_pto = q_base_pto_ms(qc);
     let pto = q_pto_ms(qc);
-    let eff_idle = if 3 * pto > qc.idle_ms { 3 * pto } else { qc.idle_ms };
+    let eff_idle = if 3 * base_pto > qc.idle_ms { 3 * base_pto } else { qc.idle_ms };
     var next_ms = (if qc.last_rx_ms > qc.last_tx_ms { qc.last_rx_ms } else { qc.last_tx_ms }) + eff_idle;
     if !qc.hs_done && qc.start_ms + 10000 < next_ms { next_ms = qc.start_ms + 10000; }
     if qc.rx_prev_exp_ms > 0 && qc.rx_prev_exp_ms < next_ms { next_ms = qc.rx_prev_exp_ms; }
@@ -3611,8 +3705,9 @@ fn q_run_timers() {
             q_key_free(q_conns.items[i].rx_app_prev);
             q_conns.items[i].rx_prev_exp_ms = 0;
         }
+        let base_pto = q_base_pto_ms(qc);
         let pto = q_pto_ms(qc);
-        let eff_idle = if 3 * pto > qc.idle_ms { 3 * pto } else { qc.idle_ms };
+        let eff_idle = if 3 * base_pto > qc.idle_ms { 3 * base_pto } else { qc.idle_ms };
         let last_act = if qc.last_rx_ms > qc.last_tx_ms { qc.last_rx_ms } else { qc.last_tx_ms };
         if ht_mono >= last_act + eff_idle {
             q_destroy_conn(i);
@@ -3644,7 +3739,7 @@ fn q_run_timers() {
                         var pk = q_pkts.items[p];
                         q_requeue_pkt(i, pk);
                     }
-                    let fd = hc_socks[q_conns.items[i].sock].fd as i32;
+                    let fd = q_conn_fd(q_conns.items[i]);
                     let n = q_build_space_pkt(i, li, Q_MAX_DGRAM, q_dgram[..Q_MAX_DGRAM], true);
                     if n > 0 && fd >= 0 { q_tx_enqueue(fd, q_dgram[..n], q_conns.items[i].peer_raw[..]); }
                 }
@@ -3683,9 +3778,38 @@ fn q_drain(exclude_qi: i64) -> i64 {
     return closed;
 }
 
-fn q_shutdown() {
+fn q_sock_needed(si: i64) -> bool {
+    if q_live == 0 { return false; }
+    for i in q_conns.items.len {
+        let qc .= q_conns.items[i];
+        if qc.live && qc.sock == si && qc.drain_fd < 0 { return true; }
+    }
+    return false;
+}
+
+fn q_shutdown(ep: i32, tok_base: u64) {
+    q_ep = ep;
     for i in q_conns.items.len {
         if !q_conns.items[i].live { continue; }
+        // Migrate draining connections off shared SO_REUSEPORT UDP listeners onto 4-tuple connected sockets
+        // so the exiting worker can close the shared listener immediately (zero Initial/ACK theft across SIGHUP).
+        // If bind fails (e.g. unprivileged worker on port < 1024), drain_fd stays -1 and q_sock_needed keeps s.fd open.
+        if q_conns.items[i].drain_fd < 0 {
+            let s .= hc_socks[q_conns.items[i].sock];
+            if s.rp_n > 0 && ep >= 0 {
+                var stage: i32 = 0;
+                let dfd = sio_udp_listen4(s.addr, s.port as i32, 1, stage);
+                if dfd >= 0 {
+                    if sio_udp_connect(dfd, q_conns.items[i].peer_raw[..]) == 0 {
+                        let _ = sio_udp_df(dfd);
+                        q_conns.items[i].drain_fd = dfd;
+                        io_epoll_ctl(ep, 1, dfd, tok_base | (i as u64), EPOLLIN);
+                    } else {
+                        io_close(dfd);
+                    }
+                }
+            }
+        }
         if q_conns.items[i].h3 >= 0 { h3_on_shutdown(i); }
         else { q_close_conn(i, false, QE_NO_ERROR); }
     }

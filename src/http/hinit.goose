@@ -163,7 +163,7 @@ fn hi_close_new() {
             var full: u8[>..] = [];
             format(full, "rp", k, ":", key);
             var mine = true;
-            for &o in hi_old { if o.key[..] == full[..] && o.fd == -1 { mine = false; } }
+            for &o in hi_old { if o.key[..] == full[..] && o.fd == -1 { o.fd = fd; mine = false; break; } }
             if mine { io_close(fd as i32); }
         }
         s.fd = -1;
@@ -175,7 +175,7 @@ fn hi_close_new() {
         var skey: u8[>..] = [];
         if s.udp { skey.append("udp:"); }
         hc_addr_text(skey, s.addr, s.port);
-        for &o in hi_old { if o.key[..] == skey[..] && o.fd == -1 { mine = false; } }
+        for &o in hi_old { if o.key[..] == skey[..] && o.fd == -1 { o.fd = s.fd; mine = false; break; } }
         if mine { io_close(s.fd as i32); }
         s.fd = -1;
     }
@@ -269,16 +269,16 @@ fn http_init(prefix: const u8[:]) -> bool {
     for &e in hc_errlogs { if e.fd > 2 && !contains(oldfds, e.fd) { oldfds.push(e.fd); } }
     for &f in hc_logfiles { if f.fd > 2 && !contains(oldfds, f.fd) { oldfds.push(f.fd); } }
     let ok = http_compile(prefix) && mail_compile(hc_main_log) && stream_compile(hc_main_log) && hi_core_affinity();
-    tl_pw_settle(ok);
     hi_warns();
-    if !ok { return false; }
-    if !lz_finish() { return false; }
-    if !lz_create() { return false; }
+    if !ok { tl_pw_settle(false); return false; }
+    if !lz_finish() { tl_pw_settle(false); return false; }
+    if !lz_create() { tl_pw_settle(false); return false; }
     cc_create_paths();
-    if !uz_create() { return false; }
+    if !uz_create() { tl_pw_settle(false); return false; }
     st_init();
-    if !hi_open_logs() { hi_close_new_logs(oldfds); return false; }
-    if !hi_open_listeners() { hi_close_new_logs(oldfds); return false; }
+    if !hi_open_logs() { hi_close_new_logs(oldfds); tl_pw_settle(false); return false; }
+    if !hi_open_listeners() { hi_close_new_logs(oldfds); tl_pw_settle(false); return false; }
+    tl_pw_settle(true);
     for fd in oldfds { io_close(fd as i32); }
     // sockets of the old configuration that are no longer configured
     for &o in hi_old { if o.fd >= 0 { io_close(o.fd as i32); } }

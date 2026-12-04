@@ -42,12 +42,27 @@ fn hn_rate_limit(c: Conn&, r: Req&) -> i64 {
         r.lra_val = hn_cv_size(r, L.lra);
         r.lra_set = true;
     }
-    return r.limit_rate_val * (ht_sec - r.start_sec_ms / 1000 + 1) - (c.sent - r.lra_val);
+    let dt = ht_sec - r.start_sec_ms / 1000 + 1;
+    if dt > 0 && dt > HN_UNLIMITED / r.limit_rate_val { return HN_UNLIMITED; }
+    let allowed = if dt <= 0 { 0 } else { r.limit_rate_val * dt };
+    let over = c.sent - r.lra_val;
+    if over < 0 && allowed > HN_UNLIMITED + over { return HN_UNLIMITED; }
+    return allowed - over;
 }
 
 fn hn_rate_wait(c: Conn&, idx: i64, limit: i64) {
     let r .= cq(c);
-    let d = (-limit) * 1000 / r.limit_rate_val + 1;
+    let neg = if limit < 0 { -limit } else { 0 };
+    var d: i64 = 1;
+    if neg == 0 {
+        d = 1000 / r.limit_rate_val;
+        if d < 1 { d = 1; }
+    } else if neg > HN_UNLIMITED / 1000 {
+        d = 60000;
+    } else {
+        d = neg * 1000 / r.limit_rate_val + 1;
+    }
+    if d > 60000 { d = 60000; }
     c.delayed = true;
     hn_timer(c, idx, d);
 }
@@ -60,8 +75,10 @@ fn hn_rate_after(c: Conn&, idx: i64, sent0: i64) {
     if s < 0 { s = 0; }
     var ns = c.sent - r.lra_val;
     if ns < 0 { ns = 0; }
-    var d = (ns - s) * 1000 / r.limit_rate_val;
+    let delta = ns - s;
+    var d = if delta <= 0 { 1 } else if delta > HN_UNLIMITED / 1000 { 60000 } else { delta * 1000 / r.limit_rate_val };
     if d <= 0 { d = 1; }
+    if d > 60000 { d = 60000; }
     c.delayed = true;
     hn_timer(c, idx, d);
 }

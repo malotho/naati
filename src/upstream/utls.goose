@@ -94,6 +94,37 @@ fn up_tu(u: UpCtx&) -> i64 {
     return hc_locs[u.loc].px.tu;
 }
 
+// Evaluates the TLS keepalive-isolation identity (tu_conf index, SNI hash, dynamic client-cert hash) for u.
+fn up_tls_key(r: Req&, u: UpCtx&, tu_out: i64&, name_h: u64&, cert_h: u64&) {
+    if !u.ssl_on { tu_out = -1; name_h = 0; cert_h = 0; return; }
+    let ti = up_tu(u);
+    tu_out = ti;
+    name_h = 0;
+    cert_h = 0;
+    if ti < 0 || ti >= tu_confs.len { return; }
+    let U .= tu_confs[ti];
+    if tu_server_name(U) || tu_verify(U) {
+        var name: u8[>..<] = [];
+        if U.has_name { http_eval_cv(r, U.name, name); }
+        else if u.res_vars { name.append(rq_s(r, u.res_host)); }
+        else if u.ub >= 0 { name.append(hs(up_blocks[u.ub].name)); }
+        var e = name.len;
+        var p = 0;
+        if e > 0 && name[0] == '[' { let rb = position(name[..], ']'); if rb >= 0 { p = rb; } }
+        let colon = position(name[p..], ':');
+        if colon >= 0 { e = p + colon; }
+        let nm = name[..if e > 255 { 255 } else { e }];
+        name_h = if nm.len > 0 { hash_keyed(nm) } else { 0 };
+    }
+    if U.cert_vars {
+        var cp: u8[>..<] = [];
+        http_eval_cv(r, U.cert_cv, cp);
+        var kp: u8[>..<] = [];
+        http_eval_cv(r, U.key_cv, kp);
+        cert_h = hash_keyed2(ti as! u64, 1, cp[..], kp[..]);
+    }
+}
+
 // ngx_http_upstream_ssl_init_connection, after the TCP connection is established.
 fn up_ssl_start(idx: i64, ui: i64) {
     var c .= hn_conns.items[idx];
@@ -136,6 +167,7 @@ fn up_ssl_start(idx: i64, ui: i64) {
         }
         u.ssl_name.append(nm[..if nm.len > 255 { 255 } else { nm.len }]);
     }
+    u.ssl_name_h = if u.ssl_name.len > 0 { hash_keyed(u.ssl_name[..]) } else { 0 };
     u.ssl_cert_h = 0;
     if U.cert_vars {
         var cp: u8[>..<] = [];

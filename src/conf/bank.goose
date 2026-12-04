@@ -74,6 +74,7 @@ var bk_hc_listens: HListen[>..<] = [];
 var bk_hc_addrs: HAddr[>..<] = [];
 var bk_hc_anames: HName[>..<] = [];
 var bk_hc_socks: HSock[>..<] = [];
+var bk_hc_rpfds: i64[>..<] = [];
 var bk_hc_fmts: HFmt[>..<] = [];
 var bk_hc_logfiles: HLogFile[>..<] = [];
 var bk_hc_errlogs: HErrLog[>..<] = [];
@@ -240,6 +241,7 @@ fn bank_save() {
     bk_hc_addrs = copy(hc_addrs);
     bk_hc_anames = copy(hc_anames);
     bk_hc_socks = copy(hc_socks);
+    bk_hc_rpfds = copy(hc_rpfds);
     bk_hc_fmts = copy(hc_fmts);
     bk_hc_logfiles = copy(hc_logfiles);
     bk_hc_errlogs = copy(hc_errlogs);
@@ -364,8 +366,23 @@ fn bank_save() {
 }
 
 fn bank_restore() {
-    // SSL objects of the failed load
-    tl_free_objects(tl_ctxs, tl_chains);
+    // Free ONLY SSL objects created by the failed load — if conf_read() or core_compile() failed before
+    // tl_reset(), tl_ctxs/tl_chains/tl_x509s still hold the running configuration's live OpenSSL pointers!
+    for x in tl_ctxs {
+        var old = false;
+        for o in bk_tl_ctxs { if o == x { old = true; break; } }
+        if !old { tls_ctx_free(x); }
+    }
+    for h in tl_chains {
+        var old = false;
+        for o in bk_tl_chains { if o == h { old = true; break; } }
+        if !old { tls_chain_free(h); }
+    }
+    for h in tl_x509s {
+        var old = false;
+        for o in bk_tl_x509s { if o == h { old = true; break; } }
+        if !old { tls_x509_free(h); }
+    }
     tl_confs = copy(bk_tl_confs);
     tl_strs = copy(bk_tl_strs);
     tl_cvs = copy(bk_tl_cvs);
@@ -373,7 +390,6 @@ fn bank_restore() {
     tl_ctxs = copy(bk_tl_ctxs);
     tl_chains = copy(bk_tl_chains);
     tl_leaves = copy(bk_tl_leaves);
-    for h in tl_x509s { tls_x509_free(h); }
     tu_confs = copy(bk_tu_confs);
     tl_staples = copy(bk_tl_staples);
     tl_x509s = copy(bk_tl_x509s);
@@ -419,6 +435,7 @@ fn bank_restore() {
     hc_addrs = copy(bk_hc_addrs);
     hc_anames = copy(bk_hc_anames);
     hc_socks = copy(bk_hc_socks);
+    hc_rpfds = copy(bk_hc_rpfds);
     hc_fmts = copy(bk_hc_fmts);
     hc_logfiles = copy(bk_hc_logfiles);
     hc_errlogs = copy(bk_hc_errlogs);
@@ -582,6 +599,7 @@ fn bank_drop() {
     bk_hc_addrs.clear();
     bk_hc_anames.clear();
     bk_hc_socks.clear();
+    bk_hc_rpfds.clear();
     bk_hc_fmts.clear();
     bk_hc_logfiles.clear();
     bk_hc_errlogs.clear();

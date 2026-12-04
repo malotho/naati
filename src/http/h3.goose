@@ -348,13 +348,10 @@ fn h3_on_shutdown(qi: i64) {
     h3_send_goaway(h);
     q_flush(qi);
     if h3_conns.items[h].processing == 0 {
-        // Let the GOAWAY packet leave immediately, then close cleanly after a brief grace window
-        var qc .= q_conns.items[qi];
-        if !qc.closing {
-            qc.closing = true;
-            qc.close_sent = true;
-            qc.close_at = ht_mono + 50;
-            q_update_timer(qi);
+        // Drain all queued/in-flight stream bytes + FIN + GOAWAY cleanly before sending CONNECTION_CLOSE(NO_ERROR).
+        if q_conns.items[qi].live && !q_conns.items[qi].closing {
+            q_conns.items[qi].draining = true;
+            q_try_finish_drain(qi);
         }
     }
 }

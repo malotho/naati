@@ -47,6 +47,17 @@ let NF_USED: i64 = 1;
 let NF_EXISTS: i64 = 2;
 let NF_UPDATING: i64 = 4;
 let NF_DELETING: i64 = 8;
+let NF_MASK: i64 = 15;
+
+// Bits 32..63 of CzNode.flags hold the updating worker's pid while NF_UPDATING is set,
+// allowing immediate recovery (and leaked refcount reclamation) if the updating worker is SIGKILLed.
+fn uc_updater_dead(flags: i64) -> bool {
+    let pid = ((flags as! u64) >> 32) as i32;
+    return pid > 0 && proc_kill(pid, 0) == -3;
+}
+fn uc_updating_flags(flags: i64) -> i64 {
+    return (flags & NF_MASK) | NF_UPDATING | ((proc_getpid() as! u64) << 32) as! i64;
+}
 
 // $upstream_cache_status values (NGX_HTTP_CACHE_*)
 let CS_MISS = 1;
@@ -502,7 +513,7 @@ recursive fn uc_open(r: Req&, u: UpCtx&) -> i64 {
             c.length = st.size;
             c.fs_size = (st.size + 4095) / 4096 * 4096;
             let rrc = uc_read(r, u);
-            if rrc == UCR_OK || rrc == UCR_STALE || rrc == UCR_UPDATING { uc_fdc_put(c); }
+            if (rrc == UCR_OK || rrc == UCR_STALE || rrc == UCR_UPDATING) && !r.sl_on && !r.sl_sub && r.sl_range.len == 0 { uc_fdc_put(c); }
             return rrc;
         }
     }
@@ -608,8 +619,11 @@ recursive fn uc_read(r: Req&, u: UpCtx&) -> i64 {
         loop {
             let ver = cz_get(pi, c.slot, nd);
             if ver < 0 { return UCR_STALE; }
-            if (nd.flags & NF_UPDATING) != 0 { return UCR_UPDATING; }
-            nd.flags |= NF_UPDATING;
+            if (nd.flags & NF_UPDATING) != 0 {
+                if !uc_updater_dead(nd.flags) { return UCR_UPDATING; }
+                if nd.count > 1 { nd.count--; }
+            }
+            nd.flags = uc_updating_flags(nd.flags);
             if cz_put(pi, c.slot, ver, nd) {
                 c.updating = true;
                 c.lock_time = nd.lock_time;
@@ -692,9 +706,12 @@ fn uc_node_release(c: UpCache&, clear_updating: bool) {
         let ver = cz_get(c.path, c.slot, n);
         if ver < 0 || n.k0 != uc_k(c.key, 0) || n.k1 != uc_k(c.key, 8) { break; }   // (not this key's record any more)
         n.count--;
-        if clear_updating { n.flags &= ~NF_UPDATING; }
+        if clear_updating && c.updating && n.lock_time == c.lock_time && (((n.flags as! u64) >> 32) as i32 == proc_getpid()) {
+            n.flags &= NF_MASK & ~NF_UPDATING;
+        }
         if cz_put(c.path, c.slot, ver, n) { break; }
     }
+    if clear_updating { c.updating = false; }
     c.slot = -1;
     c.held = false;
 }
@@ -708,8 +725,9 @@ fn uc_lock(r: Req&, u: UpCtx&) -> i64 {
     loop {
         let ver = cz_get(c.path, c.slot, n);
         if ver < 0 || n.k0 != uc_k(c.key, 0) || n.k1 != uc_k(c.key, 8) { break; }   // (not this key's record any more)
-        if (n.flags & NF_UPDATING) != 0 && n.lock_time - now > 0 { break; }
-        n.flags |= NF_UPDATING;
+        if (n.flags & NF_UPDATING) != 0 && n.lock_time - now > 0 && !uc_updater_dead(n.flags) { break; }
+        if (n.flags & NF_UPDATING) != 0 && uc_updater_dead(n.flags) && n.count > 1 { n.count--; }
+        n.flags = uc_updating_flags(n.flags);
         n.lock_time = uc_sat(now, c.lock_age);
         if cz_put(c.path, c.slot, ver, n) { c.updating = true; c.lock_time = n.lock_time; break; }
     }
@@ -744,7 +762,7 @@ fn uc_lock_wait(r: Req&, u: UpCtx&) -> bool {
         return true;
     }
     var n = CzNode {};
-    if cz_get(c.path, c.slot, n) >= 0 && (n.flags & NF_UPDATING) != 0 && n.lock_time - now > 0 { return false; }
+    if cz_get(c.path, c.slot, n) >= 0 && (n.flags & NF_UPDATING) != 0 && n.lock_time - now > 0 && !uc_updater_dead(n.flags) { return false; }
     return true;
 }
 
@@ -754,9 +772,11 @@ fn uc_background(r: Req&, u: UpCtx&) -> bool {
     uri.append(rq_s(r, r.uri));
     var args: u8[>..<] = [];
     args.append(rq_s(r, r.args));
+    let rng = if r.sl_range.len > 0 { r.sl_range } else if r.sl_sub { sr_main_req(r.conn).sl_range } else { RStr {} };
     let s = sr_create(r, uri, args, SRF_CLONE | SRF_BACKGROUND, SP_NONE, -1);
     if s < 0 { return false; }
     sr_pool.items[s].req.header_only = true;
+    if rng.len > 0 { sr_pool.items[s].req.sl_range = rng; }
     return true;
 }
 
@@ -825,20 +845,24 @@ fn uc_header(r: Req&, u: UpCtx&, kind: i64, v: const u8[:]) {
         return;
     }
     if kind == PH_XA_EXPIRES {
-        c.xa_seen = true;
         if (ign & IGN_XA_EXPIRES) != 0 { return; }
         if v.len == 0 { return; }   // an empty value is ngx_atoi's NGX_ERROR: ignored
+        if hp_ieq(v, "off") { c.xa_seen = true; c.cacheable = false; return; }
         if v[0] != '@' {
             let n = ngx_atoi(v);
-            if n == 0 { c.cacheable = false; return; }
+            if n == 0 { c.xa_seen = true; c.cacheable = false; return; }
             if n == -1 { return; }
+            c.xa_seen = true;
             c.valid_sec = uc_sat(ht_sec, n);
             c.no_cache = false;
             c.expired = false;
             return;
         }
         let n = ngx_atoi(v[1..]);
-        if n != -1 { c.valid_sec = n; c.no_cache = false; c.expired = false; }
+        if n != -1 {
+            c.xa_seen = true;
+            c.valid_sec = n; c.no_cache = false; c.expired = false;
+        }
         return;
     }
     if kind == PH_VARY {
@@ -1201,7 +1225,7 @@ fn uc_update(r: Req&, u: UpCtx&) {
         let old = n.fs_size;
         if c.held { n.count--; }
         n.error = 0;
-        n.flags &= ~NF_UPDATING;
+        n.flags &= NF_MASK & ~NF_UPDATING;
         // a failed rename leaves the previous file (if any) as it was: so does the record and the size count
         if rc == 0 {
             n.uniq = uniq;
@@ -1225,7 +1249,9 @@ fn uc_free(u: UpCtx&) {
         let ver = cz_get(c.path, c.slot, n);
         if ver < 0 || n.k0 != uc_k(c.key, 0) || n.k1 != uc_k(c.key, 8) { break; }   // (not this key's record any more)
         if c.held { n.count--; }
-        if c.updating && n.lock_time == c.lock_time { n.flags &= ~NF_UPDATING; }
+        if c.updating && n.lock_time == c.lock_time && (((n.flags as! u64) >> 32) as i32 == proc_getpid()) {
+            n.flags &= NF_MASK & ~NF_UPDATING;
+        }
         var drop = false;
         if c.error != 0 {
             n.error = c.error;
@@ -1293,6 +1319,12 @@ fn cm_pass() -> i64 {
         for s in ns {
             let ver = cz_get(pi, s, n);
             if ver < 0 || (n.flags & NF_USED) == 0 { continue; }
+            if (n.flags & NF_UPDATING) != 0 && uc_updater_dead(n.flags) {
+                n.flags &= NF_MASK & ~NF_UPDATING;
+                if n.count > 0 { n.count--; }
+                cz_put(pi, s, ver, n);
+                continue;
+            }
             if n.count != 0 || (n.flags & NF_DELETING) != 0 { continue; }
             let wait = n.expire - ht_sec;
             if wait <= 0 {
@@ -1300,7 +1332,7 @@ fn cm_pass() -> i64 {
                 if cz_clear(pi, s, ver) { cz_drop_file(pi, nn); }
                 continue;
             }
-            if wait * 1000 < next { next = wait * 1000; }
+            if wait < next / 1000 + 1 && wait * 1000 < next { next = wait * 1000; }
             cm_offer(s, n.expire, want);
         }
         // max_size / min_free: the candidates, oldest first, while the cache is over its limits
@@ -1438,12 +1470,15 @@ fn cl_add(pi: i64, p: const u8[:], nm: const u8[:]) -> bool {
     var n = CzNode {};
     loop {
         let ver = cz_get(pi, sl, n);
-        if ver < 0 { break; }
-        n.count = 0;
-        n.flags |= NF_EXISTS;
-        n.uniq = st.ino as! i64;
-        n.fs_size = (st.size + 4095) / 4096 * 4096;
-        if cz_put(pi, sl, ver, n) { shm_add(cz_shm(pi), 0, n.fs_size); break; }
+        if ver < 0 || n.k0 != k0 || n.k1 != k1 { break; }
+        let had = (n.flags & NF_EXISTS) != 0;
+        if n.count > 0 { n.count--; }
+        if !had {
+            n.flags |= NF_EXISTS;
+            n.uniq = st.ino as! i64;
+            n.fs_size = (st.size + 4095) / 4096 * 4096;
+        }
+        if cz_put(pi, sl, ver, n) { if !had { shm_add(cz_shm(pi), 0, n.fs_size); } break; }
     }
     return true;
 }

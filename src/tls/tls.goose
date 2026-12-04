@@ -126,7 +126,7 @@ fn tl_ocsp_status(ssl: u64, e: u8[>..]&) -> bool {
     if i < 0 { return true; }
     let o .= tl_ocsps[i];
     if o.status == 0 { return true; }
-    e.append(hs_ocsp(o));
+    e.append(o.text[..]);
     return false;
 }
 
@@ -146,32 +146,31 @@ fn tl_ocsp_status_req(ssl: u64, ocsp_on: bool, e: u8[>..]&) -> bool {
     }
     let o .= tl_ocsps[i];
     if o.status == 0 { return true; }
-    e.append(hs_ocsp(o));
+    e.append(o.text[..]);
     return false;
 }
 
-// Per-connection OCSP results (client certificates, ssl_ocsp): status 0 good, 1 failed (text in tl_ocsp_text)
-struct TlOcsp { ssl: u64 = 0, status: i64 = 0, off: i64 = 0, len: i64 = 0 }
+// Per-connection OCSP results (client certificates, ssl_ocsp): status 0 good, 1 failed (inline bounded text so
+// removing an entry always reclaims its memory without an append-only global arena leak).
+struct TlOcsp { ssl: u64 = 0, status: i64 = 0, text: u8[..128] = [] }
 var tl_ocsps: TlOcsp[>..<] = [];
-var tl_ocsp_text: u8[>..<] = [];
 fn tl_ocsp_find(ssl: u64) -> i64 {
     for &o, i in tl_ocsps { if o.ssl == ssl { return i; } }
     return -1;
 }
-fn hs_ocsp(o: TlOcsp) -> u8[:] { return tl_ocsp_text[o.off..o.off + o.len]; }
 fn tl_ocsp_set(ssl: u64, status: i64, text: const u8[:]) {
     var i = tl_ocsp_find(ssl);
     if i < 0 { tl_ocsps.push(TlOcsp { ssl: ssl }); i = tl_ocsps.len - 1; }
-    let off = tl_ocsp_text.len;
-    tl_ocsp_text.append(text);
-    tl_ocsps[i].status = status; tl_ocsps[i].off = off; tl_ocsps[i].len = text.len;
+    tl_ocsps[i].status = status;
+    tl_ocsps[i].text.clear();
+    let n = if text.len > 128 { 128 } else { text.len };
+    tl_ocsps[i].text.append(text[..n]);
 }
 // A connection is freed: forget its per-connection state.
 fn tl_conn_done(ssl: u64) {
     to_cancel(ssl);
     let i = tl_ocsp_find(ssl);
     if i >= 0 { remove_at(tl_ocsps, i); }
-    if tl_ocsps.len == 0 { tl_ocsp_text.clear(); }
 }
 
 // ---- SNI ----
@@ -443,7 +442,7 @@ fn tl_new_key(slot: i64, expire: i64) -> bool {
 // A cache (tl_ccaches, shared by the servers that inherit it) holds certificates and keys as separate items,
 // least recently used first out; an item older than valid is checked against its file (inode, mtime).
 struct TlItem { cache: i64 = 0, kind: i64 = 0, path: u8[..2048] = [], h: u64 = 0, created: i64 = 0, accessed: i64 = 0,
-                lru: i64 = 0, ino: u64 = 0, mtime: i64 = 0 }
+                lru: i64 = 0, dev: u64 = 0, ino: u64 = 0, mtime: i64 = 0 }
 var tl_items: TlItem[>..<] = [];
 var tl_lru: i64 = 0;
 
@@ -457,9 +456,10 @@ fn tl_load(kind: i64, path: const u8[:], T: TlsConf&, enc: i32&, e: u8[>..]&) ->
     if kind == 0 { return tls_chain_load(path, 0, e); }
     return tl_pkey_load(path, tl_passwords(T), !T.pw_none, enc, e);
 }
-fn tl_stat(path: const u8[:], ino: u64&, mtime: i64&) {
+fn tl_stat(path: const u8[:], dev: u64&, ino: u64&, mtime: i64&) {
     var st = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 };
-    if io_stat(path, st) == 0 { ino = st.ino; mtime = st.mtime_ns / 1000000000; } else { ino = 0; mtime = 0; }
+    if io_stat(path, st) == 0 { dev = st.dev; ino = st.ino; mtime = st.mtime_ns; }
+    else { dev = 0; ino = 0; mtime = 0; }
 }
 // ngx_ssl_cache_expire: n 0 drops the least recently used item, then (n 1 from the start) up to two more that are
 // inactive.
@@ -488,15 +488,17 @@ fn tl_fetch(cache: i64, kind: i64, path: const u8[:], T: TlsConf&, owned: bool&,
     for &x, i in tl_items {
         if x.cache != cache || x.kind != kind || !(x.path[..] == path) { continue; }
         if !data && (invalidate || now - x.created > C.valid) {
+            var dev: u64 = 0;
             var ino: u64 = 0;
             var mt: i64 = 0;
-            tl_stat(path, ino, mt);
-            if invalidate || !(ino != 0 && ino == x.ino && mt == x.mtime) {
+            tl_stat(path, dev, ino, mt);
+            if invalidate || !(ino != 0 && dev == x.dev && ino == x.ino && tl_mtime_same(x.mtime, mt)) {
                 let h = tl_load(kind, path, T, enc, e);
                 if h == 0 { tl_item_free(i); return 0; }
                 if enc != 0 { tl_item_free(i); return h; }
                 if x.kind == 0 { tls_chain_free(x.h); } else { tls_pkey_free(x.h); }
                 tl_items[i].h = h;
+                tl_items[i].dev = dev;
                 tl_items[i].ino = ino;
                 tl_items[i].mtime = mt;
             }
@@ -513,7 +515,7 @@ fn tl_fetch(cache: i64, kind: i64, path: const u8[:], T: TlsConf&, owned: bool&,
     if enc != 0 { return h; }
     var x = TlItem { cache: cache, kind: kind, h: h, created: now, accessed: now, lru: tl_lru };
     x.path.append(path);
-    if !data { tl_stat(path, x.ino, x.mtime); }
+    if !data { tl_stat(path, x.dev, x.ino, x.mtime); }
     tl_expire(cache, 1, now);
     var cur = 0;
     for &y in tl_items { if y.cache == cache { cur++; } }

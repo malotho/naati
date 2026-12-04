@@ -11,6 +11,11 @@ weight: 4
 - Always start **naati** with a clean cache directory rather than reusing cached files written by NGINX.
 - Temporary cache writes are created inside the cache directory so renames remain atomic on the same filesystem.
 - `max_size` accounts file sizes rounded to 4 KB filesystem blocks.
+- Shared cache metadata tracks the updating worker PID while an entry is refreshing (`UPDATING`), allowing sibling workers and the cache manager to immediately reclaim stale updating locks and leaked refcounts if a worker crashes (`SIGKILL`) instead of waiting for `proxy_cache_lock_age` expiry or restart.
+
+## Media Streaming (`mp4` & `flv`)
+- `mp4;` caps scanned `trak` atoms at **256** and kept tracks at **64**, returning `500` for files exceeding those bounds to prevent unbounded memory growth on malformed inputs.
+- `flv;` requests with a `?start=` byte offset enforce single-range responses (matching `mp4` and `slice`); multi-range requests fall back cleanly to a streamed `200 OK` rather than buffering multiple ranges in RAM.
 
 ## Shared-Memory Zones & Buffering
 - Shared-memory zones (TLS session cache, OCSP cache, sticky `learn`, `limit_req`/`limit_conn`, and HTTP cache keys zones) use a lock-free fixed-capacity layout rather than NGINX's global LRU slab allocator. Size `zone=name:size` with normal operational headroom.

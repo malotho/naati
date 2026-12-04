@@ -44,6 +44,7 @@ extern fn hio_unlink(path: const u8[:]) -> i32;
 // stream (native/stream.h): UDP listeners and datagram I/O; peers in the 24-byte form of hio_accept_any.
 extern fn sio_udp_listen4(addr: u32, port: i32, reuseport: i32, stage: i32&) -> i32;
 extern fn sio_udp_socket() -> i32;
+extern fn sio_udp_connect(fd: i32, peer: const u8[:]) -> i32;
 extern fn sio_recvfrom(fd: i32, buf: u8[:], peer: u8[:]) -> i64;
 extern fn sio_sendto(fd: i32, buf: const u8[:], peer: const u8[:]) -> i64;
 extern fn sio_recvmmsg(fd: i32, bufs: u8[:], stride: i64, peers: u8[:], lens: i32[:], max_n: i32) -> i32;

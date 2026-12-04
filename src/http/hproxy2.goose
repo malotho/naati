@@ -100,7 +100,7 @@ fn px2_create_request(r: Req&, u: UpCtx&) -> bool {
     else if p2_val[..] == "POST" { hb.push(128 + 3); }
     else { hb.push(64 + 2); h2_string_encode(hb, p2_val, false); }
     // :scheme
-    hb.push(if g && u.ssl_on { 128 + 7 } else { 128 + 6 });
+    hb.push(if u.ssl_on { 128 + 7 } else { 128 + 6 });
     // :path
     p2_val.clear();
     let upart = if g { rq_in(r)[0..0] } else { px_uri_part(r, u) };
@@ -139,14 +139,22 @@ fn px2_create_request(r: Req&, u: UpCtx&) -> bool {
     }
     u.px.req_uri = rq_add_copy(r, p2_val);
     if root { hb.push(128 + 4); } else { hb.push(64 + 4); h2_string_encode(hb, p2_val, false); }
-    // :authority unless "proxy_set_header Host" is configured
+    // :authority unless "proxy_set_header Host" is configured (for grpc_pass, grpc_set_header Host sets :authority)
     var host_set = false;
-    for i in P.sh_n { if up_ieq(hs(px_hdrs[P.sh_start + i].name), "Host") { host_set = true; } }
+    var host_idx: i64 = -1;
+    for i in P.sh_n { if up_ieq(hs(px_hdrs[P.sh_start + i].name), "Host") { host_set = true; host_idx = i; } }
     if !host_set {
         p2_val.clear();
         px_host_header(r, u, p2_val);
         hb.push(64 + 1);
         h2_string_encode(hb, p2_val, false);
+    } else if g && host_idx >= 0 {
+        p2_val.clear();
+        http_eval_cv(r, px_hdrs[P.sh_start + host_idx].value, p2_val);
+        if p2_val.len > 0 {
+            hb.push(64 + 1);
+            h2_string_encode(hb, p2_val, false);
+        }
     }
     // the body length and proxy_set_body
     px_tmp.clear();
@@ -157,6 +165,7 @@ fn px2_create_request(r: Req&, u: UpCtx&) -> bool {
     // configured headers, then the defaults they do not override (ngx_http_proxy_headers)
     for i in P.sh_n {
         let h = px_hdrs[P.sh_start + i];
+        if g && up_ieq(hs(h.name), "Host") { continue; }
         p2_val.clear();
         http_eval_cv(r, h.value, p2_val);
         if p2_val.len == 0 { continue; }
@@ -259,9 +268,17 @@ fn px2_body_frame(u: UpCtx&, total: i64) -> bool {
     return true;
 }
 
-// Control frames to the upstream: written now, the rest kept for the next try.
+// True while an outgoing HEADERS or DATA frame is partially written on the wire (cannot interleave control frames).
+fn px2_mid_frame(u: UpCtx&) -> bool {
+    if u.rq_pos > 0 && u.rq_pos < u.rq_len { return true; }
+    if u.sfr_pos > 0 && u.sfr_pos < u.sfr.len { return true; }
+    if u.sh2 && u.sfr_pos == u.sfr.len && u.body_pos < u.fr_end { return true; }
+    return false;
+}
+
+// Control frames to the upstream: written now only at frame boundaries, else queued for the next boundary.
 fn px2_out(u: UpCtx&, t: const u8[:]) {
-    if u.p2.out_len == 0 && u.fd >= 0 {
+    if !px2_mid_frame(u) && u.p2.out_len == 0 && u.fd >= 0 {
         let n = up_write(u, t);
         if n == t.len { return; }
         let k = if n > 0 { n } else { 0 };
@@ -273,11 +290,11 @@ fn px2_out(u: UpCtx&, t: const u8[:]) {
     hn_grow(u.p2.out_off, u.p2.out_cap, u.p2.out_len + t.len);
     hn_mem.items[u.p2.out_off + u.p2.out_len..u.p2.out_off + u.p2.out_len + t.len].move_from(t);
     u.p2.out_len += t.len;
-    px2_flush(u);
+    if !px2_mid_frame(u) { px2_flush(u); }
 }
 
 fn px2_flush(u: UpCtx&) {
-    if u.p2.out_len == 0 || u.fd < 0 { return; }
+    if u.p2.out_len == 0 || u.fd < 0 || px2_mid_frame(u) { return; }
     let n = up_write(u, hn_mem.items[u.p2.out_off..u.p2.out_off + u.p2.out_len]);
     if n <= 0 { return; }
     let rest = u.p2.out_len - n;
@@ -817,7 +834,12 @@ fn px2_pump(r: Req&, u: UpCtx&) -> bool {
     loop {
         if !u.rready || u.b_last >= u.b_cap { break; }
         let n = up_read(u, hn_mem.items[u.b_off + u.b_last..u.b_off + u.b_cap]);
-        if n <= 0 { if n < 0 && -n == E_AGAIN { u.rready = false; } break; }
+        if n == 0 { u.eof = true; u.rready = false; return true; }
+        if n < 0 {
+            if -n == E_AGAIN { u.rready = false; break; }
+            u.err = true; u.rready = false;
+            return true;
+        }
         u.b_last += n;
         u.st[u.cur].bytes_received += n;
     }
