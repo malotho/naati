@@ -63,7 +63,10 @@ fn core_compile(prefix: const u8[:], cli_errlog: const u8[:], has_cli_errlog: bo
         else if top && name == "master_process" { ccf.master = lower_eq(node_arg(i, 1), "on"); }
         else if top && name == "worker_processes" {
             let v = node_arg(i, 1);
-            if v == "auto" { ccf.workers = hardware_threads(); }
+            if v == "auto" {
+                var cmask: u8[128] = [0; 128];
+                ccf.workers = core_allowed_cpus(cmask[..]);
+            }
             else {
                 let w = ngx_atoi(v);
                 if w == -1 { format(err, "invalid value \"", v, "\" in \"worker_processes\" directive"); return false; }
@@ -148,6 +151,32 @@ var cc_aff: u8[>..<] = [];
 var cc_aff_n: i64 = 0;
 var cc_aff_auto: bool = false;
 
+// Reads the calling process's allowed CPU bitmap via sched_getaffinity (respecting container cpusets),
+// falling back to 0..hardware_threads()-1 if unavailable. Returns the number of allowed CPUs (>= 1).
+fn core_allowed_cpus(out: u8[:]) -> i64 {
+    if out.len == 0 { return 1; }
+    let r = proc_getaffinity(out);
+    if r > 0 {
+        var cnt: i64 = 0;
+        let lim = if r < out.len { r } else { out.len };
+        for b in lim {
+            var v = out[b];
+            while v != 0 {
+                cnt += v & 1;
+                v = v >> 1;
+            }
+        }
+        if cnt > 0 { return cnt; }
+    }
+    for b in out.len { out[b] = 0; }
+    var ncpu = hardware_threads();
+    let maxc = out.len * 8;
+    if ncpu > maxc { ncpu = maxc; }
+    if ncpu < 1 { ncpu = 1; }
+    for c in ncpu { out[c / 8] = out[c / 8] | ((1 as u8) << (c % 8) as u8); }
+    return ncpu;
+}
+
 fn core_aff_where(i: i64, err: u8[>..]&) { format(err, " in ", conf_files[nodes[i].file][..], ":", nodes[i].line); }
 
 // Parses the directive (once per configuration). Returns false with err set; warn gets ngx_core_module_init_conf's
@@ -163,7 +192,12 @@ fn core_affinity_parse(err: u8[>..]&, warn: u8[>..]&) -> bool {
         let name = node_name(i);
         if name == "worker_processes" {
             let v = node_arg(i, 1);
-            workers = if v == "auto" { hardware_threads() } else { ngx_atoi(v) };
+            if v == "auto" {
+                var cmask: u8[128] = [0; 128];
+                workers = core_allowed_cpus(cmask[..]);
+            } else {
+                workers = ngx_atoi(v);
+            }
             continue;
         }
         if name != "worker_cpu_affinity" { continue; }
@@ -177,13 +211,11 @@ fn core_affinity_parse(err: u8[>..]&, warn: u8[>..]&) -> bool {
             cc_aff_auto = true;
             k = 2;
         }
-        // "auto" alone picks from all online CPUs; "auto <mask>" from the mask
+        // "auto" alone picks from the process's allowed CPUs (sched_getaffinity); "auto <mask>" from the mask
         if cc_aff_auto && nargs == 1 {
             let at = cc_aff.len;
             cc_aff.resize(at + CC_AFF_BYTES, 0);
-            var ncpu = hardware_threads();
-            if ncpu > 1024 { ncpu = 1024; }
-            for c in ncpu { cc_aff[at + c / 8] = cc_aff[at + c / 8] | ((1 as u8) << (c % 8) as u8); }
+            let _ = core_allowed_cpus(cc_aff[at..at + CC_AFF_BYTES]);
         }
         while k <= nargs {
             let v = node_arg(i, k);

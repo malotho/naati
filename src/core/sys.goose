@@ -165,6 +165,7 @@ extern fn proc_os_release(out: u8[>..]&);
 extern fn proc_getrlimit_nofile() -> RLim;
 extern fn proc_setrlimit_nofile(n: i64) -> i32;
 extern fn proc_setaffinity(mask: const u8[:]) -> i32;
+extern fn proc_getaffinity(out: u8[:]) -> i32;
 extern fn proc_chdir(path: const u8[:]) -> i32;
 extern fn proc_log_time(secs: i64, out: u8[>..]&);
 extern fn proc_dup2(a: i32, b: i32) -> i32;
@@ -173,6 +174,7 @@ extern fn proc_lookup_group(name: const u8[:], gid: i32&) -> i32;
 extern fn proc_drop_privs(user: const u8[:], uid: i32, gid: i32) -> i32;
 extern fn io_glob(pattern: const u8[:], out: u8[>..]&) -> i32;
 extern fn io_malloc_trim();
+extern fn io_malloc_tune();
 
 // shm.h
 extern fn shm_create(size: i64) -> i32;

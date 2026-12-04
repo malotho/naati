@@ -1066,12 +1066,18 @@ fn pf_nodelay(c: Conn&) {
     if c.nodelay || c.pfam == 1 || c.fd < 0 { return; }   // fd -1: an HTTP/2 stream
     c.nodelay = true;
     hio_nodelay(c.fd);
-    if !c.tls_on && c.ur_id >= 0 { ur_conn_promote_fixed(c.ur_id); }
+}
+
+// Promote only long-lived keepalive connections (>= 16 requests) to io_uring fixed-file slots so
+// short-lived connections avoid per-connection IORING_REGISTER_FILES_UPDATE register/unregister syscalls.
+inline fn pf_maybe_fixed(c: Conn&) {
+    if !c.tls_on && c.ur_id >= 0 && c.requests >= 16 { ur_conn_promote_fixed(c.ur_id); }
 }
 
 fn hn_set_keepalive(idx: i64) {
     var c .= hn_conns.items[idx];
     pf_nodelay(c);
+    pf_maybe_fixed(c);
     var r .= cq(c);
     let L .= hc_locs[r.loc];
     r.keepalive = false;
@@ -1788,6 +1794,7 @@ fn hn_fast_h1_plain(idx: i64) -> i64 {
         return 3;
     }
     if !c.nodelay { pf_nodelay(c); }
+    pf_maybe_fixed(c);
     if pos == ulen {
         if use_cur {
             ur_cur_pos = pos as! i32;

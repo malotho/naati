@@ -52,6 +52,7 @@ fn write_pid() -> bool {
 
 // Worker process setup shared by master and single-process modes.
 fn worker_setup() {
+    io_malloc_tune();
     hash_init_seed();
     // worker_cpu_affinity (ngx_worker_process_init, ngx_setaffinity)
     var mask: u8[>..] = [];

@@ -76,6 +76,13 @@ gs_i32 proc_setrlimit_nofile(gs_i64 n) { struct rlimit r = { (rlim_t)n, (rlim_t)
 gs_i32 proc_setaffinity(sl_u8 mask) {
     return syscall(SYS_sched_setaffinity, 0, (size_t)mask.len, mask.data) < 0 ? -errno : 0;
 }
+/* Allowed CPU bitmap of the calling process (respects cgroup/Docker --cpuset-cpus). Returns byte count or -errno. */
+gs_i32 proc_getaffinity(sl_u8 out) {
+    if (out.len <= 0) return -EINVAL;
+    memset(out.data, 0, (size_t)out.len);
+    long r = syscall(SYS_sched_getaffinity, 0, (size_t)out.len, out.data);
+    return r < 0 ? -errno : (gs_i32)r;
+}
 gs_i32 proc_chdir(sl_u8 path) { char p[4096]; if (gs_cpath(path, p, sizeof p)) return -ENAMETOOLONG; return chdir(p) < 0 ? -errno : 0; }
 /* "YYYY/MM/DD HH:MM:SS" in local time, as the error log shows. */
 void proc_log_time(gs_i64 secs, gs_rref out) {

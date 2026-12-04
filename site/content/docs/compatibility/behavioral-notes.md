@@ -28,6 +28,7 @@ weight: 4
 - **naati** includes built-in `brotli_static on|off|always;` support across HTTP/1.1, HTTP/2, and HTTP/3 without requiring an external C module.
 
 ## Security, Directives & Signals
+- `worker_processes auto;` and `worker_cpu_affinity auto;` read the process CPU affinity mask (`sched_getaffinity`) so containerized and cpuset-pinned deployments spawn and pin workers strictly to the allowed CPUs rather than all host cores.
 - `disable_symlinks off;` is accepted; enabling `disable_symlinks` (`on`, `if_not_owner`) fails closed at `-t` and startup. Write-side log and temporary opens avoid following symlinks.
 - `ssl_ech_file` and OpenSSL `engine:` private keys are not supported and are rejected at `-t`. Non-default values of `aio` (`off`), `directio` (`off`), `keepalive_min_timeout` (`0`), `add_header_inherit` (`on`), and `add_trailer_inherit` (`on`) are rejected at `-t`; `ssl_early_data` and `ssl_certificate_compression` are accepted with a startup warning.
 - `SIGHUP` (reload), `SIGUSR1` (log reopen), `SIGQUIT` (graceful drain), and `SIGTERM`/`SIGINT` are implemented; `SIGUSR2`/`SIGWINCH` live binary upgrade is on the roadmap.

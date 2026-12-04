@@ -1853,7 +1853,7 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
         alog_file = m.alog_file;
         let qst0 .= q_streams.items[qsi];
         want_fc = m.kind == 2 && blen > 1536 && m.fc_ent >= 0 && m.fc_ent < fc_ents.len && fc_ents[m.fc_ent].live
-            && qst0.tx_end == 0 && qst0.tx_base == 0 && qst0.fc_ent < 0 && !qst0.tx_reset && !qc0.closing;
+            && qst0.tx_end == 0 && qst0.tx_base == 0 && qst0.fc_ent == -1 && !qst0.tx_reset && !qc0.closing;
         if !want_fc && q_stream_room(qi, qsi) < 512 + blen { return false; }
     }
 

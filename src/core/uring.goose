@@ -16,9 +16,9 @@ let UR_TAG_LOG: u64 = 6;
 let UR_CQE_BUFFER: u32 = 1;
 let UR_CQE_MORE: u32 = 2;
 
-let UR_PBUF_N_G: i64 = 256;
+let UR_PBUF_N_G: i64 = 128;
 let UR_PBUF_SZ_G: i64 = 4096;
-let UR_RX_ARENA_SZ: i64 = 1048576;
+let UR_RX_ARENA_SZ: i64 = 524288;
 let UR_FIXED_N_G: i64 = 4096;
 let UR_TX_N_G: i64 = 1536;
 let UR_TX_SZ_G: i64 = 16384;
@@ -267,13 +267,18 @@ fn ur_log_drain() {
 
 // Registers a long-lived keepalive / H2 / TLS connection fd in io_uring's sparse fixed-file table
 // so subsequent IORING_OP_SEND SQEs avoid kernel fget/fput refcount atomics.
-fn ur_conn_promote_fixed(idx: i64) {
-    if !ur_active || idx < 0 || idx >= UR_FIXED_N_G || idx >= ur_conns.len { return; }
+fn ur_conn_promote_fixed_slow(idx: i64) {
     var u .= ur_conns[idx];
-    if (u.flags & (URF_ACTIVE | URF_FIXED)) != URF_ACTIVE || u.fd < 0 { return; }
+    if u.fd < 0 { return; }
     if ur_fixed_set(idx as! i32, u.fd) == 0 {
         u.flags = u.flags | URF_FIXED;
     }
+}
+
+inline fn ur_conn_promote_fixed(idx: i64) {
+    if !ur_active || idx < 0 || idx >= UR_FIXED_N_G || idx >= ur_conns.len { return; }
+    if (ur_conns[idx].flags & (URF_ACTIVE | URF_FIXED)) != URF_ACTIVE { return; }
+    ur_conn_promote_fixed_slow(idx);
 }
 
 fn ur_mem_trim(idle: bool) {
