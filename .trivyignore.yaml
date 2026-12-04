@@ -1,0 +1,15 @@
+# Narrow, path-scoped Trivy ignore rules.
+# Policy: never add CVE or GHSA suppressions here; fix vulnerabilities directly.
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - "Dockerfile"
+      - "naati:*-std"
+      - "naati:ci"
+      - "naati:release-check"
+    statement: >-
+      Standard drop-in NGINX image runs the master process as root to bind
+      privileged port 80 and write /run/nginx.pid while dropping worker
+      processes to the unprivileged nginx user (UID 101). Non-root workloads
+      use docker/Dockerfile.unprivileged (USER 101, port 8080), where DS-0002
+      remains strictly enforced.

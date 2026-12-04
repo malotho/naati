@@ -1,0 +1,11 @@
+# Shared Aqua Security Trivy configuration for local and CI security gates.
+ignorefile: .trivyignore.yaml
+scan:
+  scanners:
+    - vuln
+    - misconfig
+    - secret
+  skip-dirs:
+    - build
+  disable-telemetry: true
+  skip-version-check: true

@@ -42,8 +42,9 @@ LABEL org.opencontainers.image.title="naati" \
       org.opencontainers.image.source="https://github.com/malotho/naati" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       gettext-base \
       libcrypt1 \
       libpcre2-8-0 \
@@ -67,6 +68,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && ln -sf /dev/stderr /var/log/nginx/error.log \
     && chown -R nginx:nginx /var/cache/nginx
 
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /src/build/sbin/naati /usr/sbin/naati
 RUN ln -sf /usr/sbin/naati /usr/sbin/nginx
 
@@ -80,6 +83,9 @@ RUN chmod +x /docker-entrypoint.sh /docker-entrypoint.d/20-envsubst-on-templates
 
 EXPOSE 80
 STOPSIGNAL SIGQUIT
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["sh", "-c", "if [ -s /run/nginx.pid ]; then read -r pid < /run/nginx.pid && kill -0 \"$pid\"; else grep -qaE '(naati|nginx)' /proc/1/cmdline; fi"]
 
 ENTRYPOINT ["/docker-entrypoint.sh"]
 CMD ["naati", "-g", "daemon off;"]

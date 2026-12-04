@@ -7,17 +7,24 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   smoke-before-release:
-    name: Pre-Release Docker Smoke Gate
+    name: Pre-Release Docker Smoke & Security Gate
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+
+      - name: Cache pinned Trivy CLI
+        uses: actions/cache@v4
+        with:
+          path: build/toolchain/trivy
+          key: trivy-amd64-${{ hashFiles('tools/trivy-gate.sh') }}
+
       - name: Build and verify Docker images locally
         run: |
           set -eu
@@ -27,10 +34,23 @@ jobs:
           docker run --rm naati:release-check naati -v
           docker run --rm naati:release-check-unpriv naati -t
 
+      - name: Run blocking Trivy security gate
+        run: |
+          tools/trivy-gate.sh \
+            --fs . \
+            --image std=naati:release-check \
+            --image unpriv=naati:release-check-unpriv
+
   docker-build:
     name: Build Native Docker Images (${{ matrix.arch }})
     needs: [smoke-before-release]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +146,10 @@ jobs:
     needs: [docker-build]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: docker/setup-buildx-action@v3
 
@@ -202,15 +226,20 @@ jobs:
     name: Build Linux Binaries & .deb/.rpm (${{ matrix.arch }})
     needs: [smoke-before-release]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
             nfpm_arch: x86_64
+            nfpm_sha256: "2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
             runner: ubuntu-24.04
           - arch: arm64
             nfpm_arch: arm64
+            nfpm_sha256: "d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c"
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
@@ -224,6 +253,7 @@ jobs:
             build-essential cmake ninja-build git curl
           gh release download v2.49.0 -R goreleaser/nfpm \
             -p "nfpm_2.49.0_Linux_${{ matrix.nfpm_arch }}.tar.gz" -O /tmp/nfpm.tar.gz
+          echo "${{ matrix.nfpm_sha256 }}  /tmp/nfpm.tar.gz" | sha256sum -c -
           sudo tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
           rm -f /tmp/nfpm.tar.gz
 
@@ -305,6 +335,11 @@ jobs:
     needs: [docker, packages]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:

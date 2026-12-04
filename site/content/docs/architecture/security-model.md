@@ -16,7 +16,7 @@ Reverse proxies sit directly on the public internet parsing untrusted bytes from
 - Source and container builds (`Makefile`) compile with stack protector, stack-clash protection, automatic variable zero-initialization, ARM64 PAC/BTI or x86-64 CET, `_FORTIFY_SOURCE=3`, PIE, Full RELRO, and non-executable stack. Pre-built Linux packages (`.deb`/`.rpm`/tarball) compile with stack protector, `_FORTIFY_SOURCE=2`, and PIE.
 - Platform bindings reject embedded NUL path bytes, avoid following symlinks on write-side log and temporary opens, enforce PCRE2 ReDoS compile/match limits, and guard shared-memory bounds checks against overflow.
 - `disable_symlinks off;` is accepted while non-`off` values (`on`, `if_not_owner`) **fail closed** at `-t`/startup (see [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}})).
-- Continuous static analysis via **CodeQL** (`c-cpp`) and supply-chain verification via **OSSF Scorecard** + **SLSA build provenance** run in GitHub Actions.
+- Continuous **Trivy** vulnerability, misconfiguration, and secret gates (repository + container images, blocking CI and releases), static analysis via **CodeQL** (`c-cpp`), and supply-chain verification via **OSSF Scorecard** + **SLSA build provenance** run in GitHub Actions.
 
 ## Process Isolation & Crash-Safe Reloads
 - Workers drop privileges and disable core dumps after binding listening sockets; daemon mode applies a restrictive file-creation umask.
