@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* Match naati emerald brand hue (#00D084) in Hextra v0.13 */
 :root {
   --primary-hue: 158deg;

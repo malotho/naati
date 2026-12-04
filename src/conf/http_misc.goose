@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of ngx_http_referer_module (valid_referers), ngx_http_empty_gif_module (empty_gif) and
 // ngx_http_autoindex_module (autoindex*). Request side: http/hmapvar.goose ($invalid_referer),
 // http/hautoindex.goose.

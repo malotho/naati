@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // HTTPS connections (ngx_http_ssl_handshake, ngx_http_ssl_servername, the SSL checks of ngx_http_process_request):
 // the first byte decides between a TLS handshake and a plain request on an ssl port; the handshake pauses at the
 // ClientHello so the server is chosen here by SNI, and at the certificate callback when ssl_certificate has

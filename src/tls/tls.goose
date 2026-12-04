@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // TLS runtime shared by http, stream and mail: the shared session cache and rotating ticket keys in a zone, the
 // per-worker certificate cache for certificates named with variables, SNI parsing, $ssl_* variable values and
 // the log levels of handshake errors (ngx_ssl_connection_error). Connection drivers live with each protocol.

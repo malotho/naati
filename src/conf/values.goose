@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Directive value parsers, ported from src/core/ngx_parse.c and ngx_string.c (64-bit limits).
 // Each returns -1 (NGX_ERROR) on failure.
 

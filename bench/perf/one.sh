@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # usage: one.sh <srv: ref|refmin|ours|path-to-binary> <wl> <path> <secs> [client extra args...]
 # prints: label rps user_us/req sys_us/req [syscalls/req]; exits 1 (FAIL line) when the server did not get the
 # port, a check request is not 2xx, or the client saw non-2xx responses, failures or socket errors.

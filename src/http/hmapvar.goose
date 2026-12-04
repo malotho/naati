@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Variables computed by modules: map, geo, split_clients, $invalid_referer (and the browser variables).
 // hm_uvar_get is the entry (http/hrewrite.goose hr_uvar_get). A map's source or value may use other module
 // variables, so evaluation is recursive; values under construction live on one shared stack (hm_stk) owned

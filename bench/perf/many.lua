@@ -1,3 +1,5 @@
+-- Copyright 2026 The naati Authors
+-- SPDX-License-Identifier: Apache-2.0
 -- 4096 distinct URIs over the realistic config's locations (prefix, regex, try_files) and a random client
 -- address per request through X-Real-IP (realip), for the "many" workload. Names match setup.sh.
 local uris = {}

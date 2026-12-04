@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // uwsgi_* and scgi_* (ngx_http_uwsgi_module, ngx_http_scgi_module) location configuration: one CgLoc template for
 // both CGI-style codecs (http/huwsgi.goose, http/hscgi.goose). The shared upstream directives go through the
 // UP_DIRS table (up_apply_common); the pass target, the params (a level with <prefix>_param replaces the

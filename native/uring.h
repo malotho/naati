@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* uring.h: thin Linux io_uring syscall and ring bindings (no connection or protocol state).
    Included after tls.h, mods.h, and generated Goose types (UrCqe_g, sl_UrCqe_g). */
 #include <linux/io_uring.h>

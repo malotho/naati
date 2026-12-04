@@ -1,3 +1,5 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 name: naati-nginx-compat
 arch: all
 platform: linux
@@ -8,8 +10,8 @@ maintainer: "naati <78175860+malotho@users.noreply.github.com>"
 description: |
   Drop-in NGINX compatibility shim for naati.
   Provides /usr/sbin/nginx -> /usr/sbin/naati and nginx.service using /etc/nginx/nginx.conf.
-vendor: "naati"
-homepage: "https://github.com/malotho/naati"
+vendor: "The naati Authors"
+homepage: "https://malotho.github.io/naati/"
 license: "Apache-2.0"
 
 depends:
@@ -23,6 +25,32 @@ conflicts:
   - nginx-extras
 replaces:
   - nginx
+
+overrides:
+  deb:
+    conflicts:
+      - nginx
+      - nginx-common
+      - nginx-core
+      - nginx-full
+      - nginx-light
+      - nginx-extras
+    replaces:
+      - nginx
+      - nginx-common
+      - nginx-core
+      - nginx-full
+      - nginx-light
+      - nginx-extras
+  rpm:
+    conflicts:
+      - nginx
+      - nginx-core
+      - nginx-filesystem
+    replaces:
+      - nginx
+      - nginx-core
+      - nginx-filesystem
 
 scripts:
   postinstall: packaging/postinstall-nginx-compat.sh
@@ -40,6 +68,31 @@ contents:
     type: config|noreplace
     file_info:
       mode: 0644
+  - src: docker/mime.types
+    dst: /etc/nginx/mime.types
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/fastcgi_params
+    dst: /etc/nginx/fastcgi_params
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/fastcgi.conf
+    dst: /etc/nginx/fastcgi.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/uwsgi_params
+    dst: /etc/nginx/uwsgi_params
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/scgi_params
+    dst: /etc/nginx/scgi_params
+    type: config|noreplace
+    file_info:
+      mode: 0644
   - src: docker/default.conf
     dst: /etc/nginx/conf.d/default.conf
     type: config|noreplace
@@ -47,6 +100,18 @@ contents:
       mode: 0644
   - src: docker/index.html
     dst: /usr/share/nginx/html/index.html
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/naati-nginx-compat/LICENSE
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/doc/naati-nginx-compat/NOTICE
+    file_info:
+      mode: 0644
+  - src: THIRD_PARTY_LICENSES.md
+    dst: /usr/share/doc/naati-nginx-compat/THIRD_PARTY_LICENSES.md
     file_info:
       mode: 0644
   - dst: /var/log/nginx

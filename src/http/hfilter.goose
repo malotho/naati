@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The body filter pipeline (design §4.4): one fixed-order chain for every body — static files, generated text
 // and proxied responses — with the active filters of a request in r.bf_mask, set by their header filters and
 // dispatched in NGINX's body filter order (… sub → charset → ssi → gzip → chunked → write). bf_body takes the

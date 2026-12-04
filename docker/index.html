@@ -1,19 +1,58 @@
 <!DOCTYPE html>
+<!-- Copyright 2026 The naati Authors | SPDX-License-Identifier: Apache-2.0 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Welcome to naati</title>
 <style>
-  body { font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; display: grid; place-items: center; min-height: 90vh; margin: 0; }
-  main { max-width: 36rem; padding: 2rem; text-align: center; }
-  h1 { color: #00d084; font-size: 2.5rem; margin-bottom: 0.5rem; }
-  code { background: #161b22; padding: 0.15rem 0.4rem; border-radius: 4px; }
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0d1117; color: #e6edf3; display: grid; place-items: center; min-height: 100vh; margin: 0; padding: 1.5rem; box-sizing: border-box; }
+  main { max-width: 38rem; width: 100%; padding: 2.25rem 2rem; text-align: center; background: #161b22; border: 1px solid #30363d; border-radius: 12px; }
+  .brand { display: inline-flex; align-items: center; gap: 0.65rem; margin-bottom: 0.75rem; }
+  h1 { color: #00d084; font-size: 2.25rem; font-weight: 800; letter-spacing: -0.03em; margin: 0; }
+  p { line-height: 1.6; color: #c9d1d9; margin: 0.75rem 0; }
+  code { background: #0d1117; border: 1px solid #30363d; padding: 0.12rem 0.4rem; border-radius: 5px; font-size: 0.9em; color: #e6edf3; }
+  nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem 1.1rem; margin-top: 1.5rem; font-size: 0.92rem; }
+  a { color: #00d084; text-decoration: none; font-weight: 500; }
+  a:hover { text-decoration: underline; }
+  footer { margin-top: 1.75rem; padding-top: 1rem; border-top: 1px solid #21262d; font-size: 0.8rem; color: #8b949e; }
+  footer a { color: #8b949e; font-weight: 400; }
 </style>
 </head>
 <body>
 <main>
-  <h1>naati</h1>
-  <p>naati is installed and running. Replace <code>/etc/nginx/nginx.conf</code> or mount your existing NGINX configuration into <code>/etc/nginx/conf.d/</code>.</p>
+  <div class="brand">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="140 124 232 264" width="38" height="44" aria-hidden="true">
+      <path fill="#ffffff" d="M189 140 H222 L297 200 V168 H278 L310 132 L342 168 H323 V234 H290 L215 174 V206 H234 L202 242 L170 206 H189 Z"/>
+      <polygon points="150,204 186,260 150,294" fill="#15df94"/>
+      <polygon points="150,294 186,260 205,350" fill="#08ba77"/>
+      <polygon points="186,260 239,228 224,258 212,286" fill="#00d084"/>
+      <polygon points="186,260 212,286 205,350" fill="#05a86b"/>
+      <polygon points="212,286 236,298 205,350" fill="#048e5a"/>
+      <polygon points="236,298 248,281 256,281 256,380 205,350" fill="#12d68d"/>
+      <polygon points="239,228 256,237 256,258 224,258" fill="#18e398"/>
+      <polygon points="273,228 256,237 256,258 288,258" fill="#00c47b"/>
+      <polygon points="326,260 273,228 288,258 300,286" fill="#08ba77"/>
+      <polygon points="326,260 300,286 307,350" fill="#00c47b"/>
+      <polygon points="300,286 276,298 307,350" fill="#08ba77"/>
+      <polygon points="276,298 264,281 256,281 256,380 307,350" fill="#059e65"/>
+      <polygon points="362,204 326,260 362,294" fill="#12d68d"/>
+      <polygon points="362,294 326,260 307,350" fill="#059e65"/>
+    </svg>
+    <h1>naati</h1>
+  </div>
+  <p><strong>naati</strong> is installed and running &mdash; a faster, more secure drop-in replacement for NGINX.</p>
+  <p>Replace <code>/etc/nginx/nginx.conf</code> or mount your existing NGINX configuration into <code>/etc/nginx/conf.d/</code>.</p>
+  <nav aria-label="naati links">
+    <a href="https://malotho.github.io/naati/">Documentation</a>
+    <a href="https://github.com/malotho/naati">GitHub</a>
+    <a href="https://http-arena.com/frameworks/naati/">Benchmarks</a>
+    <a href="https://discord.gg/NRCjycufmC">Discord</a>
+  </nav>
+  <footer>
+    &copy; 2026 The naati Authors &middot; Open source under <a href="https://github.com/malotho/naati/blob/main/LICENSE">Apache-2.0</a>
+  </footer>
 </main>
 </body>
 </html>

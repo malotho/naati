@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # usage: bench/run.sh <label> <url> <conns> <secs> -- <server command...>
 # Server pinned to CPU0, wrk to CPU1. Prints: label rps p50 p99 p999 user_us_per_req sys_us_per_req
 set -eu

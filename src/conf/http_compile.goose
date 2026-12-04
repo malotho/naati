@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // HTTP configuration compiler: walks the parsed tree (conf.parse) and fills the model in conf.http_conf.
 // Inheritance follows NGINX's merge rules: a block starts from a copy of its parent's merged values, its own
 // directives are applied, then nested blocks are compiled from the result. Lists (error_page, add_header,

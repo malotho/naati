@@ -56,3 +56,11 @@ Verify:
 Roll out across remaining replicas or nodes. Because neither your `nginx.conf` nor your container mounts changed, rolling back at any point is a single image tag revert (`nginx:...`) or package swap.
 
 {{% /steps %}}
+
+## Real-World Migration Examples
+
+Explore complete runnable 1-line migrations adapted from upstream open-source deployments (with zero changes to `nginx.conf`) in [**malotho/naati-examples**](https://github.com/malotho/naati-examples):
+
+- **WordPress + PHP-FPM + MariaDB** (`fastcgi_pass`, `include fastcgi_params`, `try_files`, static caching, `.htaccess` deny)
+- **Reverse Proxy + Node.js + Redis** (`upstream` round-robin load balancing from `docker/awesome-compose`)
+- **Multi-Stage React SPA** (production static bundle, SPA fallback routing, CSS/JS/SVG MIME types from `docker/awesome-compose`)

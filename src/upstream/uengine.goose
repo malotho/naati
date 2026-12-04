@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The upstream engine (ngx_http_upstream.c): one state machine for every upstream module, driven by the
 // worker's event loop. pick peer -> connect -> send request -> read response head -> pipe the body -> finalize
 // (keepalive return or close); next_upstream retries, timeouts, $upstream_* state. The protocol parts are the

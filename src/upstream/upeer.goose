@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Peer selection: round robin with weights, max_fails/fail_timeout, backup, down, max_conns
 // (ngx_http_upstream_round_robin.c) and the hash, ip_hash, least_conn and random balancers, dispatched by
 // the upstream block's kind with match (no function pointers). State per request lives in UpSel.

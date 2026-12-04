@@ -1,3 +1,5 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 name: naati
 arch: "${NAATI_ARCH}"
 platform: linux
@@ -8,8 +10,8 @@ maintainer: "naati <78175860+malotho@users.noreply.github.com>"
 description: |
   naati - high-performance, drop-in replacement for NGINX written in Goose.
   Compatible with existing NGINX 1.x configurations and deployments.
-vendor: "naati"
-homepage: "https://github.com/malotho/naati"
+vendor: "The naati Authors"
+homepage: "https://malotho.github.io/naati/"
 license: "Apache-2.0"
 
 overrides:
@@ -48,6 +50,31 @@ contents:
     type: config|noreplace
     file_info:
       mode: 0644
+  - src: docker/mime.types
+    dst: /etc/naati/mime.types
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/fastcgi_params
+    dst: /etc/naati/fastcgi_params
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/fastcgi.conf
+    dst: /etc/naati/fastcgi.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/uwsgi_params
+    dst: /etc/naati/uwsgi_params
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: docker/scgi_params
+    dst: /etc/naati/scgi_params
+    type: config|noreplace
+    file_info:
+      mode: 0644
   - src: packaging/naati-default.conf
     dst: /etc/naati/conf.d/default.conf
     type: config|noreplace
@@ -55,6 +82,18 @@ contents:
       mode: 0644
   - src: docker/index.html
     dst: /usr/share/naati/html/index.html
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/naati/LICENSE
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/doc/naati/NOTICE
+    file_info:
+      mode: 0644
+  - src: THIRD_PARTY_LICENSES.md
+    dst: /usr/share/doc/naati/THIRD_PARTY_LICENSES.md
     file_info:
       mode: 0644
   - dst: /var/log/naati

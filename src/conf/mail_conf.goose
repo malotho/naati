@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The mail{} configuration (ngx_mail.c, ngx_mail_core_module.c and the protocol, auth_http, proxy and realip
 // modules): compiled after http{}; its listening sockets join hc_socks (HSock.mail is the MListen index).
 import std;

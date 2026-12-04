@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Subrequests (child exchanges of the connection's main request): ngx_http_subrequest, the postpone
 // filter (ngx_http_postpone_filter_module.c), posted requests and the finalization of subrequests
 // (ngx_http_request.c). A connection that never makes a subrequest pays nothing here: Conn.sx stays -1, and the

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // QUIC v1 wire encoding (RFC 9000): variable-length integers, packet number reconstruction,
 // packet headers, transport parameters, and frame type constants.
 import std;

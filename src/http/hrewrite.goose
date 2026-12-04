@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_rewrite_module, request side: runs a server's or location's RwOp list (conf/http_rewrite.goose) in the
 // server-rewrite and rewrite phases, as ngx_http_rewrite_handler and the ngx_http_script_*_code functions do.
 //

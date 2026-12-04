@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Cached time, refreshed once per event-loop iteration like ngx_time_update, and HTTP date parsing
 // (ngx_parse_http_time).
 import std;

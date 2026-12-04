@@ -54,6 +54,7 @@ sudo make install NGINX_COMPAT=1
 | `ERROR_LOG_PATH` | `logs/error.log` | Default error log path |
 | `PID_PATH` | `logs/nginx.pid` | Default master PID file path |
 | `SBINDIR` | `/usr/sbin` | Install destination for `make install` |
+| `DOCDIR` | `/usr/share/doc/naati` | Install destination for `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md` |
 | `DESTDIR` | *(empty)* | Staging prefix for distro packaging |
 | `NGINX_COMPAT` | `0` | Set to `1` during `make install` to create `/usr/sbin/nginx -> naati` |
 

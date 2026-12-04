@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Connection records and their byte storage. Each connection owns three runs of hn_mem, addressed by offset
 // (runs move when they grow): the input buffer (request head, pipelined bytes), the request arena (decoded
 // URI, arguments, response header values: every RStr of the current request) and pending output.

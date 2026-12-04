@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Differential CLI test: stdout, stderr and exit code of our binary vs the reference NGINX 1.30.8.
 # The configure-arguments line and the default prefix differ by build and are normalised.
 set -u

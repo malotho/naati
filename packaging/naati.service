@@ -1,6 +1,8 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 [Unit]
 Description=naati - high-performance drop-in reverse proxy and web server
-Documentation=https://github.com/malotho/naati
+Documentation=https://malotho.github.io/naati/docs/ https://github.com/malotho/naati
 After=network-online.target remote-fs.target nss-lookup.target
 Wants=network-online.target
 

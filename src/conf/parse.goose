@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // NGINX configuration reader: tokenizer (ngx_conf_read_token), block/file structure (ngx_conf_parse),
 // directive validation (ngx_conf_handler) and include. Statements are validated and recorded in order, so
 // the first error reported is the one NGINX reports.

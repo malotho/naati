@@ -1,3 +1,5 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Shared Aqua Security Trivy configuration for local and CI security gates.
 ignorefile: .trivyignore.yaml
 scan:

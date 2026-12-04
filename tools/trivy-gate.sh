@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Pinned, SHA-256-verified Aqua Security Trivy security gate for naati.
 # POSIX sh only. Runs identically locally and in GitHub Actions.
 #

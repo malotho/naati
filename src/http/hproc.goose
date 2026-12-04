@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Request processing: request header handlers (ngx_http_headers_in), virtual server and location lookup,
 // the phase engine (server rewrite, find config, rewrite, post rewrite, try_files, content) and the content
 // handlers of the core module set: index and static.

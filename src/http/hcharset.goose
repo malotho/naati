@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_charset_filter_module, request side: the response charset ("; charset=" of Content-Type) and
 // recoding of static files through a charset_map table.
 import std;

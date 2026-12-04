@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Key sets with host-name wildcards: what NGINX builds with ngx_hash_add_key / ngx_hash_init /
 // ngx_hash_wildcard_init and searches with ngx_hash_find_combined (map, valid_referers). A set is a contiguous
 // range of hk_ents; exact keys are found through an open-addressing table, wildcards by the longest match.

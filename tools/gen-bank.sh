@@ -3,6 +3,8 @@
 # top-level vars of the configuration modules. Run from the repository root after adding configuration globals.
 grep -n "^var " src/conf/*.goose src/core/coreconf.goose src/core/syslog.goose | grep -v "^src/conf/bank.goose" | grep -v "hc_err:\|hc_warns:\|conf_err:\|hc_errlog_default\|up_crc_table\|up_crc_ready\|hc_queue" | sed -E 's/^([^:]+):[0-9]+:var ([a-z_0-9]+)(: ([^=]+))?( = (.*))?$/\1|\2|\4|\6/' > /tmp/vars.txt
 {
+echo "// Copyright 2026 The naati Authors"
+echo "// SPDX-License-Identifier: Apache-2.0"
 echo "// The configuration bank: every global that a configuration load (conf_read, core_compile, http_init) writes."
 echo "// A reload saves the running bank first and puts it back when any step fails, so the master keeps serving"
 echo "// (and respawning workers with) the old configuration, as NGINX keeps the old cycle when ngx_init_cycle fails."

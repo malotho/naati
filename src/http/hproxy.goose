@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_proxy_module, request side: the proxy_pass evaluation, the request to the upstream
 // (ngx_http_proxy_create_request), the response header handling of ngx_http_upstream.c (headers_in handlers,
 // hide/pass, copy handlers, X-Accel-*), proxy_redirect / proxy_cookie_* rewriting, and the $proxy_*,

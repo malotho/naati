@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* stream.h: thin bindings for the stream module (UDP listeners and datagram I/O). One function per syscall.
    Peers cross the boundary in the 24-byte form of mods.h (family, 0, port big-endian, address). */
 

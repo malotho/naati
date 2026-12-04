@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The standard HTTP modules beyond core and rewrite: which directive belongs to which module's compiler
 // (hc_apply calls hm_apply for them), plus helpers the module compilers share.
 import std;

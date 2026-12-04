@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Core and events configuration (ngx_core_module, ngx_errlog_module, ngx_events_module), compiled from the
 // parsed tree after conf_read. Defaults follow ngx_core_module_init_conf.
 import std;

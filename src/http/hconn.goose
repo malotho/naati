@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The worker event loop and connection life cycle (ngx_http_request.c): edge-triggered epoll, request
 // line and header reading with NGINX's header buffer limits, response writing (one writev for head and a
 // small body, sendfile for large files), request body discarding, keepalive, lingering close, timers and

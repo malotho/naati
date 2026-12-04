@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+title: "naati"
+message: "If you use, benchmark, or reference naati in your work, please cite it using the metadata below."
+type: software
+authors:
+  - name: "The naati Authors"
+    website: "https://malotho.github.io/naati/"
+repository-code: "https://github.com/malotho/naati"
+url: "https://malotho.github.io/naati/"
+abstract: >-
+  naati is a faster, memory-safe, drop-in replacement for NGINX 1.x written in Goose,
+  supporting HTTP/1.1, HTTP/2, HTTP/3 (QUIC v1), TLS 1.2/1.3, gRPC, caching, stream,
+  and mail with native Linux io_uring and epoll networking.
+keywords:
+  - naati
+  - nginx
+  - reverse-proxy
+  - web-server
+  - load-balancer
+  - http2
+  - http3
+  - quic
+  - tls
+  - io-uring
+  - goose
+license: Apache-2.0

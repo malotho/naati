@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # gRPC benchmark: unary calls with a 1 KB request and response through grpc_pass, NGINX (ref-min) against naati,
 # over h2c and over TLS (client to front; the front reaches the backend over h2c).
 # The backend is the full reference NGINX answering every call with 1 KB (HTTP/2, return 200).

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Response output: the header filter chain in NGINX's order (not_modified, headers, range, header),
 // special responses and error_page (ngx_http_special_response.c), and the response bytes of the current
 // request, assembled in ho_buf (head plus any in-memory body) with an optional file body after it.

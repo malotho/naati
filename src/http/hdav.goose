@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_dav_module: PUT, DELETE, MKCOL, COPY and MOVE on files under the location's root.
 // PUT reads the request body through the upstream engine's body reader (UpCtx.module UM_DAV), writes it
 // to a temporary file and renames it into place (dav_put_finish).

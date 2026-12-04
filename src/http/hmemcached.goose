@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_memcached_module on the upstream engine (UpCtx.module UM_MEMCACHED): the handler checks
 // (GET/HEAD, body discarded, content type), "get <key>\r\n" with the key from $memcached_key escaped as
 // NGX_ESCAPE_MEMCACHED, the "VALUE <key> <flags> <length>" / "END" response line, and the input filter that

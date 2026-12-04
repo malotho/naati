@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Stream TLS (ngx_stream_ssl_module): the SSL phase of a session on a "listen ... ssl" address, SNI server
 // selection (ngx_stream_ssl_servername, also used by ssl_preread), the client certificate checks, and the record
 // I/O wrappers of the client and upstream sides.

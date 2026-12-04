@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_upstream_sticky_module: a request names its server by an ID (route variables, the sticky cookie, or a
 // session learned from a variable); the balancer prefers the peer with that ID (UpSel.hint, see upeer.goose).
 // "cookie" sets the cookie to the chosen peer's ID; "learn" keeps sessions (MD5 of the session ID -> server ID)

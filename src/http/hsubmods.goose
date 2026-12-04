@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The modules built on subrequests (http/hsub.goose): ngx_http_auth_request_module (access phase),
 // ngx_http_mirror_module (precontent phase) and ngx_http_addition_filter_module (header and body filter).
 import std;

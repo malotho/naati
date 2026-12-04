@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_ssi_filter_module: the SSI parser (state for state as ngx_http_ssi_parse) and the commands include,
 // echo, config, set, if / elif / else / endif and block / endblock, with $date_local and $date_gmt. It sits right
 // before the postpone filter (http/hsub.goose): its output, and the subrequests "include" makes, go there in order.

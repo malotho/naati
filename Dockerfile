@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Multi-stage drop-in NGINX replacement image for naati.
 # Compatible with standard NGINX 1.x container layouts (/etc/nginx, /usr/share/nginx/html,
 # /docker-entrypoint.d/, /usr/sbin/nginx -> /usr/sbin/naati, SIGQUIT graceful stop).
@@ -38,8 +40,12 @@ RUN rm -f src/core/build_conf.goose && \
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 LABEL org.opencontainers.image.title="naati" \
-      org.opencontainers.image.description="High-performance drop-in replacement for NGINX written in Goose" \
+      org.opencontainers.image.description="A faster, more secure drop-in replacement for NGINX written in Goose" \
+      org.opencontainers.image.url="https://malotho.github.io/naati/" \
+      org.opencontainers.image.documentation="https://malotho.github.io/naati/docs/" \
       org.opencontainers.image.source="https://github.com/malotho/naati" \
+      org.opencontainers.image.vendor="The naati Authors" \
+      org.opencontainers.image.authors="The naati Authors <https://github.com/malotho/naati>" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN DEBIAN_FRONTEND=noninteractive apt-get update \
@@ -73,8 +79,15 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /src/build/sbin/naati /usr/sbin/naati
 RUN ln -sf /usr/sbin/naati /usr/sbin/nginx
 
-COPY docker/nginx.conf /etc/nginx/nginx.conf
-COPY docker/default.conf /etc/nginx/conf.d/default.conf
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES.md /usr/share/licenses/naati/
+
+COPY --chmod=0644 docker/nginx.conf /etc/nginx/nginx.conf
+COPY --chmod=0644 docker/mime.types /etc/nginx/mime.types
+COPY --chmod=0644 docker/fastcgi_params /etc/nginx/fastcgi_params
+COPY --chmod=0644 docker/fastcgi.conf /etc/nginx/fastcgi.conf
+COPY --chmod=0644 docker/uwsgi_params /etc/nginx/uwsgi_params
+COPY --chmod=0644 docker/scgi_params /etc/nginx/scgi_params
+COPY --chmod=0644 docker/default.conf /etc/nginx/conf.d/default.conf
 COPY docker/index.html /usr/share/nginx/html/index.html
 COPY docker/docker-entrypoint.sh /docker-entrypoint.sh
 COPY docker/20-envsubst-on-templates.sh /docker-entrypoint.d/20-envsubst-on-templates.sh

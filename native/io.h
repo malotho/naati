@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* io.h: thin syscall bindings (sockets, epoll, files, time). One C function per syscall,
    no state, no policy: everything else lives in Goose.
    Included after the generated Goose types (IoEvent_g, FileStat_g, sl_*). */

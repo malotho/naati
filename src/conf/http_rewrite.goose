@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_rewrite_module, configuration side: rewrite, return, break, if, set, rewrite_log,
 // uninitialized_variable_warn compile to RwOp codes (one list per server/location, as NGINX's lcf->codes; design
 // §4.5 "one bytecode": every value inside is a CVal over hc_ops). The executor is http/hrewrite.goose.

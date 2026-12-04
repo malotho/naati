@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_limit_req_module and ngx_http_limit_conn_module, request side.
 // A zone is a table of fixed 64-byte slots in shared memory (native/shm.h): a seqlock version word and a
 // 56-byte record (about the size of NGINX's node for an address key, so a zone holds about as many keys). No lock is held around Goose code. Every change is read (shm_read), computed

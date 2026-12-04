@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* proc.h: process control bindings: fork, signals via signalfd, waitpid, kill, privilege drop, title. */
 #include <sys/signalfd.h>
 #include <sys/wait.h>

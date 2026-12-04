@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration of the body filters (ngx_http_sub_filter_module, ngx_http_gzip_filter_module): the per-location
 // settings the body pipeline (http/hfilter.goose) reads. List directives (sub_filter, *_types) of a block replace
 // the inherited list, as their merge functions do.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # summ.sh <file>: per label: user min/median/max, sys min/median/max (us per request)
 for l in $(awk '{print $1}' "$1" | sort -u); do
   u=$(awk -v l=$l '$1==l {for(i=2;i<=NF;i++) if ($i ~ /^user=/) {sub("user=","",$i); print $i}}' "$1" | sort -g | tr '\n' ' ')

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The DNS resolver (ngx_resolver.c) for upstream names known only at run time (proxy_pass with variables), per
 // worker and per resolver directive: A and AAAA queries over UDP (over TCP to the same server once a response comes
 // truncated), resends with name server rotation, a cache honouring the TTL or valid=, CNAME following, and the

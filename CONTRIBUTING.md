@@ -4,7 +4,16 @@ Thank you for your interest in contributing to **naati** ([github.com/malotho/na
 
 ## License
 
-**naati** is licensed under the [Apache License 2.0](LICENSE). Under Section 5 of the Apache License 2.0, any contribution intentionally submitted for inclusion in the project is licensed under the same Apache-2.0 terms with no separate CLA required.
+**naati** is licensed under the [Apache License 2.0](LICENSE) (see also [`NOTICE`](NOTICE) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)). Under Section 5 of the Apache License 2.0, any contribution intentionally submitted for inclusion in the project is licensed under the same Apache-2.0 terms with no separate CLA required.
+
+Every new source, binding, script, or configuration file must begin with the project SPDX header (after any `#!` shebang or `# syntax=` line):
+
+```text
+Copyright 2026 The naati Authors
+SPDX-License-Identifier: Apache-2.0
+```
+
+Verify headers and license metadata before opening a pull request with `make check-license` (`tools/check-license.sh`).
 
 ## Engineering Rules
 
@@ -20,6 +29,7 @@ Thank you for your interest in contributing to **naati** ([github.com/malotho/na
 Before opening a pull request, verify your branch passes all build and verification targets:
 
 ```sh
+make check-license
 make goose
 make naati && make debug && make release
 make unit && make test-shm

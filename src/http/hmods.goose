@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Phase and content hooks of the standard modules, called by the phase engine (http/hproc.goose):
 // hm_preaccess (limit_req, limit_conn), hm_content (a location's content handler: empty_gif).
 import std;

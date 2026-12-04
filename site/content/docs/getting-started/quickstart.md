@@ -93,3 +93,7 @@ naati -s quit                    # graceful drain and shutdown (SIGQUIT)
 ```
 
 *(On standalone `.deb`/`.rpm` installs without `naati-nginx-compat`, pass `-c /etc/naati/naati.conf` to `naati -t`, `-T`, and `-s` commands, or use `systemctl reload naati`.)*
+
+{{< callout type="info" >}}
+Looking for complete multi-container examples? See [**malotho/naati-examples**](https://github.com/malotho/naati-examples) for runnable 1-line NGINX → naati migrations (WordPress + PHP-FPM, Node.js + Redis load balancing, and a multi-stage React SPA).
+{{< /callout >}}

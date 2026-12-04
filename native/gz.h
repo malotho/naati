@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* gz.h: thin zlib bindings for the gzip/gunzip body filters. One z_stream per slot; deflate/inflate state
    stays in C, all policy (headers, trailers, flush choice, window sizes) is in Goose. */
 #include <zlib.h>

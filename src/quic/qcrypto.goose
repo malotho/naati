@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // QUIC v1 packet protection (RFC 9001) and OpenSSL 3.0 synthetic TLS record bridge.
 // Uses the thin libcrypto bindings in native/tls.h (tls_hkdf_extract, tls_hkdf_expand, tls_aead_*, tls_hp_*).
 import std;

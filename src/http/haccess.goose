@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The access phase handlers: ngx_http_access_module (allow/deny) and ngx_http_auth_basic_module.
 // Each returns what NGINX's handler returns to ngx_http_core_access_phase (http/hproc.goose): RC_DECLINED,
 // RC_OK, a status (403, 401, 500) or RC_ERROR.

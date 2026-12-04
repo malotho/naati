@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Sans-I/O HTTP/1.x client codec for the upstream engine: the response status line
 // (ngx_http_parse_status_line), header lines (the request parser's hp_header_line with underscores allowed),
 // and the chunked body decoder (ngx_http_parse_chunked). Pure functions over byte slices.

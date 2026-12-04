@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* cache.h: the two OS calls the HTTP cache needs beyond the shared ones (upstream/ucache.goose). */
 #include <sys/statvfs.h>
 /* statvfs(): bytes available to unprivileged users on the file system of path (min_free), or -errno. */

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // C surface of the HTTP runtime (native/http.h).
 import core.sys;
 

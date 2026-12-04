@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Small optional modules, request side: ngx_http_flv_module, ngx_http_random_index_module,
 // ngx_http_secure_link_module.
 import std;

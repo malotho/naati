@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* http.h: thin bindings used by the HTTP runtime (sockets with addresses, files by descriptor, time zone). */
 #include <limits.h>
 #include <stdlib.h>

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Mail TLS (ngx_mail_ssl_module and the NGX_MAIL_SSL parts of the mail handlers): "listen ... ssl", STARTTLS /
 // STLS, client certificate checks, the Auth-SSL-* headers of the auth_http request, and the client record I/O.
 import std;

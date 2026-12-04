@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The stream module's sessions (ngx_stream_handler.c, the phase engine of ngx_stream_core_module.c, and the
 // realip, limit_conn, access, ssl_preread, set, return, proxy, log and variables modules). Sessions are a pool of
 // their own that shares the worker's epoll set, clock and byte store (hn_mem) with http and mail; events carry a

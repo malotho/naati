@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of the small optional modules: flv, random_index, secure_link (request side:
 // http/hextra.goose).
 import std;

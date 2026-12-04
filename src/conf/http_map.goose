@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of the variable-defining block modules: ngx_http_map_module (map),
 // ngx_http_geo_module (geo) and ngx_http_split_clients_module (split_clients). Each block declares a variable
 // (UVar.mod / midx) whose value the request side computes (http/hmapvar.goose).

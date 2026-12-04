@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // HTTP/3 (RFC 9114): control/QPACK unidirectional streams, bidirectional request streams,
 // QPACK blocked-stream queuing, virtual Conn integration with the shared HTTP engine,
 // buffered & unbuffered request bodies, response & trailer QPACK encoding, and graceful GOAWAY.

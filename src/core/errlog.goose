@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Error log in NGINX's format: "2026/11/28 14:20:07 [notice] 5890#0: message".
 // (#0: this build has no thread support, so ngx_log_tid is 0, as in the like-for-like reference.)
 import std;

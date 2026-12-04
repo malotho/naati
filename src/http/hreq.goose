@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Request state and the sans-I/O HTTP/1.x request parser: ngx_http_parse_request_line,
 // ngx_http_parse_header_line, ngx_http_parse_complex_uri and ngx_http_validate_host, state for state.
 // All offsets are relative to the first byte of the request in the connection's input.

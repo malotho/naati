@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // TLS server settings shared by ngx_http_ssl_module, ngx_stream_ssl_module and ngx_mail_ssl_module: the ssl_*
 // directives of a server (unset until merged, as ngx_*_ssl_merge_srv_conf does), and the SSL context built from
 // them (ngx_ssl_create and friends). The runtime side (handshakes, sessions, variables) is tls/tls.goose.

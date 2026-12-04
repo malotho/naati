@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The mail proxy (src/mail of NGINX): sessions on mail{} listeners, the IMAP/POP3/SMTP authentication state
 // machines, the auth_http client and the proxy to the backend. Sessions have their own records (ml_pool) and
 // event handlers; they share the worker's epoll set, clock and the hn_mem byte store. Handlers are named by

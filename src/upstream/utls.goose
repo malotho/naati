@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // TLS to http upstreams (ngx_http_upstream_ssl_init_connection, ngx_http_upstream_ssl_handshake, the peer
 // session cache of proxy_ssl_session_reuse) and the upstream record I/O that goes through it.
 import std;

@@ -12,6 +12,7 @@ Official **naati** images are published on `ghcr.io/malotho/naati` for **`linux/
 |---|---|
 | Binary & compat symlink | `/usr/sbin/naati` and `/usr/sbin/nginx -> /usr/sbin/naati` |
 | Config paths | `/etc/nginx/nginx.conf`, `/etc/nginx/conf.d/*.conf` |
+| Standard NGINX includes | `/etc/nginx/mime.types`, `fastcgi_params`, `fastcgi.conf`, `uwsgi_params`, `scgi_params` |
 | Startup templates | `/etc/nginx/templates/*.template` (`envsubst`) |
 | Entrypoint hooks | `/docker-entrypoint.d/*.sh` and `*.envsh` |
 | Logs | `/var/log/nginx/access.log -> /dev/stdout`, `error.log -> /dev/stderr` |
@@ -77,5 +78,5 @@ spec:
 *(Set `worker_processes` explicitly in your ConfigMap for unprivileged pods with CPU limits; `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1` edits `/etc/nginx/nginx.conf` in place and requires write access to that file.)*
 
 {{< callout type="info" >}}
-See [Environment Variables]({{< relref "/docs/reference/environment-variables" >}}) for all `NAATI_*` and `NGINX_*` entrypoint variables.
+See [Environment Variables]({{< relref "/docs/reference/environment-variables" >}}) for all `NAATI_*` and `NGINX_*` entrypoint variables, and [**malotho/naati-examples**](https://github.com/malotho/naati-examples) for complete Docker Compose drop-in migrations.
 {{< /callout >}}

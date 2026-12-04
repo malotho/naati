@@ -1,4 +1,6 @@
 #!/usr/bin/perl
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Generates Hextra Markdown reference pages for all built-in directives and variables
 # straight from src/conf/schema.goose, src/conf/schema_table.goose, and src/conf/http_conf.goose.
 # Zero Python. Run from repo root: tools/gen-docs-ref.pl

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of the access phase: ngx_http_access_module (allow, deny), ngx_http_auth_basic_module
 // (auth_basic, auth_basic_user_file) and the core directives that steer the phase (satisfy, auth_delay).
 // The request side is http/haccess.goose.

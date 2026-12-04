@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of ngx_http_v2_module: the http2_* directives (request side: http/h2.goose).
 import std;
 import conf.parse;

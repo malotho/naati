@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_uwsgi_module on the upstream engine (UpCtx.module UM_UWSGI), and what it shares with
 // ngx_http_scgi_module (UM_SCGI, http/hscgi.goose): the pass evaluation, the request variables (the params, the
 // default HTTP_HOST param, then the request headers as HTTP_* with repeated names joined), and the response, which

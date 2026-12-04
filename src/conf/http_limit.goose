@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of ngx_http_limit_conn_module and ngx_http_limit_req_module: shared zones
 // (limit_conn_zone, limit_req_zone) and the per-location limits. Request side: http/hlimit.goose.
 import std;

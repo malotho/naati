@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # usage: abn.sh <rounds> <secs> <srv...>   (srv: ref | refmin | path to a binary)
 # Every workload for every server, interleaved per round. The proxy upstream (reference NGINX, upstream.conf)
 # runs on CPU1 on a free port for the whole run. WLS="static ..." limits the workloads.

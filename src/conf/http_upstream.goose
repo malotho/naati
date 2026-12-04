@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_upstream_module configuration (upstream{} blocks, server lines, the balancer and keepalive
 // directives) and the location configuration of the upstream modules. The directives every upstream module
 // shares (<prefix>_connect_timeout, <prefix>_buffers, <prefix>_next_upstream ...) are one table, UP_DIRS, applied

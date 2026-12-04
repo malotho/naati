@@ -1,3 +1,5 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Shared helpers for the bench/perf scripts (sourced).
 # pf_pick_port: a TCP port with no socket on it in /proc/net/tcp
 pf_pick_port() {

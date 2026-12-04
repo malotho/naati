@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # usage: [BIN=binary] [H2=1] cg.sh <wl> <path> <secs> [client args]  -> callgrind of one process (master_process off)
 # 1 s warm-up uninstrumented, then instrumentation on for a <secs> run of wrk -t1 -c10 (or, with H2=1, h2load
 # -t1 -c10 -m10 over h2c); prints requests=N, then cgtop.sh <wl> N gives instructions/request. Fails fast on a

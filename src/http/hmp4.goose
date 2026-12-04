@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_mp4_module: pseudo-streaming of MP4 files. "?start=S&end=E" (seconds, up to three decimals) gives
 // a file whose moov atom is rewritten for that time span, followed by the matching part of mdat.
 //

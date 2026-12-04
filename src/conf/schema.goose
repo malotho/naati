@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Directive schema: the generated table plus which modules this binary is built with.
 import conf.schema_table;
 

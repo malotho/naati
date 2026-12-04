@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The upstream zone (ngx_http_upstream_zone_module): the peers of an upstream block with "zone" live in shared
 // memory, one seqlock record per block: [version][primary count][backup count][valid of each resolved name]
 // [entries of the primary list][entries of the backup list]. A worker keeps a copy in up_peers: before a peer is

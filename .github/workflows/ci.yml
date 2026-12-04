@@ -1,3 +1,5 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 name: CI
 
 on:
@@ -6,7 +8,6 @@ on:
     paths-ignore:
       - "**/*.md"
       - "site/**"
-      - "LICENSE"
   pull_request:
   workflow_dispatch:
 
@@ -18,6 +19,16 @@ permissions:
   contents: read
 
 jobs:
+  license:
+    name: License & Attribution Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify LICENSE, NOTICE, CITATION.cff, and SPDX headers
+        run: tools/check-license.sh
+
   gate:
     name: Build & Parity Gate (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -124,9 +135,17 @@ jobs:
           set -eu
           docker run --rm naati:ci nginx -v
           docker run --rm naati:ci naati -t
+          docker run --rm --entrypoint sh naati:ci -c '
+            test -s /usr/share/licenses/naati/LICENSE && test -s /usr/share/licenses/naati/NOTICE && test -s /usr/share/licenses/naati/THIRD_PARTY_LICENSES.md
+            for f in mime.types fastcgi_params fastcgi.conf uwsgi_params scgi_params; do
+              test -s "/etc/nginx/$f"
+            done
+            printf 'server {\n  listen 18099;\n  location /f1 { include fastcgi_params; fastcgi_pass 127.0.0.1:9000; }\n  location /f2 { include fastcgi.conf; fastcgi_pass 127.0.0.1:9000; }\n  location /u  { include uwsgi_params; uwsgi_pass 127.0.0.1:9001; }\n  location /s  { include scgi_params; scgi_pass 127.0.0.1:9002; }\n}\n' > /etc/nginx/conf.d/gw-smoke.conf
+            nginx -t
+          '
 
           mkdir -p /tmp/naati-tpl
-          printf 'server {\n    listen 80;\n    location /health { return 200 "ok-${NAATI_TEST_TAG}\\n"; }\n}\n' \
+          printf 'server {\n    listen 80;\n    root /usr/share/nginx/html;\n    location /health { return 200 "ok-${NAATI_TEST_TAG}\\n"; }\n}\n' \
             > /tmp/naati-tpl/default.conf.template
 
           cid=$(docker run -d -p 18080:80 \
@@ -143,6 +162,9 @@ jobs:
           body=$(curl -fsS http://127.0.0.1:18080/health) || { docker logs "$cid" >&2 || true; exit 1; }
           test "$body" = "ok-ci-pass"
 
+          docker exec "$cid" sh -c 'printf "body{color:#000}\n" > /usr/share/nginx/html/smoke.css'
+          curl -fsSI http://127.0.0.1:18080/smoke.css | grep -iq '^Content-Type: text/css'
+
           docker exec "$cid" nginx -t
           docker exec "$cid" nginx -s reload
           docker stop --time 5 "$cid"
@@ -154,6 +176,13 @@ jobs:
           set -eu
           uid=$(docker run --rm --entrypoint id naati:ci-unpriv -u)
           test "$uid" = "101"
+          docker run --rm --entrypoint sh naati:ci-unpriv -c '
+            test -r /usr/share/licenses/naati/LICENSE && test -r /usr/share/licenses/naati/NOTICE && test -r /usr/share/licenses/naati/THIRD_PARTY_LICENSES.md
+            test -w /etc/nginx/nginx.conf && test -w /etc/nginx/conf.d/default.conf
+            for f in mime.types fastcgi_params fastcgi.conf uwsgi_params scgi_params; do
+              test -r "/etc/nginx/$f"
+            done
+          '
 
           cid=$(docker run -d -p 18081:8080 naati:ci-unpriv)
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
@@ -236,6 +265,11 @@ jobs:
               /usr/sbin/naati -v
               /usr/sbin/naati -t -c /etc/naati/naati.conf
               /usr/sbin/nginx -t -c /etc/nginx/nginx.conf
+              for f in mime.types fastcgi_params fastcgi.conf uwsgi_params scgi_params; do
+                test -s "/etc/naati/$f" && test -s "/etc/nginx/$f"
+              done
+              test -s /usr/share/doc/naati/LICENSE && test -s /usr/share/doc/naati/NOTICE && test -s /usr/share/doc/naati/THIRD_PARTY_LICENSES.md
+              test -s /usr/share/doc/naati-nginx-compat/LICENSE && test -s /usr/share/doc/naati-nginx-compat/NOTICE
             '
           done
 
@@ -263,4 +297,9 @@ jobs:
             /usr/sbin/naati -v
             /usr/sbin/naati -t -c /etc/naati/naati.conf
             /usr/sbin/nginx -t -c /etc/nginx/nginx.conf
+            for f in mime.types fastcgi_params fastcgi.conf uwsgi_params scgi_params; do
+              test -s "/etc/naati/$f" && test -s "/etc/nginx/$f"
+            done
+            test -s /usr/share/doc/naati/LICENSE && test -s /usr/share/doc/naati/NOTICE && test -s /usr/share/doc/naati/THIRD_PARTY_LICENSES.md
+            test -s /usr/share/doc/naati-nginx-compat/LICENSE && test -s /usr/share/doc/naati-nginx-compat/NOTICE
           '

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of ngx_http_v3_module: http3*, quic_* directives (runtime: quic/*.goose, http/h3*.goose).
 import std;
 import conf.parse;

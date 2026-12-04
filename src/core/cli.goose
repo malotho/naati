@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Command line, following ngx_get_options (src/core/nginx.c) rule for rule.
 import std;
 import os;

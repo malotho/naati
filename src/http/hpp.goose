@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // PROXY protocol on accepted connections ("listen ... proxy_protocol"): ngx_proxy_protocol_read (v1 and v2),
 // ngx_proxy_protocol_get_tlv and the $proxy_protocol_* variables. The parsers (pp_parse, pp_tlv_find) are pure
 // functions over bytes shared with the stream module; the Conn wrappers log and store.

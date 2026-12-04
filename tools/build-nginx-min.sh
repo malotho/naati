@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Builds a reference NGINX 1.30.8 with exactly the module set advertised in tools/modules.conf (build/ref-min).
 # Used as the like-for-like target for `-t` messages and the nginx-tests pass/skip set at each stage.
 set -eu

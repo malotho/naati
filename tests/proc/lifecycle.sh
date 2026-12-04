@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Differential lifecycle test: daemon start, HUP, USR1, QUIT on our binary and on build/ref-min; the
 # error-log line sequences (time, pids and SIGIO noise masked) must match. The number of SIGCHLD lines
 # depends on whether child exits coalesce into one signal (nondeterministic in NGINX too), so it is collapsed.

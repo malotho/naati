@@ -1,3 +1,5 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Narrow, path-scoped Trivy ignore rules.
 # Policy: never add CVE or GHSA suppressions here; fix vulnerabilities directly.
 misconfigurations:

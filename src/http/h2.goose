@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // HTTP/2 (ngx_http_v2.c, ngx_http_v2_filter_module.c): the connection, its frame state machine (a byte-exact port
 // of NGINX's incremental parser: frames are never buffered whole), HPACK decoding into the request, flow control,
 // the priority tree, the output queue, and the response filter that frames headers and body.

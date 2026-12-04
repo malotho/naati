@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Logging to syslog (ngx_syslog.c): "syslog:server=address[,facility=][,severity=][,tag=][,nohostname]" for
 // error_log and access_log. Messages are UDP datagrams "<PRI>Mon DD HH:MM:SS [host] tag: text".
 import std;

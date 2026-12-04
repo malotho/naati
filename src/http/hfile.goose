@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Static file access with a stat-validated content cache: a small file is read once and then
 // served from memory while one stat() shows the same (dev, ino, size, mtime ns, ctime ns); any write to
 // the file changes its ctime, so the cached bytes always equal a fresh read. Large files (or files beyond

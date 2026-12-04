@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // limit_rate / limit_rate_after / X-Accel-Limit-Rate: the pacing of ngx_http_write_filter. A request's rate is
 // fixed on its first write (r->limit_rate_set) from the location's complex value unless "set $limit_rate" or an
 // upstream header chose it before. Unlimited requests pay one flag test.

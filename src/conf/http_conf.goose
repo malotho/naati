@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Compiled HTTP configuration: the data model shared by the compiler (conf/http_compile.goose) and the
 // runtime (http/*). Everything is flat arrays filled before fork and inherited copy-on-write by workers.
 import std;

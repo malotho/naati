@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* rewrite.h: PCRE2 named groups, for the variables ngx_http_regex_compile creates from (?<name>...). */
 /* Appends one entry per named group: group number (2 bytes, big-endian), the name, a NUL. Returns the count. */
 gs_i32 hr_re_names(gs_u64 h, gs_rref out) {

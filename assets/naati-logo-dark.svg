@@ -1,4 +1,7 @@
+<!-- Copyright 2026 The naati Authors | SPDX-License-Identifier: Apache-2.0 | Brand marks reserved; see THIRD_PARTY_LICENSES.md -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-label="naati logo">
+  <title>naati logo (dark mode)</title>
+  <desc>Official dark-theme logo of naati (https://github.com/malotho/naati)</desc>
   <!-- Emblem (scaled & positioned on left) -->
   <g transform="translate(-40, -55) scale(0.64)">
     <path fill="#FFFFFF" d="M189 140 H222 L297 200 V168 H278 L310 132 L342 168 H323 V234 H290 L215 174 V206 H234 L202 242 L170 206 H189 Z"/>

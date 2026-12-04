@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # TLS benchmark, NGINX (ref-min) against naati on bench/conf/tls-realistic.conf plus "http2 on":
 #   ka     1 KB static over HTTP/1.1 keepalive (wrk, 50 connections)
 #   hs     a new connection per request (wrk, Connection: close: wrk resumes its session with a ticket)

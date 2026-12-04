@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The HTTP cache (ngx_http_file_cache.c and the cache parts of ngx_http_upstream.c), shared by every upstream module.
 //
 // Keys zone (one shared zone per cache, made by the master before fork, kept across reloads): a 64-byte header

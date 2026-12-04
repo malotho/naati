@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration of the HTTP cache: <module>_cache_path (ngx_http_file_cache_set_slot) with its keys zone, and the
 // per-location settings of ngx_http_upstream_conf_t (<module>_cache, _cache_key, _cache_valid, ...) as a CcLoc
 // inside the module's UpLoc, so proxy, fastcgi and the codecs that follow share one implementation. The request

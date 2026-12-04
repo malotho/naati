@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Self-contained PGO training run for `make pgo` (no Python).
 # Exercises H1 hello, H1 pipelined, H1 close, H1 static (.gz/64k/open_file_cache + combined access_log),
 # H1 TLS, H2 TLS, H2C, HTTP/3 QUIC, and proxy_cache HIT.

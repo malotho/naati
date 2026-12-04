@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Master/worker process model (ngx_master_process_cycle / ngx_worker_process_cycle).
 // The master is single-threaded Goose and never spawns threads; workers are fork()ed and inherit the
 // compiled configuration, listeners and compiled regexes copy-on-write.

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The whole C surface (native/*.h), declared once. Every product build imports this module so the
 // generated C defines each type the headers use.
 

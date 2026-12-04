@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Per-worker Linux io_uring socket engine (multishot accept, provided-buffer multishot recv,
 // fixed-arena double-buffered send, async close/cancel, and hybrid epoll polling).
 // Owns all connection/ring state in pure Goose; native/uring.h only wraps the kernel ring syscalls.

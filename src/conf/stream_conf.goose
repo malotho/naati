@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The stream{} configuration (ngx_stream.c, ngx_stream_core_module.c and the proxy, return, set, pass, log, access,
 // limit_conn, realip, ssl_preread, map, geo, split_clients and upstream modules): compiled after http{} and mail{}.
 // Its listening sockets join hc_socks (HSock.stream is the SListen index). The protocol-neutral pieces are the

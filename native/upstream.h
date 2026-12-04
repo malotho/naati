@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* upstream.h: thin bindings for upstream (client-side) connections. One function per syscall. */
 #include <sys/un.h>
 

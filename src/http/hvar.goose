@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // HTTP variables (ngx_http_variables.c) and complex values: http_var gives one variable's value,
 // http_eval_cv evaluates a compiled CVal (literals, variables, regex captures).
 import std;

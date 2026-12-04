@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Multi-process test of native/shm.h: 4 forked workers x (100k atomic adds + 20k seqlock read-modify-write
 // increments of a shared record + 20k locked increments); totals must be exact. Then force-unlock of a
 // lock left by a dead process.

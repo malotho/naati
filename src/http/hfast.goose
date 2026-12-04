@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Zero-alloc, zero-copy fast-response memo table and HTTP/1.1 in-place GET scanner.
 // Shared between the HTTP/1.1 keepalive/pipelined fast path (hconn.goose) and the HTTP/2 fast path (h2.goose).
 // Cache keys always include (addr, ssl_srv, host, uri) so SNI-selected virtual hosts never alias.

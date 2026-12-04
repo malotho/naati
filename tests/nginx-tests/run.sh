@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # usage: tests/nginx-tests/run.sh <nginx-binary> <label> [jobs]
 # TESTS="a.t b.t" limits the run to those files.
 # Runs the pinned nginx-tests suite against a binary and writes build/tests/<label>.tsv (file<TAB>result<TAB>detail).

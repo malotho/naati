@@ -5,3 +5,4 @@ tests/
 bench/
 assets/
 *.md
+!THIRD_PARTY_LICENSES.md

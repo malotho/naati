@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // HTTP start-up: compiles the http{} configuration, opens the listening sockets and the log files before
 // the workers are forked (they inherit every descriptor), and reopens logs on USR1. On reload the master
 // calls http_init again: a listening socket whose address is still configured is reused, never rebound.

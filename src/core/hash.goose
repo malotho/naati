@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Keyed SipHash-1-3 hashing (hash-flooding DoS protection), constant-time secret comparison,
 // and CRLF/NUL injection checks.
 // Every worker re-seeds (hash_k0, hash_k1) via CSPRNG right after fork; shared-memory zones

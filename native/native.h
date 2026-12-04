@@ -1,4 +1,12 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* native.h: C OS/TLS binding surface for naati. Thin bindings only. */
+#if defined(__ELF__) && !defined(NAATI_IDENT_EMITTED)
+#define NAATI_IDENT_EMITTED 1
+__asm__(".ident \"@(#)naati (https://github.com/malotho/naati) - Copyright 2026 The naati Authors - SPDX-License-Identifier: Apache-2.0\"");
+#endif
 #include "io.h"
 #include "re.h"
 #include "proc.h"

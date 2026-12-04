@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // HPACK (RFC 7541) as NGINX implements it: the static table (ngx_http_v2_table.c), the dynamic table of a
 // connection's decoder (4096 bytes, ring storage, the eviction order of ngx_http_v2_table_account), integer and
 // string encoding (ngx_http_v2_encode.c) and Huffman coding (ngx_http_huff_decode.c, ngx_http_huff_encode.c).

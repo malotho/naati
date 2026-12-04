@@ -1,0 +1,8 @@
+naati
+Copyright 2026 The naati Authors
+
+This product includes software developed by the naati project
+(https://github.com/malotho/naati | https://malotho.github.io/naati/).
+
+This product is compiled with and statically links the Goose runtime
+(https://github.com/aardappel/goose), licensed under the Apache License 2.0.

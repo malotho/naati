@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // TLS record I/O policy over the one-call bindings (tls_read / tls_write / tls_peek), as ngx_ssl_recv and
 // ngx_ssl_send_chain run it:
 // - reads drain SSL_read until the buffer is full or the record layer wants I/O, so a short count still means

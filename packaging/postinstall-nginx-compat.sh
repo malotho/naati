@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 set -eu
 
 if ! getent group nginx >/dev/null 2>&1; then

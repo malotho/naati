@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* mods.h: thin bindings for the standard HTTP modules: crypt(3) and OpenSSL digests (auth_basic),
    directory reading and lstat (autoindex), local time fields (autoindex_localtime). */
 #include <crypt.h>

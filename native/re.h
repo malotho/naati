@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* re.h: PCRE2 binding (compile with JIT & limits, match with ReDoS bounds). */
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>

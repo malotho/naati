@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* tls.h: thin OpenSSL bindings. Handles cross as opaque u64 (SSL_CTX*, SSL*, STACK_OF(X509)*, EVP_PKEY*, ...).
    Goose owns policy: which context a connection uses, the session cache, ticket key rotation, staples, and every
    log line. The callbacks below only pause the handshake for Goose (client hello, certificate), or answer from

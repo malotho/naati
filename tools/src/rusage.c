@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* rusage: run a command, write "<elapsed_s> <maxrss_kb>" to the file named by -o. Dev tool. */
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Auto-tune worker_processes to container cgroup CPU quota (v1 & v2).
 # Opt-in via NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1 (or NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1),
 # matching official nginx/docker-nginx conventions.

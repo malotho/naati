@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // The configuration bank: every global that a configuration load (conf_read, core_compile, http_init) writes.
 // A reload saves the running bank first and puts it back when any step fails, so the master keeps serving
 // (and respawning workers with) the old configuration, as NGINX keeps the old cycle when ngx_init_cycle fails.

@@ -21,6 +21,7 @@
 
 <p>
   <a href="https://malotho.github.io/naati/"><strong>Documentation</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/malotho/naati-examples"><strong>Examples</strong></a> &nbsp;·&nbsp;
   <a href="https://http-arena.com/frameworks/naati/"><strong>HttpArena</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/malotho/naati/releases"><strong>Releases</strong></a> &nbsp;·&nbsp;
   <a href="https://discord.gg/NRCjycufmC"><strong>Discord</strong></a> &nbsp;·&nbsp;
@@ -89,7 +90,7 @@ Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/na
 
 ## Drop-In Quickstart
 
-Swap a single line in your `Dockerfile` — mirrors the official `nginx` layout (`/etc/nginx/nginx.conf`, `/etc/nginx/conf.d/`, `/etc/nginx/templates/*.template`, cgroup worker auto-tuning, `SIGQUIT`, and `/usr/sbin/nginx -> /usr/sbin/naati`):
+Swap a single line in your `Dockerfile` — mirrors the official `nginx` layout (`/etc/nginx/nginx.conf`, `/etc/nginx/mime.types`, `fastcgi_params` / `fastcgi.conf` / `uwsgi_params` / `scgi_params`, `/etc/nginx/conf.d/`, `/etc/nginx/templates/*.template`, cgroup worker auto-tuning, `SIGQUIT`, and `/usr/sbin/nginx -> /usr/sbin/naati`):
 
 ```diff
 - FROM nginx:1.26
@@ -103,8 +104,10 @@ docker run --rm -p 8080:80 \
   ghcr.io/malotho/naati:latest
 ```
 
+See [**malotho/naati-examples**](https://github.com/malotho/naati-examples) for runnable real-world 1-line migrations (WordPress + PHP-FPM + MariaDB, Node.js + Redis load balancer, and React SPA) with unmodified upstream `nginx.conf` files.
+
 > [!TIP]
-> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.6`, `:0.1.6-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
+> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.9`, `:0.1.9-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
 
 ## Supported Features
 
@@ -135,6 +138,10 @@ Full documentation is live at **[malotho.github.io/naati](https://malotho.github
 
 ## License
 
-<p align="center">Open source under the <a href="LICENSE"><strong>Apache License 2.0</strong></a>.<br />
-  <a href="https://discord.gg/NRCjycufmC"><strong>Discord</strong></a> &nbsp;·&nbsp; <a href="https://x.com/naatiproxy"><strong>X (@naatiproxy)</strong></a> &nbsp;·&nbsp; <a href="https://malotho.github.io/naati/"><strong>Documentation</strong></a>
+**naati** is open source under the [**Apache License 2.0**](LICENSE) — free for commercial and enterprise use, with an explicit patent grant and no separate CLA required. See [`NOTICE`](NOTICE) for attribution notices, [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) for bundled/linked components and trademark guidelines, and [`CITATION.cff`](CITATION.cff) for citations.
+
+<p align="center">
+  <strong>Copyright &copy; 2026 The naati Authors</strong><br />
+  <a href="https://malotho.github.io/naati/"><strong>Documentation</strong></a> &nbsp;·&nbsp; <a href="https://discord.gg/NRCjycufmC"><strong>Discord</strong></a> &nbsp;·&nbsp; <a href="https://x.com/naatiproxy"><strong>X (@naatiproxy)</strong></a> &nbsp;·&nbsp; <a href="LICENSE"><strong>Apache-2.0</strong></a> &nbsp;·&nbsp; <a href="NOTICE"><strong>NOTICE</strong></a><br />
+  <sub>NGINX&reg; is a registered trademark of F5, Inc. naati is an independent, clean-room implementation and is not affiliated with or endorsed by F5, Inc.</sub>
 </p>

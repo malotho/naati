@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Pure-Goose QUIC v1 transport engine (RFC 9000 / 9001 / 9002).
 // Owns UDP datagram dispatch, CID routing, packet protection, TLS 1.3 handshake via OpenSSL compat,
 // stream/CRYPTO reassembly, flow control, NewReno congestion control, loss recovery, key update,

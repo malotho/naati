@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Prefixes under build/bench for one.sh/abn.sh (ref-*, ours-*) and cg.sh (cg-*). Run once before measuring.
 # Each prefix gets nginx.conf.in (port 18080, upstream 18081: replaced per run by a free port) and www.
 # Workloads: static (bench/conf/static-realistic.conf), tuned (bench/conf/static-tuned.conf), many (the

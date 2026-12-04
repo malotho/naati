@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // proxy_http_version 2 (ngx_http_proxy_v2_module.c) on the upstream engine: the proxy module's request as an
 // HTTP/2 stream (preface, SETTINGS, WINDOW_UPDATE, HEADERS + CONTINUATION, the body as DATA frames framed by
 // up_send), and the response frames decoded in place from the upstream buffer: control frames are answered,

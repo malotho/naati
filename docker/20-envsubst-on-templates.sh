@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 set -eu
 
 TEMPLATE_DIR="${NAATI_ENVSUBST_TEMPLATE_DIR:-${NGINX_ENVSUBST_TEMPLATE_DIR:-/etc/nginx/templates}}"

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_fastcgi_module on the upstream engine (UpCtx.module UM_FASTCGI): the request is a BEGIN_REQUEST
 // record, the PARAMS records (fastcgi_param, then the request headers as HTTP_*), and the body as STDIN records
 // (framed by up_send, u.sfc). The response records are decoded in place: STDOUT bytes are moved together at the

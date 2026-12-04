@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // OCSP stapling (ngx_event_openssl_stapling.c): staples of the context certificates, from ssl_stapling_file or
 // fetched from the OCSP responder over HTTP/1.0 (GET with the base64 request), checked, and handed to the context
 // (tls_ctx_staple) for its status callback. A fetch starts when a handshake uses the context and the staple is due.

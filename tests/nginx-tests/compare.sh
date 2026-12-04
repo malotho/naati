@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # usage: tests/nginx-tests/compare.sh <ours-label> [ref-label] [full-ref-label]
 # Scoreboard from build/tests/*.tsv. In scope = files the like-for-like reference (same -V) passes.
 # Fails if any in-scope file does not pass for us. Writes build/tests/parity.md.

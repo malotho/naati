@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_autoindex_module: directory listings in the html, xml, json and jsonp formats, byte for byte.
 import std;
 import core.sys;

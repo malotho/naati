@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // QPACK (RFC 9204): 99-entry static table, dynamic table with encoder/decoder stream processing,
 // field section decoding (with Required Insert Count and post-base indexing), and fast response encoding.
 // Reuses RFC 7541 Huffman coding and integer/string encoding from http/h2hpack.goose.

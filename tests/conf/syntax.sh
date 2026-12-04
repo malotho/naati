@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Differential `nginx -t` test: each case is a config; our verdict, messages and exit code must equal
 # the like-for-like reference (build/ref-min, same module set). Paths are normalised to the case dir.
 set -u

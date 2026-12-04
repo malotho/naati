@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026 The naati Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 /* shm.h: shared-memory primitives for NGINX zones. C provides only mechanisms:
    anonymous MAP_SHARED regions created by the master before fork, a futex lock whose word holds the
    owner pid (so the master can force-unlock a lock held by a dead worker, as NGINX does), seqlock

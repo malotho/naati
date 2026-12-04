@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // ngx_http_scgi_module on the upstream engine (UpCtx.module UM_SCGI): the request is a netstring
 // ("<length>:" packet ","), whose packet is CONTENT_LENGTH first, then the variables of http/huwsgi.goose
 // (cg_collect) as NUL-terminated key and value; the body follows as is. The response is handled by the shared

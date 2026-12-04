@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration side of ngx_http_charset_filter_module: charset, source_charset, override_charset,
 // charset_types, charset_map. Request side: http/hcharset.goose.
 import std;

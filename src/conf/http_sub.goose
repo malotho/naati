@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Configuration of the subrequest modules: the core's log_subrequest and subrequest_output_buffer_size,
 // ngx_http_auth_request_module, ngx_http_mirror_module and ngx_http_addition_filter_module. The request side is
 // http/hsub.goose (machinery) and http/hsubmods.goose (the modules).

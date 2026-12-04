@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
 # Builds the reference NGINX 1.30.8 into build/ref/nginx (module set close to the nginx.org Linux package).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Address text parsing, ported from src/core/ngx_inet.c: ngx_inet_addr, ngx_inet6_addr, ngx_ptocidr,
 // ngx_inet6_ntop. IPv4 addresses and masks are host-order u32 (as Conn.peer).
 import std;

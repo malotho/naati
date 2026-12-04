@@ -1,3 +1,5 @@
+// Copyright 2026 The naati Authors
+// SPDX-License-Identifier: Apache-2.0
 // Logging for the HTTP runtime: request-context error log lines in ngx_log_error's format (with
 // ngx_http_log_error's " while ..., client: ..., server: ..., request: ..., host: ..." tail), and the access
 // log (ngx_http_log_module) with lines batched per event-loop tick: same bytes, same order, fewer writes.
