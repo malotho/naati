@@ -17,7 +17,7 @@ Apache-2.0 is a permissive, enterprise-friendly open-source license:
 
 ## Attribution (`NOTICE`)
 
-Every official **naati** release tarball, `.deb`/`.rpm` package (`/usr/share/doc/naati/`), and container image (`/usr/share/licenses/naati/`) ships with `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md`.
+Every official **naati** release tarball, `.deb`/`.rpm` package, and container image ships with `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md` under `/usr/share/licenses/naati/`.
 
 Under **Section 4(d)** of the Apache License 2.0, derivative works and redistributions must preserve a readable copy of the attribution notices in [`NOTICE`](https://github.com/malotho/naati/blob/main/NOTICE):
 

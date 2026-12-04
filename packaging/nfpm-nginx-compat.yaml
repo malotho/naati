@@ -103,15 +103,15 @@ contents:
     file_info:
       mode: 0644
   - src: LICENSE
-    dst: /usr/share/doc/naati-nginx-compat/LICENSE
+    dst: /usr/share/licenses/naati-nginx-compat/LICENSE
     file_info:
       mode: 0644
   - src: NOTICE
-    dst: /usr/share/doc/naati-nginx-compat/NOTICE
+    dst: /usr/share/licenses/naati-nginx-compat/NOTICE
     file_info:
       mode: 0644
   - src: THIRD_PARTY_LICENSES.md
-    dst: /usr/share/doc/naati-nginx-compat/THIRD_PARTY_LICENSES.md
+    dst: /usr/share/licenses/naati-nginx-compat/THIRD_PARTY_LICENSES.md
     file_info:
       mode: 0644
   - dst: /var/log/nginx

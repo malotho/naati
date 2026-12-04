@@ -30,7 +30,7 @@ ERROR_LOG_PATH ?= logs/error.log
 PID_PATH       ?= logs/nginx.pid
 NGINX_VER      ?= nginx/1.30.8
 SBINDIR        ?= /usr/sbin
-DOCDIR         ?= /usr/share/doc/naati
+LICENSEDIR     ?= /usr/share/licenses/naati
 DESTDIR        ?=
 NGINX_COMPAT   ?= 0
 STACK          ?= 256M
@@ -64,9 +64,9 @@ build/sbin/naati: build/sbin/nginx
 	cp -f build/sbin/nginx $@
 
 install: build/sbin/naati
-	install -d "$(DESTDIR)$(SBINDIR)" "$(DESTDIR)$(DOCDIR)"
+	install -d "$(DESTDIR)$(SBINDIR)" "$(DESTDIR)$(LICENSEDIR)"
 	install -m 755 build/sbin/naati "$(DESTDIR)$(SBINDIR)/naati"
-	install -m 644 LICENSE NOTICE THIRD_PARTY_LICENSES.md "$(DESTDIR)$(DOCDIR)/"
+	install -m 644 LICENSE NOTICE THIRD_PARTY_LICENSES.md "$(DESTDIR)$(LICENSEDIR)/"
 	if [ "$(NGINX_COMPAT)" = "1" ]; then ln -sf naati "$(DESTDIR)$(SBINDIR)/nginx"; fi
 
 # Unit tests (-DGS_DEBUG=1): a FAIL line fails the target.

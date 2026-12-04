@@ -85,15 +85,15 @@ contents:
     file_info:
       mode: 0644
   - src: LICENSE
-    dst: /usr/share/doc/naati/LICENSE
+    dst: /usr/share/licenses/naati/LICENSE
     file_info:
       mode: 0644
   - src: NOTICE
-    dst: /usr/share/doc/naati/NOTICE
+    dst: /usr/share/licenses/naati/NOTICE
     file_info:
       mode: 0644
   - src: THIRD_PARTY_LICENSES.md
-    dst: /usr/share/doc/naati/THIRD_PARTY_LICENSES.md
+    dst: /usr/share/licenses/naati/THIRD_PARTY_LICENSES.md
     file_info:
       mode: 0644
   - dst: /var/log/naati

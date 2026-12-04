@@ -140,7 +140,7 @@ jobs:
             for f in mime.types fastcgi_params fastcgi.conf uwsgi_params scgi_params; do
               test -s "/etc/nginx/$f"
             done
-            printf 'server {\n  listen 18099;\n  location /f1 { include fastcgi_params; fastcgi_pass 127.0.0.1:9000; }\n  location /f2 { include fastcgi.conf; fastcgi_pass 127.0.0.1:9000; }\n  location /u  { include uwsgi_params; uwsgi_pass 127.0.0.1:9001; }\n  location /s  { include scgi_params; scgi_pass 127.0.0.1:9002; }\n}\n' > /etc/nginx/conf.d/gw-smoke.conf
+            printf "server {\n  listen 18099;\n  location /f1 { include fastcgi_params; fastcgi_pass 127.0.0.1:9000; }\n  location /f2 { include fastcgi.conf; fastcgi_pass 127.0.0.1:9000; }\n  location /u  { include uwsgi_params; uwsgi_pass 127.0.0.1:9001; }\n  location /s  { include scgi_params; scgi_pass 127.0.0.1:9002; }\n}\n" > /etc/nginx/conf.d/gw-smoke.conf
             nginx -t
           '
 
@@ -268,8 +268,8 @@ jobs:
               for f in mime.types fastcgi_params fastcgi.conf uwsgi_params scgi_params; do
                 test -s "/etc/naati/$f" && test -s "/etc/nginx/$f"
               done
-              test -s /usr/share/doc/naati/LICENSE && test -s /usr/share/doc/naati/NOTICE && test -s /usr/share/doc/naati/THIRD_PARTY_LICENSES.md
-              test -s /usr/share/doc/naati-nginx-compat/LICENSE && test -s /usr/share/doc/naati-nginx-compat/NOTICE
+              test -s /usr/share/licenses/naati/LICENSE && test -s /usr/share/licenses/naati/NOTICE && test -s /usr/share/licenses/naati/THIRD_PARTY_LICENSES.md
+              test -s /usr/share/licenses/naati-nginx-compat/LICENSE && test -s /usr/share/licenses/naati-nginx-compat/NOTICE
             '
           done
 
@@ -300,6 +300,6 @@ jobs:
             for f in mime.types fastcgi_params fastcgi.conf uwsgi_params scgi_params; do
               test -s "/etc/naati/$f" && test -s "/etc/nginx/$f"
             done
-            test -s /usr/share/doc/naati/LICENSE && test -s /usr/share/doc/naati/NOTICE && test -s /usr/share/doc/naati/THIRD_PARTY_LICENSES.md
-            test -s /usr/share/doc/naati-nginx-compat/LICENSE && test -s /usr/share/doc/naati-nginx-compat/NOTICE
+            test -s /usr/share/licenses/naati/LICENSE && test -s /usr/share/licenses/naati/NOTICE && test -s /usr/share/licenses/naati/THIRD_PARTY_LICENSES.md
+            test -s /usr/share/licenses/naati-nginx-compat/LICENSE && test -s /usr/share/licenses/naati-nginx-compat/NOTICE
           '
