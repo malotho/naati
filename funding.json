@@ -1,0 +1,100 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.0.json",
+  "version": "v1.1.0",
+  "entity": {
+    "type": "individual",
+    "role": "maintainer",
+    "name": "Nkosinathi Sangweni",
+    "email": "ziyo.sangweni@gmail.com",
+    "description": "Creator and lead maintainer of naati, a memory-safe, high-performance 1:1 drop-in replacement for NGINX written from first principles in Goose.",
+    "webpageUrl": {
+      "url": "https://malotho.github.io/naati/",
+      "wellKnown": "https://malotho.github.io/naati/.well-known/funding-manifest-urls"
+    }
+  },
+  "projects": [
+    {
+      "guid": "naati",
+      "name": "naati",
+      "description": "A faster, memory-safe 1:1 drop-in replacement for NGINX 1.x written in Goose, supporting HTTP/1.1, HTTP/2, HTTP/3 (QUIC v1), TLS 1.2/1.3, gRPC, caching, stream, and mail over native Linux io_uring and epoll.",
+      "webpageUrl": {
+        "url": "https://malotho.github.io/naati/",
+        "wellKnown": "https://malotho.github.io/naati/.well-known/funding-manifest-urls"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/malotho/naati",
+        "wellKnown": "https://raw.githubusercontent.com/malotho/naati/main/.well-known/funding-manifest-urls"
+      },
+      "licenses": [
+        "spdx:Apache-2.0"
+      ],
+      "tags": [
+        "reverse-proxy",
+        "web-server",
+        "load-balancer",
+        "nginx",
+        "http2",
+        "http3",
+        "quic",
+        "tls",
+        "io-uring",
+        "memory-safety"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "github-sponsors",
+        "type": "payment-provider",
+        "address": "https://github.com/sponsors/malotho",
+        "description": "GitHub Sponsors for recurring or one-time open-source sponsorship."
+      },
+      {
+        "guid": "direct-grant",
+        "type": "bank",
+        "description": "Direct bank wire for institutional grants and security-audit sponsorships (contact ziyo.sangweni@gmail.com)."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "security-audit-and-fuzzing",
+        "status": "active",
+        "name": "Independent Cryptographic & Protocol Security Audit + Continuous Fuzzing",
+        "description": "Funds third-party white-box cryptographic and protocol security auditing (TLS 1.3 record framing, QUIC v1, HTTP/2 HPACK, HTTP/3 QPACK) and 24/7 differential fuzzing infrastructure.",
+        "amount": 35000,
+        "currency": "USD",
+        "frequency": "one-time",
+        "channels": [
+          "github-sponsors",
+          "direct-grant"
+        ]
+      },
+      {
+        "guid": "core-maintenance-and-ci",
+        "status": "active",
+        "name": "Core Maintenance, Multi-Arch Bare-Metal CI & NGINX Parity",
+        "description": "Sustains ongoing NGINX 1.x compatibility verification, dual-stack IPv6/QUIC engineering, multi-architecture Linux io_uring CI runners, and public HttpArena regression benchmarking.",
+        "amount": 2500,
+        "currency": "USD",
+        "frequency": "monthly",
+        "channels": [
+          "github-sponsors",
+          "direct-grant"
+        ]
+      },
+      {
+        "guid": "community-supporter",
+        "status": "active",
+        "name": "Community Supporter",
+        "description": "Monthly community sponsorship supporting open-source development, issue triage, and release packaging.",
+        "amount": 25,
+        "currency": "USD",
+        "frequency": "monthly",
+        "channels": [
+          "github-sponsors"
+        ]
+      }
+    ]
+  }
+}

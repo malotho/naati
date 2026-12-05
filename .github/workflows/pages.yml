@@ -13,6 +13,8 @@ on:
       - "src/conf/http_conf.goose"
       - "tools/gen-docs-ref.pl"
       - ".github/workflows/pages.yml"
+      - "funding.json"
+      - ".well-known/**"
   workflow_dispatch:
 
 permissions:
@@ -69,6 +71,9 @@ jobs:
           HUGO_ENV: production
         run: |
           hugo -s site --gc --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
+          mkdir -p site/public/.well-known
+          cp funding.json site/public/funding.json
+          cp .well-known/funding-manifest-urls site/public/.well-known/funding-manifest-urls
 
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
