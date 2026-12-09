@@ -46,8 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Match IPv4 test environment
-        run: sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+      - name: Enable dual-stack IPv6 loopback
+        run: sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 net.ipv6.conf.lo.disable_ipv6=0
 
       - name: Install build and test dependencies
         run: |
@@ -55,7 +55,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential gcc-14 cmake ninja-build git perl \
             libssl-dev libpcre2-dev zlib1g-dev libcrypt-dev \
-            libio-socket-ssl-perl libnet-ssleay-perl curl
+            libio-socket-ssl-perl libnet-ssleay-perl libcryptx-perl curl
 
       - name: Cache pinned Goose compiler
         id: cache-goose
@@ -97,6 +97,12 @@ jobs:
       - name: Build naati
         run: make nginx CC=gcc-14
 
+      - name: Run unit, shared-memory, and standalone IPv6 suites
+        run: |
+          make unit CC=gcc-14
+          make test-shm CC=gcc-14
+          tests/ipv6/run.sh build/sbin/nginx
+
       - name: Run CLI, config syntax, and process lifecycle suites
         run: |
           tests/cli/cli.sh
@@ -109,9 +115,9 @@ jobs:
         run: |
           tests/nginx-tests/run.sh build/ref-min/sbin/nginx ref-min 4
           tests/nginx-tests/run.sh build/sbin/nginx cand 4
-          # Exclude currently unsupported suites (IPv6 AAAA upstreams, FCGI merge params,
-          # http_disable_symlinks); all remaining in-scope files gate CI.
-          grep -Ev '^(fastcgi_merge_params|fastcgi_merge_params2|http_disable_symlinks|stream_upstream_resolve|stream_upstream_service|upstream_service)\.t[[:space:]]' \
+          # Exclude currently unsupported suites (FCGI merge params, http_disable_symlinks);
+          # all remaining in-scope files (including full IPv6 and QUIC/HTTP3 suites) gate CI.
+          grep -Ev '^(fastcgi_merge_params|fastcgi_merge_params2|http_disable_symlinks)\.t[[:space:]]' \
             build/tests/ref-min.tsv > build/tests/ref-min-ci.tsv
           cp build/tests/ref-min-ci.tsv build/tests/ref-1.30.8.tsv
           tests/nginx-tests/compare.sh cand ref-min-ci || { cat build/tests/parity.md; exit 1; }
