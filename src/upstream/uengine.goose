@@ -16,6 +16,7 @@ import http.hstate;
 import http.hvar;
 import http.hlog;
 import http.hout;
+import conf.inet;
 import conf.http_conf;
 import http.hcharset;
 import http.hdav;
@@ -81,7 +82,7 @@ struct UpCtx {
     loc: i64 = -1, pass: i64 = -1,
     // the target
     ub: i64 = -1, sel: UpSel = UpSel {},
-    direct: bool = false, daddr: u32 = 0, dport: i64 = 0, dunix: bool = false, dpath: u8[..112] = [],
+    direct: bool = false, dfam: u8 = 0, daddr: u32 = 0, da6: u8[16] = [0; 16], dport: i64 = 0, dunix: bool = false, dpath: u8[..112] = [],
     dname: u8[..128] = [],
     rs_ctx: i64 = -1, ra_off: i64 = 0, ra_n: i64 = 0, dtry: i64 = 0,   // resolver wait; resolved addresses (rs_res), next to try
     has_peer: bool = false,          // u->peer.sockaddr != NULL
@@ -520,6 +521,7 @@ fn up_init_request(idx: i64, ui: i64) {
     if u.cur >= 0 { up_push_state(u); }
     if !um_create_request(r, u) { up_client_finalize(idx, 500); return; }
     u.direct = false;
+    if u.ra_n > 0 { rs_free_results(u.ra_off, u.ra_n); u.ra_n = 0; }
     if u.res_vars {
         // the upstream named by the evaluated host, or a direct address
         let host = rq_s(r, u.res_host);
@@ -535,12 +537,19 @@ fn up_init_request(idx: i64, ui: i64) {
                     up_finalize(idx, ui, 500);
                     return;
                 }
-                u.direct = true; u.dunix = true;
+                u.direct = true; u.dfam = 1; u.dunix = true;
                 u.dpath.clear(); u.dpath.append(host);
                 u.dname.clear(); format(u.dname, "unix:", host);
             } else {
-                let a, ok = hc_inet_addr(host);
-                if !ok {
+                var ga = GAddr {};
+                var lit = false;
+                if host.len > 2 && host[0] == '[' && host[host.len - 1] == ']' {
+                    if in6_addr(host[1..host.len - 1], ga.v6) { ga.fam = 6; lit = true; }
+                } else {
+                    let a = in_addr(host);
+                    if a != IN_NONE { ga.fam = 4; ga.v4 = a; lit = true; }
+                }
+                if !lit {
                     if u.res_port == 0 {
                         up_log(r, 4, -1, str("no port in upstream \"", host, "\""), "");
                         up_finalize(idx, ui, 500);
@@ -569,8 +578,9 @@ fn up_init_request(idx: i64, ui: i64) {
                     up_finalize(idx, ui, 500);
                     return;
                 }
-                u.direct = true; u.dunix = false; u.daddr = a; u.dport = u.res_port;
-                u.dname.clear(); hv_addr_txt(u.dname, a); format(u.dname, ":", u.res_port);
+                u.direct = true; u.dunix = false; u.dfam = ga.fam as u8; u.daddr = ga.v4; u.da6 = ga.v6; u.dport = u.res_port;
+                u.dname.clear();
+                in_ntop_port(u.dname, ga.fam, ga.v4, ga.v6, u.res_port);
             }
             u.ub = -1;
             u.tries = 1;
@@ -665,21 +675,6 @@ fn up_rs_event(token: u64, events: u32) {
     up_rs_drain();
 }
 
-fn up_hex(out: u8[..128]&, v: i64) {
-    let d = "0123456789abcdef";
-    var started = false;
-    var k = 12;
-    while k >= 0 {
-        let x = (v >> k) & 15;
-        if x != 0 || started || k == 0 { out.push(d[x]); started = true; }
-        k -= 4;
-    }
-}
-
-fn hv_addr_txt(out: u8[..128]&, a: u32) {
-    format(out, (a >> 24) & 255, ".", (a >> 16) & 255, ".", (a >> 8) & 255, ".", a & 255);
-}
-
 fn up_push_state(u: UpCtx&) {
     if u.st.len == u.st.cap { return; }
     u.st.push(UpState {});
@@ -697,13 +692,15 @@ fn up_connect(idx: i64, ui: i64) {
     u.t_start = ht_mono;
     u.phase = UP_CONNECT;
     // pick the peer
+    var fam: i64 = 4;
     var addr: u32 = 0;
+    var a6: u8[16] = [0; 16];
     var port: i64 = 0;
     var unix = false;
     var path: u8[..112] = [];
     if u.ub >= 0 {
         ust_hint(r, u.sel, u.st_id);
-        let rc = us_get(u.sel, hv_client(r).v4);
+        let rc = us_get_addr(u.sel, hv_client(r));
         u.sel.has_hint = false;
         if rc == 0 { ust_cookie(r, u.sel, u.st_cookie); }
         if rc != 0 {
@@ -714,9 +711,10 @@ fn up_connect(idx: i64, ui: i64) {
         }
         let p .= up_peers[u.sel.peer];
         if p.name.len > 0 { u.st[u.cur].peer = rq_add(r, hs(p.name)); }
-        else { up_ptxt.clear(); hv_addr_txt(up_ptxt, p.addr); format(up_ptxt, ":", p.port); u.st[u.cur].peer = rq_add(r, up_ptxt); }
+        else { up_ptxt.clear(); in_ntop_port(up_ptxt, p.fam, p.addr, p.a6, p.port); u.st[u.cur].peer = rq_add(r, up_ptxt); }
         u.st[u.cur].has_peer = true;
-        if p.unix.len > 0 { unix = true; path.append(hs(p.unix)); } else { addr = p.addr; port = p.port; }
+        if p.unix.len > 0 { fam = 1; unix = true; path.append(hs(p.unix)); }
+        else { fam = p.fam; addr = p.addr; a6 = p.a6; port = p.port; }
     } else {
         if u.ra_n > 0 {
             // a resolved address: the round robin of a resolved peer set tries them in order
@@ -724,28 +722,22 @@ fn up_connect(idx: i64, ui: i64) {
             u.dtry++;
             if u.dtry == u.ra_n { u.dtry = 0; }
             u.dname.clear();
-            if a.is6 {
-                u.dname.push('[');
-                for k in 8 {
-                    if k > 0 { u.dname.push(':'); }
-                    let w = if k < 4 { (a.hi >> ((3 - k) * 16)) & 0xffff } else { (a.lo >> ((7 - k) * 16)) & 0xffff };
-                    up_hex(u.dname, w as i64);
-                }
-                format(u.dname, "]:", u.res_port);
-                u.st[u.cur].peer = rq_add(r, u.dname); u.st[u.cur].has_peer = true;
-                u.has_peer = true;
-                // no IPv6 upstream connections in this build: connect() fails as with EAFNOSUPPORT
-                up_log(r, 4, 97, "connect() failed", "connecting to upstream");
-                up_next(idx, ui, FT_ERROR);
-                return;
-            }
-            u.daddr = a.a4;
             u.dport = u.res_port;
-            hv_addr_txt(u.dname, a.a4);
-            format(u.dname, ":", u.res_port);
+            if a.is6 {
+                u.dfam = 6;
+                u.daddr = 0;
+                rs_addr_v6(a, u.da6);
+                in_ntop_port(u.dname, 6, 0, u.da6, u.res_port);
+            } else {
+                u.dfam = 4;
+                u.daddr = a.a4;
+                u.da6 = [0; 16];
+                in_ntop_port(u.dname, 4, a.a4, u.da6, u.res_port);
+            }
         }
         u.st[u.cur].peer = rq_add(r, u.dname); u.st[u.cur].has_peer = true;
-        if u.dunix { unix = true; path.append(u.dpath); } else { addr = u.daddr; port = u.dport; }
+        if u.dunix { fam = 1; unix = true; path.append(u.dpath); }
+        else { fam = u.dfam as i64; addr = u.daddr; a6 = u.da6; port = u.dport; }
     }
     u.b_sent = 0; u.b_dend = 0; u.b_raw = 0; u.b_last = 0;
     u.status_n = 0; u.clen = -1; u.chunked = false; u.conn_close = false; u.keepalive = false; u.upgrade = false;
@@ -765,7 +757,7 @@ fn up_connect(idx: i64, ui: i64) {
     u.eof = false; u.err = false; u.timedout = false; u.ferr = false; u.pp_blk = false; u.ob_head = -1;
     // a cached keepalive connection to that peer
     if u.ub >= 0 && up_blocks[u.ub].ka > 0 {
-        let fd = up_ka_take(r, u.ub, addr, port, path, u);
+        let fd = up_ka_take(r, u.ub, fam, addr, a6, port, path, u);
         if fd >= 0 {
             u.fd = fd;
             u.cached = true;
@@ -779,7 +771,7 @@ fn up_connect(idx: i64, ui: i64) {
         }
     }
     u.cached = false;
-    let fd = uio_socket(if unix { 1 } else { 0 });
+    let fd = if unix { uio_socket(1) } else if fam == 6 { uio_socket6() } else { uio_socket(0) };
     if fd < 0 {
         up_log(r, 2, -fd, "socket() failed", "connecting to upstream");
         up_finalize(idx, ui, 500);
@@ -791,21 +783,23 @@ fn up_connect(idx: i64, ui: i64) {
         up_scratch.clear();
         http_eval_cv(r, um_conf(u).bind, up_scratch);
         if up_scratch.len > 0 {
-            var ba: u32 = 0;
-            var bp: i64 = 0;
-            let colon = position(up_scratch[..], ':');
-            let hpart = if colon >= 0 { up_scratch[..colon] } else { up_scratch[..] };
-            if colon >= 0 { bp = parse_int(up_scratch[colon + 1..]); }
-            let a, ok = hc_inet_addr(hpart);
-            if !ok {
+            var ba = GAddr {};
+            if !in_parse_addr_port(up_scratch[..], ba) {
                 up_log(r, 3, -1, str("invalid local address \"", up_scratch, "\""), "connecting to upstream");
                 io_close(fd);
                 up_finalize(idx, ui, 500);
                 return;
             }
-            ba = a;
-            if um_conf(u).transparent { uio_transparent(fd); }
-            let br = uio_bind4(fd, ba, bp as i32);
+            if ba.fam != fam {
+                up_log(r, 3, 97, str("bind(", up_scratch, ") failed"), "connecting to upstream");
+                io_close(fd);
+                up_finalize(idx, ui, 500);
+                return;
+            }
+            if um_conf(u).transparent {
+                if fam == 6 { uio_transparent6(fd); } else { uio_transparent(fd); }
+            }
+            let br = if fam == 6 { uio_bind6(fd, ba.v6, ba.port as i32) } else { uio_bind4(fd, ba.v4, ba.port as i32) };
             if br < 0 {
                 up_log(r, 3, -br, str("bind(", up_scratch, ") failed"), "connecting to upstream");
                 io_close(fd);
@@ -814,7 +808,7 @@ fn up_connect(idx: i64, ui: i64) {
             }
         }
     }
-    let crc = if unix { uio_connect_unix(fd, path) } else { uio_connect4(fd, addr, port as i32) };
+    let crc = if unix { uio_connect_unix(fd, path) } else if fam == 6 { uio_connect6(fd, a6, port as i32) } else { uio_connect4(fd, addr, port as i32) };
     u.fd = fd;
     px2_patch(u);
     u.c_requests = 1;
@@ -2360,7 +2354,8 @@ fn up_body_continue(idx: i64, ui: i64) {
 }
 
 // ---- keepalive connections (ngx_http_upstream_keepalive_module), per worker ----
-struct KaConn { ub: i64 = -1, addr: u32 = 0, port: i64 = 0, path: u8[..112] = [], fd: i32 = -1, gen: u32 = 0, ssl: u64 = 0,
+struct KaConn { ub: i64 = -1, fam: i64 = 4, addr: u32 = 0, a6: u8[16] = [0; 16], port: i64 = 0, path: u8[..112] = [],
+                fd: i32 = -1, gen: u32 = 0, ssl: u64 = 0,
                 ssl_on: bool = false, ssl_tu: i64 = -1, ssl_name_h: u64 = 0, ssl_cert_h: u64 = 0,
                 requests: i64 = 0, start: i64 = 0, used: i64 = 0, deadline: i64 = 0,
                 // an HTTP/2 connection (proxy_http_version 2): the last stream id and the connection windows
@@ -2396,7 +2391,7 @@ fn pf_ka_unlink(i: i64) {
     pf_kaf.push(i);
 }
 
-fn up_ka_take(r: Req&, ub: i64, addr: u32, port: i64, path: const u8[:], u: UpCtx&) -> i32 {
+fn up_ka_take(r: Req&, ub: i64, fam: i64, addr: u32, a6: u8[16], port: i64, path: const u8[:], u: UpCtx&) -> i32 {
     var best = -1;
     let want_h2 = (u.module == UM_PROXY && hc_locs[u.loc].px.http_version == 2000) || u.module == UM_GRPC;
     var want_tu: i64 = -1;
@@ -2409,7 +2404,8 @@ fn up_ka_take(r: Req&, ub: i64, addr: u32, port: i64, path: const u8[:], u: UpCt
         var i = pf_kah[ub];   // most recent first: the first match is the one with the highest use mark
         while i >= 0 {
             let k .= up_ka[i];
-            if k.fd >= 0 && k.addr == addr && k.port == port && k.path[..] == path && k.h2 == want_h2
+            let addr_ok = if fam == 6 { k.a6 == a6 } else if fam == 4 { k.addr == addr } else { k.path[..] == path };
+            if k.fd >= 0 && k.fam == fam && addr_ok && k.port == port && k.h2 == want_h2
                 && k.ssl_on == u.ssl_on
                 && (!u.ssl_on || (k.ssl_tu == want_tu && k.ssl_name_h == want_nh && k.ssl_cert_h == want_ch)) {
                 best = i; break;
@@ -2461,7 +2457,11 @@ fn up_ka_put(u: UpCtx&, pi: i64) -> bool {
     k = KaConn {};
     k.ub = u.ub;
     let p .= up_peers[pi];
-    k.addr = u.sel.paddr; k.port = u.sel.pport; if pi < up_peers.len { k.path.append(hs(p.unix)); }
+    k.fam = u.sel.pfam;
+    k.addr = u.sel.paddr;
+    k.a6 = u.sel.pa6;
+    k.port = u.sel.pport;
+    if pi < up_peers.len { k.path.append(hs(p.unix)); }
     k.fd = u.fd;
     k.ssl = u.ssl;
     k.ssl_on = u.ssl_on;

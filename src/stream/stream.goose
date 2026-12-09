@@ -72,7 +72,7 @@ struct SSess {
     pfam: i64 = 4, peer: u32 = 0, peer6: u8[16] = [0; 16], peer_port: i64 = 0, addr: u8[..64] = [],
     rip_set: bool = false, o_port: i64 = 0, o_addr: u8[..64] = [],
     praw: u8[24] = [0; 24],                                // the datagram peer as recvfrom gave it
-    has_local: bool = false, lraw: u8[24] = [0; 24],       // the local address (getsockname)
+    has_local: bool = false, udp_pkt: bool = false, lraw: u8[24] = [0; 24],       // the local address (getsockname / PKTINFO)
     start_ms: i64 = 0, status: i64 = 0, received: i64 = 0, sent: i64 = 0,
     phase: i64 = 0, action: i64 = 0, in_session: bool = false,
     rh: i64 = 0, wh: i64 = 0, uh: i64 = 0,
@@ -98,10 +98,10 @@ struct SSess {
     has_up: bool = false, connected: bool = false, send_pp: bool = false, pph: u8[..232] = [], pph_pos: i64 = 0,
     pre_sent: bool = false,                                // the first datagram went to the current upstream connection
     sel: UpSel = UpSel {}, ub: i64 = -1, peer_set: bool = false, tries: i64 = 0,
-    direct: bool = false, d_unix: bool = false, d_addr: u32 = 0, d_port: i64 = 0, d_path: u8[..110] = [],
+    direct: bool = false, d_unix: bool = false, d_fam: i64 = 4, d_addr: u32 = 0, d_addr6: u8[16] = [0; 16], d_port: i64 = 0, d_path: u8[..110] = [],
     rs_ctx: i64 = -1, ra_off: i64 = 0, ra_n: i64 = 0, dtry: i64 = 0, res_port: i64 = 0,
     pn_off: i64 = 0, pn_len: i64 = 0,                      // u->peer.name (session strings)
-    bind_on: bool = false, bind_addr: u32 = 0, bind_port: i64 = 0,
+    bind_on: bool = false, bind_fam: i64 = 4, bind_addr: u32 = 0, bind_addr6: u8[16] = [0; 16], bind_port: i64 = 0,
     u_received: i64 = 0, u_sent: i64 = 0, requests: i64 = 0, responses: i64 = 0,
     up_rate: i64 = 0, down_rate: i64 = 0, start_sec: i64 = 0, u_start: i64 = 0, peer_start: i64 = 0,
     half_closed: bool = false, up_udp: bool = false,
@@ -219,10 +219,14 @@ fn ss_local(s: SSess&) {
         if hio_sockname_any(s.fd, raw) == 0 { s.lraw = raw; return; }
     }
     let k .= hc_socks[s.sock];
-    if hc_xa(k.addr) < 0 {
+    let xi = hc_xa(k.addr);
+    if xi < 0 {
         s.lraw[0] = 4; s.lraw[2] = ((k.port >> 8) & 255) as u8; s.lraw[3] = (k.port & 255) as u8;
         s.lraw[4] = ((k.addr >> 24) & 255) as u8; s.lraw[5] = ((k.addr >> 16) & 255) as u8;
         s.lraw[6] = ((k.addr >> 8) & 255) as u8; s.lraw[7] = (k.addr & 255) as u8;
+    } else if hc_xaddrs[xi].fam == 6 {
+        s.lraw[0] = 6; s.lraw[2] = ((k.port >> 8) & 255) as u8; s.lraw[3] = (k.port & 255) as u8;
+        for j in 16 { s.lraw[4 + j] = hc_xaddrs[xi].a6[j]; }
     } else { s.lraw[0] = 1; }
 }
 
@@ -964,6 +968,7 @@ fn ss_content(s: SSess&) {
 fn ss_udp_send(s: SSess&, b: const u8[:]) -> i64 {
     let lfd = hc_socks[s.sock].fd;
     if lfd < 0 { return -9; }
+    if s.udp_pkt { return sio_sendto_pkt(lfd as i32, b, s.praw, s.lraw); }
     return sio_sendto(lfd as i32, b, s.praw);
 }
 
@@ -1063,27 +1068,15 @@ fn ss_px_finalize(s: SSess&, rc: i64) {
 }
 
 // ngx_parse_url for the value of "proxy_pass $variable": false with err set.
-fn ss_parse_url(t: const u8[:], host: u8[..256]&, port: i64&, unix: bool&, err: u8[..64]&) -> bool {
-    port = 0;
-    unix = false;
-    if t.len >= 5 && lower_eq(t[..5], "unix:") {
-        if t.len == 5 { err.append("no path in the unix domain socket"); return false; }
-        if t.len - 5 > 107 { err.append("too long path in the unix domain socket"); return false; }
-        unix = true;
-        host.append(t[5..]);
-        return true;
+fn ss_parse_url(t: const u8[:], u: InUrl&, host: u8[..256]&, err: u8[..64]&) -> bool {
+    if !in_parse_url(t, false, u) { err.append(u.err[..]); return false; }
+    let h = t[u.h_start..u.h_end];
+    if u.fam == 1 {
+        if h.len > 107 { err.append("too long path in the unix domain socket"); return false; }
+    } else if h.len > 256 {
+        err.append("invalid host");
+        return false;
     }
-    if t.len > 0 && t[0] == '[' { err.append("invalid IPv6 address"); return false; }
-    var h = t;
-    let colon = position(t, ':');
-    if colon >= 0 {
-        let p = ngx_atoi(t[colon + 1..]);
-        if p < 1 || p > 65535 { err.append("invalid port"); return false; }
-        port = p;
-        h = t[..colon];
-    }
-    if h.len == 0 { err.append("no host"); return false; }
-    if h.len > 256 { err.append("invalid host"); return false; }
     host.append(h);
     return true;
 }
@@ -1097,12 +1090,14 @@ fn ss_set_local(s: SSess&) {
     ss_eval(s, S.bind_cv, ss_val);
     if ss_val.len == 0 { return; }
     var a = GAddr {};
-    if !geo_parse_addr_port(ss_val, a) || a.fam != 4 {
+    if !in_parse_addr_port(ss_val, a) || (a.fam != 4 && a.fam != 6) {
         ss_log(s, 4, -1, str("invalid local address \"", ss_val, "\""), true);
         return;
     }
     s.bind_on = true;
+    s.bind_fam = a.fam;
     s.bind_addr = a.v4;
+    s.bind_addr6 = a.v6;
     s.bind_port = a.port;
 }
 
@@ -1126,15 +1121,16 @@ fn ss_proxy_handler(s: SSess&) {
     if S.px_var {
         ss_val.clear();
         ss_eval(s, S.px_cv, ss_val);
+        var u = InUrl {};
         var host: u8[..256] = [];
-        var port: i64 = 0;
-        var unix = false;
         var err: u8[..64] = [];
-        if !ss_parse_url(ss_val, host, port, unix, err) {
+        if !ss_parse_url(ss_val, u, host, err) {
             ss_log(s, 4, -1, str(err, " in upstream \"", ss_val, "\""), true);
             ss_px_finalize(s, 500);
             return;
         }
+        let unix = u.fam == 1;
+        let port = u.port;
         s.ub = -1;
         for i in sm_ub0..up_blocks.len {
             let b .= up_blocks[i];
@@ -1143,23 +1139,18 @@ fn ss_proxy_handler(s: SSess&) {
             if (b.port == 0 && port == 0) || b.port == port { s.ub = i; break; }
         }
         if s.ub < 0 {
-            var a: u32 = 0;
-            var is_addr = unix;
-            if !unix {
-                let v, ok = hc_inet_addr(host);
-                a = v;
-                is_addr = ok;
-            }
             if port == 0 && !unix {
                 ss_log(s, 4, -1, str("no port in upstream \"", host, "\""), true);
                 ss_px_finalize(s, 500);
                 return;
             }
-            if is_addr {
+            if u.fam == 1 || u.fam == 4 || u.fam == 6 {
                 // ngx_stream_upstream_create_round_robin_peer: one address, one try
                 s.direct = true;
                 s.d_unix = unix;
-                s.d_addr = a;
+                s.d_fam = u.fam;
+                s.d_addr = u.v4;
+                s.d_addr6 = u.v6;
                 s.d_port = port;
                 if unix { s.d_path.append(host[..if host.len > 107 { 107 } else { host.len }]); }
                 s.tries = 1;
@@ -1245,12 +1236,13 @@ fn ss_connect_once(s: SSess&) -> bool {
     s.u_err = false;
     var unix = false;
     var addr: u32 = 0;
+    var a6: u8[16] = [0; 16];
     var port: i64 = 0;
     var path: u8[..110] = [];
     var v6 = false;
     if s.ub >= 0 {
         let b .= up_blocks[s.ub];
-        if us_get(s.sel, s.peer) < 0 {
+        if us_get_addr(s.sel, ss_client(s)) < 0 {
             // NGX_BUSY: the peer name is the upstream's
             var nm: u8[..160] = [];
             nm.append(hs(b.name)[..if b.name.len > 160 { 160 } else { b.name.len }]);
@@ -1267,6 +1259,7 @@ fn ss_connect_once(s: SSess&) -> bool {
         us_peer_name(p, pname);
         ss_set_peer_name(s, pname);
         if p.unix.len > 0 { unix = true; path.append(hs(p.unix)[..if p.unix.len > 107 { 107 } else { p.unix.len }]); }
+        else if p.fam == 6 { v6 = true; a6 = p.a6; port = p.port; }
         else { addr = p.addr; port = p.port; }
     } else {
         s.peer_set = true;
@@ -1278,56 +1271,73 @@ fn ss_connect_once(s: SSess&) -> bool {
             port = s.res_port;
             if a.is6 {
                 v6 = true;
-                nm.push('[');
-                var a6: u8[16] = [0; 16];
-                for k in 8 { a6[k] = ((a.hi >> ((7 - k) * 8)) & 255) as u8; a6[8 + k] = ((a.lo >> ((7 - k) * 8)) & 255) as u8; }
-                in_ntop6(nm, a6);
-                format(nm, "]:", port);
+                rs_addr_v6(a, a6);
+                in_ntop_port(nm, 6, 0, a6, port);
             } else {
                 addr = a.a4;
-                format(nm, (addr >> 24) & 255, ".", (addr >> 16) & 255, ".", (addr >> 8) & 255, ".", addr & 255, ":", port);
+                in_ntop_port(nm, 4, addr, a6, port);
             }
         } else if s.d_unix {
             unix = true;
             path = s.d_path;
             format(nm, "unix:", s.d_path);
+        } else if s.d_fam == 6 {
+            v6 = true;
+            a6 = s.d_addr6;
+            port = s.d_port;
+            in_ntop_port(nm, 6, 0, a6, port);
         } else {
             addr = s.d_addr;
             port = s.d_port;
-            format(nm, (addr >> 24) & 255, ".", (addr >> 16) & 255, ".", (addr >> 8) & 255, ".", addr & 255, ":", port);
+            in_ntop_port(nm, 4, addr, a6, port);
         }
         ss_put(s, nm, s.pn_off, s.pn_len);
     }
     var st .= ss_cur_state(s);
     st.n_off = s.pn_off; st.n_len = s.pn_len;
     // ngx_event_connect_peer
-    var crc: i32 = -97;
-    var fd: i32 = -1;
-    if !v6 {
-        fd = if s.udp { sio_udp_socket() } else { uio_socket(if unix { 1 } else { 0 }) };
-        if fd < 0 {
-            ss_log(s, 2, -(fd as i64), "socket() failed", true);
+    let fd = if s.udp {
+        if v6 { sio_udp_socket6() } else { sio_udp_socket() }
+    } else {
+        if v6 { uio_socket6() } else { uio_socket(if unix { 1 } else { 0 }) }
+    };
+    if fd < 0 {
+        ss_log(s, 2, -(fd as i64), "socket() failed", true);
+        ss_px_finalize(s, 500);
+        return true;
+    }
+    if s.bind_on && !unix {
+        var brc: i32 = -97;
+        if (s.bind_fam == 6) == v6 {
+            if S.bind_transparent {
+                let tr = if v6 { uio_transparent6(fd) } else { uio_transparent(fd) };
+                if tr < 0 {
+                    ss_log(s, 2, -(tr as i64), if v6 { "setsockopt(IPV6_TRANSPARENT) failed" } else { "setsockopt(IP_TRANSPARENT) failed" }, true);
+                    io_close(fd);
+                    ss_px_finalize(s, 500);
+                    return true;
+                }
+            }
+            brc = if v6 { uio_bind6(fd, s.bind_addr6, s.bind_port as i32) }
+                  else { uio_bind4(fd, s.bind_addr, s.bind_port as i32) };
+        }
+        if brc < 0 {
+            var m: u8[>..] = [];
+            m.append("bind(");
+            if s.bind_port > 0 { in_ntop_port(m, s.bind_fam, s.bind_addr, s.bind_addr6, s.bind_port); }
+            else if s.bind_fam == 6 { in_ntop6(m, s.bind_addr6); }
+            else { in_ntop4(m, s.bind_addr); }
+            m.append(") failed");
+            ss_log(s, 3, -(brc as i64), m, true);
+            io_close(fd);
             ss_px_finalize(s, 500);
             return true;
         }
-        if s.bind_on && !unix {
-            if S.bind_transparent {
-                let tr = uio_transparent(fd);
-                if tr < 0 { ss_log(s, 2, -(tr as i64), "setsockopt(IP_TRANSPARENT) failed", true); io_close(fd); ss_px_finalize(s, 500); return true; }
-            }
-            let brc = uio_bind4(fd, s.bind_addr, s.bind_port as i32);
-            if brc < 0 {
-                var m: u8[>..] = [];
-                format(m, "bind(", (s.bind_addr >> 24) & 255, ".", (s.bind_addr >> 16) & 255, ".", (s.bind_addr >> 8) & 255, ".", s.bind_addr & 255, ") failed");
-                ss_log(s, 3, -(brc as i64), m, true);
-                io_close(fd);
-                ss_px_finalize(s, 500);
-                return true;
-            }
-        }
-        if S.so_keepalive == 1 && !s.udp { uio_so_keepalive(fd); }
-        crc = if unix { uio_connect_unix(fd, path) } else { uio_connect4(fd, addr, port as i32) };
     }
+    if S.so_keepalive == 1 && !s.udp { uio_so_keepalive(fd); }
+    let crc = if unix { uio_connect_unix(fd, path) }
+              else if v6 { uio_connect6(fd, a6, port as i32) }
+              else { uio_connect4(fd, addr, port as i32) };
     if crc < 0 && -crc != 115 && -crc != 11 {
         let e = -(crc as i64);
         ss_log(s, ss_up_level(e), e, "connect() failed", true);
@@ -2031,20 +2041,29 @@ fn ss_accept(si: i64, counter0: i64, other_live: i64) -> i64 {
 fn ss_udp_recv(si: i64, counter0: i64, other_live: i64) -> i64 {
     var counter = counter0;
     let lfd = hc_socks[si].fd as i32;
+    let want_pkt = hc_socks[si].wildcard || hc_is_wild(hc_socks[si].addr);
+    let lport = hc_socks[si].port;
     if ss_dgram.len < 65536 { ss_dgram.resize(65536, 0); }
     for k in 64 {
         var pa: u8[24] = [0; 24];
-        let n = sio_recvfrom(lfd, ss_dgram, pa);
+        var la: u8[24] = [0; 24];
+        let n = if want_pkt { sio_recvfrom_pkt(lfd, ss_dgram, pa, la) }
+                else { sio_recvfrom(lfd, ss_dgram, pa) };
         if n < 0 {
             if -n != E_AGAIN { elog(L_ALERT, str("recvmsg() failed (", -n, ")")); }
             break;
+        }
+        let has_pkt = want_pkt && (la[0] == 4 || la[0] == 6);
+        if has_pkt {
+            la[2] = ((lport >> 8) & 255) as u8;
+            la[3] = (lport & 255) as u8;
         }
         let b = ss_udp_hash(si, pa);
         var cur = ss_udp_heads[b];
         var found: i64 = -1;
         while cur >= 0 {
             let o .= ss_pool.items[cur];
-            if o.live && o.sock == si && o.praw == pa { found = cur; break; }
+            if o.live && o.sock == si && o.praw == pa && (!has_pkt || !o.udp_pkt || o.lraw == la) { found = cur; break; }
             cur = o.udp_next;
         }
         if found >= 0 {
@@ -2062,6 +2081,11 @@ fn ss_udp_recv(si: i64, counter0: i64, other_live: i64) -> i64 {
         var s .= ss_pool.items[idx];
         s.udp = true;
         ss_set_peer(s, pa);
+        if has_pkt {
+            s.lraw = la;
+            s.has_local = true;
+            s.udp_pkt = true;
+        }
         s.udp_hashed = true;
         s.udp_next = ss_udp_heads[b];
         ss_udp_heads[b] = idx;

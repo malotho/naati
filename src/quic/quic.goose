@@ -228,7 +228,9 @@ struct QConn {
     // Local address
     lfam: u8 = 4,
     laddr: u32 = 0,
+    laddr6: u8[16] = [0; 16],
     lport: i64 = 0,
+    lraw: u8[24] = [0; 24],      // non-zero lraw[0] only on wildcard sockets (IP_PKTINFO / IPV6_PKTINFO TX)
     // Connection migration / path validation
     mig_active: bool = false,
     mig_peer: u8[24] = [0; 24],
@@ -376,14 +378,17 @@ inline fn q_conn_fd(qc: QConn&) -> i32 {
 // Scratch buffers (single-threaded worker loop; lazily allocated on first QUIC activity)
 var q_rx_batch: u8[>..<] = [];                  // 16 x 16384 recvmmsg batch (lazily allocated only when QUIC active)
 var q_rx_peers: u8[384] = [0; 384];             // 16 x 24 peer addresses
+var q_rx_locals: u8[384] = [0; 384];            // 16 x 24 local PKTINFO addresses (wildcard sockets)
 var q_rx_lens: i32[16] = [0; 16];
 var q_tx_batch: u8[>..] = [];                   // packed contiguous UDP GSO / sendmmsg batch (<= 64800 B)
 var q_tx_offs: i32[54] = [0; 54];               // byte offset of each packet in q_tx_batch
 var q_tx_peers: u8[1296] = [0; 1296];           // 54 x 24 peer addresses
+var q_tx_locals: u8[1296] = [0; 1296];          // 54 x 24 local PKTINFO addresses (wildcard sockets)
 var q_tx_lens: i32[54] = [0; 54];
 var q_tx_bytes: i32 = 0;
 var q_tx_fd: i32 = -1;
 var q_tx_n: i32 = 0;
+var q_tx_has_pkt: bool = false;
 var q_tx_batching: bool = false;
 var q_gso_ok: bool = true;
 var q_ptbuf: u8[>..] = [];
@@ -403,11 +408,16 @@ fn q_ensure_bufs() {
 fn q_tx_flush_batch() {
     var n: i32 = q_tx_n;
     if n > Q_TX_MAX { n = Q_TX_MAX; }
-    if n <= 0 || q_tx_fd < 0 { q_tx_n = 0; q_tx_bytes = 0; q_tx_fd = -1; return; }
+    if n <= 0 || q_tx_fd < 0 { q_tx_n = 0; q_tx_bytes = 0; q_tx_fd = -1; q_tx_has_pkt = false; return; }
+    let use_pkt = q_tx_has_pkt;
     if n == 1 {
         let off: i64 = q_tx_offs[0];
         let len: i64 = q_tx_lens[0];
-        let _ = sio_sendto(q_tx_fd, q_tx_batch[off..off + len], q_tx_peers[..24]);
+        if use_pkt {
+            let _ = sio_sendto_pkt(q_tx_fd, q_tx_batch[off..off + len], q_tx_peers[..24], q_tx_locals[..24]);
+        } else {
+            let _ = sio_sendto(q_tx_fd, q_tx_batch[off..off + len], q_tx_peers[..24]);
+        }
     } else {
         var sent: i32 = 0;
         while sent < n {
@@ -416,21 +426,24 @@ fn q_tx_flush_batch() {
             if q_gso_ok && sent + 1 < n {
                 let seg_sz = q_tx_lens[sent];
                 let p0: i64 = (sent as i64) * 24;
+                let same_l1 = !use_pkt || pf_eq(q_tx_locals[p0..p0 + 24], q_tx_locals[p0 + 24..p0 + 48]);
                 if seg_sz > 0 && seg_sz <= (Q_MAX_MTU as i32) && q_tx_lens[sent + 1] > 0 && q_tx_lens[sent + 1] <= seg_sz
-                    && pf_eq(q_tx_peers[p0..p0 + 24], q_tx_peers[p0 + 24..p0 + 48]) {
+                    && pf_eq(q_tx_peers[p0..p0 + 24], q_tx_peers[p0 + 24..p0 + 48]) && same_l1 {
                     var k: i32 = 1;
                     var total: i64 = seg_sz;
                     while sent + k < n && k < Q_TX_MAX {
                         let dl = q_tx_lens[sent + k];
                         let pj: i64 = ((sent + k) as i64) * 24;
                         if dl <= 0 || dl > seg_sz || total + dl > 64800 || !pf_eq(q_tx_peers[p0..p0 + 24], q_tx_peers[pj..pj + 24]) { break; }
+                        if use_pkt && !pf_eq(q_tx_locals[p0..p0 + 24], q_tx_locals[pj..pj + 24]) { break; }
                         total += dl;
                         k++;
                         if dl < seg_sz { break; }  // short trailing segment terminates a GSO train
                     }
                     if k >= 2 {
                         let boff: i64 = q_tx_offs[sent];
-                        let gr = sio_send_gso(q_tx_fd, q_tx_batch[boff..boff + total], seg_sz, q_tx_peers[p0..p0 + 24]);
+                        let gr = if use_pkt { sio_send_gso_pkt(q_tx_fd, q_tx_batch[boff..boff + total], seg_sz, q_tx_peers[p0..p0 + 24], q_tx_locals[p0..p0 + 24]) }
+                                 else { sio_send_gso(q_tx_fd, q_tx_batch[boff..boff + total], seg_sz, q_tx_peers[p0..p0 + 24]) };
                         if gr >= 0 {
                             sent += k;
                             continue;
@@ -446,7 +459,8 @@ fn q_tx_flush_batch() {
             let rem = n - sent;
             let m = if rem > 32 { 32 } else { rem };
             let poff: i64 = (sent as i64) * 24;
-            let r = sio_sendmmsg(q_tx_fd, q_tx_batch[..], q_tx_offs[sent..], q_tx_peers[poff..], q_tx_lens[sent..], m);
+            let r = if use_pkt { sio_sendmmsg_pkt(q_tx_fd, q_tx_batch[..], q_tx_offs[sent..], q_tx_peers[poff..], q_tx_locals[poff..], q_tx_lens[sent..], m) }
+                    else { sio_sendmmsg(q_tx_fd, q_tx_batch[..], q_tx_offs[sent..], q_tx_peers[poff..], q_tx_lens[sent..], m) };
             if r == -E_AGAIN { break; }
             if r <= 0 {
                 // Skip one failing destination (e.g., EPERM/ENETUNREACH) without dropping other peers' packets.
@@ -460,24 +474,29 @@ fn q_tx_flush_batch() {
     q_tx_n = 0;
     q_tx_bytes = 0;
     q_tx_fd = -1;
+    q_tx_has_pkt = false;
 }
 
-fn q_tx_enqueue(fd: i32, data: const u8[:], peer: const u8[:]) {
+fn q_tx_enqueue(fd: i32, data: const u8[:], peer: const u8[:], local: const u8[:]) {
     if fd < 0 || data.len <= 0 { return; }
+    let has_l = local.len >= 24 && local[0] != 0;
     if data.len > 64800 {
         q_tx_flush_batch();
-        let _ = sio_sendto(fd, data, peer);
+        if has_l { let _ = sio_sendto_pkt(fd, data, peer, local); }
+        else { let _ = sio_sendto(fd, data, peer); }
         return;
     }
-    if q_tx_n > 0 && (q_tx_fd != fd || q_tx_n >= Q_TX_MAX || (q_tx_bytes as i64) + data.len > 64800) {
+    if q_tx_n > 0 && (q_tx_fd != fd || q_tx_has_pkt != has_l || q_tx_n >= Q_TX_MAX || (q_tx_bytes as i64) + data.len > 64800) {
         q_tx_flush_batch();
     }
     q_tx_fd = fd;
+    q_tx_has_pkt = has_l;
     let i = q_tx_n as i64;
     let off = q_tx_bytes as i64;
     q_tx_batch[off..off + data.len].move_from(data);
     q_tx_offs[i] = q_tx_bytes;
     q_tx_peers[i * 24..i * 24 + 24].move_from(peer[..24]);
+    if has_l { q_tx_locals[i * 24..i * 24 + 24].move_from(local[..24]); }
     q_tx_lens[i] = data.len as i32;
     q_tx_bytes += data.len as i32;
     q_tx_n++;
@@ -508,7 +527,9 @@ fn q_unpack_peer(qc: QConn&, pa: const u8[24]) {
     qc.peer_port = ((pa[2] as i64) << 8) | pa[3];
     if qc.pfam == 4 {
         qc.peer = ((pa[4] as u32) << 24) | ((pa[5] as u32) << 16) | ((pa[6] as u32) << 8) | pa[7];
+        for k in 16 { qc.peer6[k] = 0; }
     } else if qc.pfam == 6 {
+        qc.peer = 0;
         for k in 16 { qc.peer6[k] = pa[4 + k]; }
     }
 }
@@ -1559,7 +1580,7 @@ fn q_ht_cert(qi: i64) {
     fc.addr = qc.addr;
     fc.sock = qc.sock;
     fc.peer = qc.peer; fc.peer_port = qc.peer_port; fc.pfam = qc.pfam; fc.peer6 = qc.peer6;
-    fc.laddr = qc.laddr; fc.lport = qc.lport; fc.lfam = qc.lfam; fc.has_local = true;
+    fc.laddr = qc.laddr; fc.laddr6 = qc.laddr6; fc.lport = qc.lport; fc.lfam = qc.lfam; fc.has_local = true;
     var tr = q_req_tls;
     tr.conn = fci;
     tr.srv = srv;
@@ -2569,7 +2590,7 @@ fn q_verify_token(tok: const u8[:], pa: const u8[24], cli_dcid: const u8[:],
     return 1;
 }
 
-fn q_send_retry(fd: i32, pa: const u8[24], cli_dcid: const u8[:], cli_scid: const u8[:]) {
+fn q_send_retry(fd: i32, pa: const u8[24], la: const u8[24], cli_dcid: const u8[:], cli_scid: const u8[:]) {
     var rscid: u8[8] = [0; 8];
     if tls_rand(rscid[..]) == 0 { return; }
     if q_cid_u64(rscid[..]) == 0 { rscid[0] = 1; }
@@ -2585,11 +2606,11 @@ fn q_send_retry(fd: i32, pa: const u8[24], cli_dcid: const u8[:], cli_scid: cons
     q_dgram[pos..pos + tok.len].move_from(tok[..]); pos += tok.len;
     if !q_retry_tag(cli_dcid, q_dgram[..pos], q_dgram[pos..pos + 16]) { return; }
     pos += 16;
-    q_tx_enqueue(fd, q_dgram[..pos], pa[..]);
+    q_tx_enqueue(fd, q_dgram[..pos], pa[..], la[..]);
 }
 
 // Sends a stateless Initial CONNECTION_CLOSE (e.g. INVALID_TOKEN on failed quic_retry token).
-fn q_send_stateless_close(fd: i32, pa: const u8[24], cli_dcid: const u8[:], cli_scid: const u8[:], err: u64) {
+fn q_send_stateless_close(fd: i32, pa: const u8[24], la: const u8[24], cli_dcid: const u8[:], cli_scid: const u8[:], err: u64) {
     var rxk = QKey {}; var txk = QKey {};
     if !q_initial_keys(cli_dcid, rxk, txk) { return; }
     var pl: i64 = 0;
@@ -2611,11 +2632,38 @@ fn q_send_stateless_close(fd: i32, pa: const u8[24], cli_dcid: const u8[:], cli_
     q_txpkt[pos] = 0; pos++;
     let total = q_protect(q_txpkt[..], pn_off, 1, true, 0, q_txpl[..pl], txk);
     q_key_free(rxk); q_key_free(txk);
-    if total > 0 { q_tx_enqueue(fd, q_txpkt[..total], pa[..]); }
+    if total > 0 { q_tx_enqueue(fd, q_txpkt[..total], pa[..], la[..]); }
+}
+
+// Matches HAddr on a shared wildcard QUIC socket using the received PKTINFO destination address.
+fn q_match_addr(si: i64, la: const u8[24]) -> i64 {
+    let s .= hc_socks[si];
+    if s.n_addrs <= 1 || (la[0] != 4 && la[0] != 6) { return s.first_addr; }
+    var wild = -1;
+    var exact = -1;
+    if la[0] == 6 {
+        var l6: u8[16] = [0; 16];
+        for k in 16 { l6[k] = la[4 + k]; }
+        for &a, ai in hc_addrs {
+            if a.sock != si { continue; }
+            let xi = hc_xa(a.addr);
+            if xi < 0 || hc_xaddrs[xi].fam != 6 { continue; }
+            if hc_xaddrs[xi].a6 == l6 { exact = ai; }
+            if hc_is_v6_wild(a.addr) { wild = ai; }
+        }
+    } else {
+        let l4: u32 = ((la[4] as u32) << 24) | ((la[5] as u32) << 16) | ((la[6] as u32) << 8) | la[7];
+        for &a, ai in hc_addrs {
+            if a.sock != si { continue; }
+            if a.addr == l4 { exact = ai; }
+            if a.addr == 0 { wild = ai; }
+        }
+    }
+    return if exact >= 0 { exact } else if wild >= 0 { wild } else { s.first_addr };
 }
 
 // ---- New Connection Creation (takes pre-authenticated Initial keys) ----
-fn q_create_conn(si: i64, pa: const u8[24], cli_dcid: const u8[:], cli_scid: const u8[:],
+fn q_create_conn(si: i64, ai: i64, pa: const u8[24], la: const u8[24], cli_dcid: const u8[:], cli_scid: const u8[:],
                  has_retry: bool, addr_valid: bool, tok_odcid: const u8[:],
                  init_rx: QKey&, init_tx: QKey&) -> i64 {
     if hn_live + ml_live + ss_live + q_live + q_total_streams >= ccf.worker_connections {
@@ -2624,7 +2672,6 @@ fn q_create_conn(si: i64, pa: const u8[24], cli_dcid: const u8[:], cli_scid: con
         if hn_live + ml_live + ss_live + q_live + q_total_streams >= ccf.worker_connections { return -1; }
     }
     let s .= hc_socks[si];
-    let ai = s.first_addr;
     let def = hc_addrs[ai].def_srv;
     let S .= hc_srvs[def];
     let L .= hc_locs[S.loc];
@@ -2645,12 +2692,36 @@ fn q_create_conn(si: i64, pa: const u8[24], cli_dcid: const u8[:], cli_scid: con
     qc.last_tx_ms = ht_mono;
     qc.idle_tx_armed = true;
     q_unpack_peer(qc, pa);
-    // Bound local socket address
-    var lp = HPeer { addr: 0, port: 0 };
-    if s.fd >= 0 && hio_sockname4(s.fd as i32, lp) == 0 {
-        qc.laddr = lp.addr; qc.lport = lp.port; qc.lfam = 4;
+    // Bound local socket address (prefer PKTINFO destination on wildcard sockets; otherwise getsockname_any / hc_xaddrs)
+    if la[0] == 4 || la[0] == 6 {
+        qc.lfam = la[0];
+        qc.lport = s.port;
+        if la[0] == 4 {
+            qc.laddr = ((la[4] as u32) << 24) | ((la[5] as u32) << 16) | ((la[6] as u32) << 8) | la[7];
+        } else {
+            for k in 16 { qc.laddr6[k] = la[4 + k]; }
+        }
+        if s.wildcard || hc_is_wild(s.addr) {
+            for k in 24 { qc.lraw[k] = la[k]; }
+        }
     } else {
-        qc.laddr = s.addr; qc.lport = s.port; qc.lfam = 4;
+        var sn: u8[24] = [0; 24];
+        if s.fd >= 0 && hio_sockname_any(s.fd as i32, sn) == 0 && (sn[0] == 4 || sn[0] == 6) {
+            qc.lfam = sn[0];
+            qc.lport = ((sn[2] as i64) << 8) | sn[3];
+            if sn[0] == 4 {
+                qc.laddr = ((sn[4] as u32) << 24) | ((sn[5] as u32) << 16) | ((sn[6] as u32) << 8) | sn[7];
+            } else {
+                for k in 16 { qc.laddr6[k] = sn[4 + k]; }
+            }
+        } else {
+            let xi = hc_xa(s.addr);
+            if xi >= 0 && hc_xaddrs[xi].fam == 6 {
+                qc.lfam = 6; qc.laddr6 = hc_xaddrs[xi].a6; qc.lport = s.port;
+            } else {
+                qc.lfam = 4; qc.laddr = s.addr; qc.lport = s.port;
+            }
+        }
     }
     // CIDs
     if has_retry && cli_dcid.len == 8 {
@@ -3135,7 +3206,7 @@ fn q_send_ping_pkt(qi: i64) {
     qc.tx_app_pkts++;
     qc.tx_bytes += total;
     q_record_sent(qi, QL_APP, pn, total, true, 0);
-    q_tx_enqueue(fd, q_txpkt[..total], qc.peer_raw[..]);
+    q_tx_enqueue(fd, q_txpkt[..total], qc.peer_raw[..], qc.lraw[..]);
 }
 
 // RFC 8899 / RFC 9000 §14.3 DPLPMTUD: sends one standalone padded 1-RTT PING probe at the next ladder size.
@@ -3176,7 +3247,8 @@ fn q_send_mtu_probe(qi: i64) {
     sp.next_pn++;
     qc.tx_app_pkts++;
     q_tx_flush_batch();
-    let sr = sio_sendto(fd, q_txpkt[..total], qc.peer_raw[..]);
+    let sr = if qc.lraw[0] != 0 { sio_sendto_pkt(fd, q_txpkt[..total], qc.peer_raw[..], qc.lraw[..]) }
+             else { sio_sendto(fd, q_txpkt[..total], qc.peer_raw[..]) };
     if sr == -90 {
         // EMSGSIZE with DF=1: path MTU is strictly smaller than target; keep validated qc.mtu with zero loss.
         qc.mtu_done = true;
@@ -3222,7 +3294,7 @@ fn q_send_path_pkt(qi: i64, frame_type: u64, data8: const u8[:], peer: const u8[
         ni = 1;
     }
     q_record_sent(qi, QL_APP, pn, total, true, ni);
-    q_tx_enqueue(fd, q_txpkt[..total], peer[..]);
+    q_tx_enqueue(fd, q_txpkt[..total], peer[..], qc.lraw[..]);
     return total;
 }
 
@@ -3236,7 +3308,7 @@ fn q_flush(qi: i64) {
     if qc.closing {
         if !qc.close_sent {
             let n = q_build_space_pkt(qi, qc.close_lvl, Q_MAX_DGRAM, q_dgram[..Q_MAX_DGRAM], false);
-            if n > 0 { q_tx_enqueue(fd, q_dgram[..n], qc.peer_raw[..]); }
+            if n > 0 { q_tx_enqueue(fd, q_dgram[..n], qc.peer_raw[..], qc.lraw[..]); }
         }
         if !q_tx_batching { q_tx_flush_batch(); }
         q_update_timer(qi);
@@ -3282,19 +3354,22 @@ fn q_flush(qi: i64) {
     var hit_cap = false;
     if fast_1rtt {
         let mtu = qc.mtu;
+        let use_pkt = qc.lraw[0] != 0;
         while rounds_done < (Q_TX_MAX as i64) {
             if bytes_sent > 0 && bytes_sent + mtu > 64800 { hit_cap = true; break; }
-            if q_tx_n > 0 && (q_tx_fd != fd || q_tx_n >= Q_TX_MAX || (q_tx_bytes as i64) + mtu > 64800) {
+            if q_tx_n > 0 && (q_tx_fd != fd || q_tx_has_pkt != use_pkt || q_tx_n >= Q_TX_MAX || (q_tx_bytes as i64) + mtu > 64800) {
                 q_tx_flush_batch();
             }
-            q_tx_fd = fd;
             let slot_i = q_tx_n as i64;
             let bi = q_tx_bytes as i64;
             let n = q_build_space_pkt(qi, QL_APP, mtu, q_tx_batch[bi..bi + mtu], false);
             if n <= 0 { break; }
+            q_tx_fd = fd;
+            q_tx_has_pkt = use_pkt;
             let pi = slot_i * 24;
             q_tx_offs[slot_i] = q_tx_bytes;
             q_tx_peers[pi..pi + 24].move_from(qc.peer_raw[..]);
+            if use_pkt { q_tx_locals[pi..pi + 24].move_from(qc.lraw[..]); }
             q_tx_lens[q_tx_n] = n as i32;
             q_tx_bytes += n as i32;
             q_tx_n++;
@@ -3322,7 +3397,7 @@ fn q_flush(qi: i64) {
                 }
             }
             if dlen == 0 { break; }
-            q_tx_enqueue(fd, q_dgram[..dlen], qc.peer_raw[..]);
+            q_tx_enqueue(fd, q_dgram[..dlen], qc.peer_raw[..], qc.lraw[..]);
             rounds_done++;
             bytes_sent += dlen;
             if !q_conns.items[qi].live || q_conns.items[qi].closing { break; }
@@ -3343,11 +3418,12 @@ fn q_flush(qi: i64) {
 }
 
 // ---- Incoming Packet Processing ----
-fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24]) {
+fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24], la: const u8[24]) {
     q_ensure_bufs();
     var pos: i64 = 0;
     let fd = hc_socks[si].fd as i32;
-    let def_srv = hc_addrs[hc_socks[si].first_addr].def_srv;
+    let ai = q_match_addr(si, la);
+    let def_srv = hc_addrs[ai].def_srv;
     while pos < dgram.len {
         let fb = dgram[pos];
         if (fb & 0x80) != 0 {
@@ -3401,16 +3477,16 @@ fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24]) {
                 var todcid_len: i32 = 0;
                 if hc_srvs[def_srv].q_retry {
                     if tok_len == 0 {
-                        q_send_retry(fd, pa, dcid, scid);
+                        q_send_retry(fd, pa, la, dcid, scid);
                         return;
                     }
                     let vr = q_verify_token(dgram[tok_start..tok_start + tok_len], pa, dcid, has_retry, retry_exp, todcid, todcid_len);
                     if vr < 0 {
-                        q_send_retry(fd, pa, dcid, scid);
+                        q_send_retry(fd, pa, la, dcid, scid);
                         return;
                     }
                     if vr == 0 {
-                        q_send_stateless_close(fd, pa, dcid, scid, QE_INVALID_TOKEN);
+                        q_send_stateless_close(fd, pa, la, dcid, scid, QE_INVALID_TOKEN);
                         return;
                     }
                     addr_valid = true;
@@ -3426,7 +3502,7 @@ fn q_handle_dgram(si: i64, dgram: const u8[:], pa: const u8[24]) {
                     continue;
                 }
                 if has_retry { q_retry_record(dgram[tok_start..tok_start + tok_len], retry_exp); }
-                qi = q_create_conn(si, pa, dcid, scid, has_retry, addr_valid, todcid[..todcid_len], init_rx, init_tx);
+                qi = q_create_conn(si, ai, pa, la, dcid, scid, has_retry, addr_valid, todcid[..todcid_len], init_rx, init_tx);
                 if qi < 0 {
                     q_key_free(init_rx);
                     q_key_free(init_tx);
@@ -3560,18 +3636,22 @@ fn q_udp_recv(si: i64) {
     if fd < 0 { return; }
     q_ensure_bufs();
     if q_rx_batch.len < 262144 { q_rx_batch.resize(262144, 0); }
+    let want_pkt = hc_socks[si].wildcard || hc_is_wild(hc_socks[si].addr);
     var pa: u8[24] = [0; 24];
+    var la: u8[24] = [0; 24];
     q_tx_batching = true;
     for batch in 16 {
-        let cnt = sio_recvmmsg(fd, q_rx_batch[..], 16384, q_rx_peers[..], q_rx_lens[..], 16);
+        let cnt = if want_pkt { sio_recvmmsg_pkt(fd, q_rx_batch[..], 16384, q_rx_peers[..], q_rx_locals[..], q_rx_lens[..], 16) }
+                  else { sio_recvmmsg(fd, q_rx_batch[..], 16384, q_rx_peers[..], q_rx_lens[..], 16) };
         if cnt <= 0 { break; }
         for j in cnt {
             let n: i64 = q_rx_lens[j];
             if n <= 0 || n > 16384 { continue; }
             let poff = j * 24;
             pa[..].move_from(q_rx_peers[poff..poff + 24]);
+            if want_pkt { la[..].move_from(q_rx_locals[poff..poff + 24]); }
             let boff = j * 16384;
-            q_handle_dgram(si, q_rx_batch[boff..boff + n], pa);
+            q_handle_dgram(si, q_rx_batch[boff..boff + n], pa, la);
         }
         if cnt < 16 { break; }
     }
@@ -3589,6 +3669,7 @@ fn q_drain_recv(qi: i64) {
     q_ensure_bufs();
     if q_rx_batch.len < 262144 { q_rx_batch.resize(262144, 0); }
     var pa: u8[24] = [0; 24];
+    var la: u8[24] = [0; 24];
     q_tx_batching = true;
     for batch in 16 {
         let cnt = sio_recvmmsg(fd, q_rx_batch[..], 16384, q_rx_peers[..], q_rx_lens[..], 16);
@@ -3600,7 +3681,7 @@ fn q_drain_recv(qi: i64) {
             let poff = j * 24;
             pa[..].move_from(q_rx_peers[poff..poff + 24]);
             let boff = j * 16384;
-            q_handle_dgram(si, q_rx_batch[boff..boff + n], pa);
+            q_handle_dgram(si, q_rx_batch[boff..boff + n], pa, la);
         }
         if !q_conns.items[qi].live || cnt < 16 { break; }
     }
@@ -3741,7 +3822,7 @@ fn q_run_timers() {
                     }
                     let fd = q_conn_fd(q_conns.items[i]);
                     let n = q_build_space_pkt(i, li, Q_MAX_DGRAM, q_dgram[..Q_MAX_DGRAM], true);
-                    if n > 0 && fd >= 0 { q_tx_enqueue(fd, q_dgram[..n], q_conns.items[i].peer_raw[..]); }
+                    if n > 0 && fd >= 0 { q_tx_enqueue(fd, q_dgram[..n], q_conns.items[i].peer_raw[..], q_conns.items[i].lraw[..]); }
                 }
                 fired_pto = true;
             }
@@ -3798,10 +3879,13 @@ fn q_shutdown(ep: i32, tok_base: u64) {
             let s .= hc_socks[q_conns.items[i].sock];
             if s.rp_n > 0 && ep >= 0 {
                 var stage: i32 = 0;
-                let dfd = sio_udp_listen4(s.addr, s.port as i32, 1, stage);
+                let xi = hc_xa(s.addr);
+                let is_v6 = xi >= 0 && hc_xaddrs[xi].fam == 6;
+                let dfd = if is_v6 { sio_udp_listen6(hc_xaddrs[xi].a6, s.port as i32, 1, if s.v6only { 1 } else { 0 }, stage) }
+                          else { sio_udp_listen4(s.addr, s.port as i32, 1, stage) };
                 if dfd >= 0 {
                     if sio_udp_connect(dfd, q_conns.items[i].peer_raw[..]) == 0 {
-                        let _ = sio_udp_df(dfd);
+                        if is_v6 { let _ = sio_udp_df6(dfd); } else { let _ = sio_udp_df(dfd); }
                         q_conns.items[i].drain_fd = dfd;
                         io_epoll_ctl(ep, 1, dfd, tok_base | (i as u64), EPOLLIN);
                     } else {

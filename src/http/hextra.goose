@@ -402,7 +402,15 @@ fn uid_create(r: Req&) {
         uid_seq_v1 += 0x100;
         return;
     }
-    if L.uid_service < 0 { hv_local(r); uid_put(r.uid_set, 0, rc_of(r).laddr, true); }
+    if L.uid_service < 0 {
+        hv_local(r);
+        let lc .= rc_of(r);
+        if lc.lfam == 6 {
+            for k in 4 { r.uid_set[k] = lc.laddr6[12 + k]; }
+        } else {
+            uid_put(r.uid_set, 0, lc.laddr, true);
+        }
+    }
     else { uid_put(r.uid_set, 0, (L.uid_service & 0xffffffff) as u32, true); }
     uid_put(r.uid_set, 1, now, true);
     uid_put(r.uid_set, 2, uid_start, true);

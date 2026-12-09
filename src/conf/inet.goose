@@ -39,9 +39,11 @@ fn in6_addr(p0: const u8[:], out: u8[16]&) -> bool {
     var n = 8;
     var at = 0;
     for k in 16 { out[k] = 0; }
-    if p[0] == ':' { p = p[1..]; }
+    if p[0] == ':' {
+        if p.len < 2 || p[1] != ':' { return false; }
+        p = p[1..];
+    }
     var i = 0;
-    var broke = false;
     while i < p.len {
         var c = p[i];
         i++;
@@ -66,7 +68,6 @@ fn in6_addr(p0: const u8[:], out: u8[16]&) -> bool {
             out[at] = ((w >> 24) & 0xff) as u8; out[at + 1] = ((w >> 16) & 0xff) as u8; at += 2;
             word = w & 0xffff;
             n--;
-            broke = true;
             break;
         }
         nibbles++;
@@ -76,7 +77,10 @@ fn in6_addr(p0: const u8[:], out: u8[16]&) -> bool {
         if c >= 'a' && c <= 'f' { word = word * 16 + (c - 'a') + 10; continue; }
         return false;
     }
-    if nibbles == 0 && zero < 0 { return false; }
+    if nibbles == 0 {
+        if zero != at { return false; }
+        return n > 0;
+    }
     if at > 14 { return false; }
     out[at] = ((word >> 8) & 0xff) as u8; out[at + 1] = (word & 0xff) as u8; at += 2;
     n--;
@@ -173,3 +177,154 @@ fn in_ntop6<T>(out: T&, p: u8[16]) {
 
 // A client address: family 4 (v4, host order), 6 (v6) or 1 (unix socket); port 0 when unknown.
 struct GAddr { fam: i64 = 0, v4: u32 = 0, v6: u8[16] = [0; 16], port: i64 = 0 }
+
+fn in_ntop_port<T>(out: T&, fam: i64, v4: u32, v6: u8[16], port: i64) {
+    if fam == 6 {
+        out.push('[');
+        in_ntop6(out, v6);
+        format(out, "]:", port);
+    } else {
+        in_ntop4(out, v4);
+        format(out, ":", port);
+    }
+}
+
+// Unpack a 24-byte address record from native/*.h (fam, 0, port_be[2], addr[4|16]).
+fn in_addr_unpack(raw: const u8[:], a: GAddr&) -> bool {
+    a = GAddr {};
+    if raw.len < 24 { return false; }
+    let f = raw[0] as i64;
+    let port = ((raw[2] as i64) << 8) | (raw[3] as i64);
+    if f == 4 {
+        a.fam = 4;
+        a.port = port;
+        a.v4 = ((raw[4] as u32) << 24) | ((raw[5] as u32) << 16) | ((raw[6] as u32) << 8) | (raw[7] as u32);
+        return true;
+    }
+    if f == 6 {
+        a.fam = 6;
+        a.port = port;
+        for k in 16 { a.v6[k] = raw[4 + k]; }
+        return true;
+    }
+    if f == 1 {
+        a.fam = 1;
+        return true;
+    }
+    return false;
+}
+
+// ngx_parse_addr: literal IPv4 or IPv6 address (no brackets, no port).
+fn in_parse_addr(t: const u8[:], a: GAddr&) -> bool {
+    a = GAddr {};
+    let v = in_addr(t);
+    if v != IN_NONE { a.fam = 4; a.v4 = v; return true; }
+    if in6_addr(t, a.v6) { a.fam = 6; return true; }
+    return false;
+}
+
+// ngx_parse_addr_port: bare IPv4/IPv6, IPv4:port, [IPv6], or [IPv6]:port (port 0 when omitted).
+fn in_parse_addr_port(t: const u8[:], a: GAddr&) -> bool {
+    if in_parse_addr(t, a) { return true; }
+    a = GAddr {};
+    if t.len > 0 && t[0] == '[' {
+        let rb = position(t, ']');
+        if rb < 0 { return false; }
+        var port: i64 = 0;
+        if rb + 1 < t.len {
+            if t[rb + 1] != ':' { return false; }
+            port = ngx_atoi(t[rb + 2..]);
+            if port < 1 || port > 65535 { return false; }
+        }
+        if !in6_addr(t[1..rb], a.v6) { return false; }
+        a.fam = 6;
+        a.port = port;
+        return true;
+    }
+    let c = position(t, ':');
+    if c < 0 { return false; }
+    let port = ngx_atoi(t[c + 1..]);
+    if port < 1 || port > 65535 { return false; }
+    let v = in_addr(t[..c]);
+    if v == IN_NONE { return false; }
+    a = GAddr { fam: 4, v4: v, port: port };
+    return true;
+}
+
+// Parsed host[:port][uri] or unix:path[:uri] (ngx_parse_url).
+// fam: 0 hostname, 4 IPv4, 6 IPv6 (h_start..h_end includes '[' and ']'), 1 unix (h_start..h_end is path).
+struct InUrl {
+    h_start: i64 = 0, h_end: i64 = 0,
+    p_start: i64 = 0, p_end: i64 = 0,
+    u_start: i64 = 0, u_end: i64 = 0,
+    fam: i64 = 0,
+    v4: u32 = 0, v6: u8[16] = [0; 16],
+    port: i64 = 0, no_port: bool = true,
+    err: u8[..48] = [],
+}
+
+fn in_parse_url(s: const u8[:], uri_part: bool, u: InUrl&) -> bool {
+    u = InUrl {};
+    if s.len >= 5 && lower_eq(s[..5], "unix:") {
+        u.fam = 1;
+        var pe = s.len;
+        if uri_part {
+            let c = position(s[5..], ':');
+            if c >= 0 {
+                pe = 5 + c;
+                u.u_start = pe + 1;
+                u.u_end = s.len;
+            }
+        }
+        if pe == 5 { u.err.append("no path in the unix domain socket"); return false; }
+        u.h_start = 5;
+        u.h_end = pe;
+        return true;
+    }
+    var last = s.len;
+    for ch, i in s {
+        if ch == '/' || ch == '?' { last = i; break; }
+    }
+    if last < s.len {
+        if !uri_part { u.err.append("invalid host"); return false; }
+        u.u_start = last;
+        u.u_end = s.len;
+    }
+    let hp = s[..last];
+    if hp.len == 0 { u.err.append("no host"); return false; }
+    if hp[0] == '[' {
+        let rb = position(hp, ']');
+        if rb < 0 { u.err.append("invalid host"); return false; }
+        if !in6_addr(hp[1..rb], u.v6) { u.err.append("invalid host"); return false; }
+        u.fam = 6;
+        u.h_start = 0;
+        u.h_end = rb + 1;
+        if rb + 1 < hp.len {
+            if hp[rb + 1] != ':' { u.err.append("invalid host"); return false; }
+            let p = ngx_atoi(hp[rb + 2..]);
+            if p < 1 || p > 65535 { u.err.append("invalid port"); return false; }
+            u.port = p;
+            u.no_port = false;
+            u.p_start = rb + 2;
+            u.p_end = hp.len;
+        }
+        return true;
+    }
+    let colon = position(hp, ':');
+    var hend = hp.len;
+    if colon >= 0 {
+        if colon == 0 { u.err.append("no host"); return false; }
+        let p = ngx_atoi(hp[colon + 1..]);
+        if p < 1 || p > 65535 { u.err.append("invalid port"); return false; }
+        u.port = p;
+        u.no_port = false;
+        u.p_start = colon + 1;
+        u.p_end = hp.len;
+        hend = colon;
+    }
+    u.h_start = 0;
+    u.h_end = hend;
+    let v = in_addr(hp[..hend]);
+    if v != IN_NONE { u.fam = 4; u.v4 = v; }
+    return true;
+}

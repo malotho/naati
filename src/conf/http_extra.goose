@@ -3,6 +3,7 @@
 // Configuration side of the small optional modules: flv, random_index, secure_link (request side:
 // http/hextra.goose).
 import std;
+import core.sys;
 import conf.parse;
 import conf.values;
 import conf.http_conf;
@@ -94,9 +95,23 @@ fn rip_apply(n: i64, li: i64) -> bool {
         let rc = in_ptocidr(v, c);
         if rc == 1 { hc_warn(n, str("low address bits of ", v, " are meaningless")); }
         if rc == -1 {
-            var ra: u32 = 0;
-            if hio_resolve4(v, ra) != 0 { return hc_fail(n, str("host not found in set_real_ip_from \"", v, "\"")); }
-            c = Cidr { fam: 4, addr: ra, mask: 0xffffffff };
+            var raw: u8[>..] = [];
+            let cnt = uio_resolve_all(v, raw) as i64;
+            if cnt <= 0 || raw.len < cnt * 24 { return hc_fail(n, str("host not found in set_real_ip_from \"", v, "\"")); }
+            for k in cnt {
+                var ga = GAddr {};
+                if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+                if ga.fam == 4 {
+                    geo_px.push(Cidr { fam: 4, addr: ga.v4, mask: 0xffffffff });
+                    L.rip_n++;
+                } else if ga.fam == 6 {
+                    var c6 = Cidr { fam: 6, a6: ga.v6 };
+                    for b in 16 { c6.m6[b] = 0xff; }
+                    geo_px.push(c6);
+                    L.rip_n++;
+                }
+            }
+            return true;
         }
     }
     geo_px.push(c);

@@ -21,12 +21,13 @@ import conf.http_limit;
 struct TlStaple {
     ctx: u64 = 0, leaf: u64 = 0, issuer: u64 = 0, cert: HStr = HStr {}, verify: bool = false,
     addr: u32 = 0, port: i64 = 80, host: HStr = HStr {}, uri: HStr = HStr {}, peer: HStr = HStr {},
+    addr_start: i64 = 0, addr_n: i64 = 0,
 }
 var tl_staples: TlStaple[>..<] = [];
 var tl_x509s: u64[>..<] = [];        // issuers this configuration holds
 
 // worker state of each staple (by tl_staples index)
-struct ToState { valid: i64 = 0, refresh: i64 = 0, loading: bool = false, has: bool = false }
+struct ToState { valid: i64 = 0, refresh: i64 = 0, loading: bool = false, has: bool = false, cur_addr: i64 = 0 }
 var to_st: ToState[>..<] = [];
 
 fn to_reset() {
@@ -59,41 +60,49 @@ checkfree inline fn to_url_safe(s: const u8[:]) -> bool {
     return true;
 }
 
-// "http://host[:port]/uri": false with the error text in e
-fn to_parse_url(url: const u8[:], host: HStr&, port: i64&, uri: HStr&, addr: u32&, e: u8[>..]&) -> bool {
+// "http://host[:port]/uri": parses and resolves all IPv4/IPv6 addresses into tl_oc_addrs.
+// Returns false with the error text in e.
+fn to_parse_url(url: const u8[:], host: HStr&, port: i64&, uri: HStr&, addr: u32&, addr_start: i64&, addr_n: i64&, e: u8[>..]&) -> bool {
+    addr = 0;
+    addr_start = tl_oc_addrs.len;
+    addr_n = 0;
     if !to_url_safe(url) { e.append("invalid URL"); return false; }
-    if url.len < 7 || !(url[..7] == "http://") { e.append("invalid URL prefix"); return false; }
+    if url.len < 7 || !tl_ieq(url[..7], "http://") { e.append("invalid URL prefix"); return false; }
     let rest = url[7..];
-    var end = rest.len;
-    let slash = position(rest, '/');
-    if slash >= 0 { end = slash; }
-    var hp = rest[..end];
-    port = 80;
-    let colon = position(hp, ':');
-    if colon >= 0 {
-        let p = ngx_atoi_to(hp[colon + 1..]);
-        if p < 1 || p > 65535 { e.append("invalid port"); return false; }
-        port = p;
-        hp = hp[..colon];
-    }
+    var u = InUrl {};
+    if !in_parse_url(rest, true, u) { e.append(u.err); return false; }
+    if u.fam == 1 || (u.u_start < u.u_end && rest[u.u_start] != '/') { e.append("invalid host"); return false; }
+    let hp = rest[u.h_start..u.h_end];
     if hp.len == 0 { e.append("no host"); return false; }
-    host = hs_add(hp);
-    uri = hs_add(if slash >= 0 { rest[slash..] } else { "/" });
-    addr = in_addr(hp);
-    if addr == 0xffffffff {
-        var a: u32 = 0;
-        if hio_resolve4_to(hp, a) != 0 { e.append("host not found"); return false; }
-        addr = a;
+    let ulen = u.u_end - u.u_start;
+    if hp.len > 255 || ulen > 1000 { e.append("invalid host"); return false; }
+    port = if u.no_port { 80 } else { u.port };
+    if u.fam == 4 {
+        addr = u.v4;
+        tl_oc_addrs.push(GAddr { fam: 4, v4: u.v4, port: port });
+        addr_n = 1;
+    } else if u.fam == 6 {
+        tl_oc_addrs.push(GAddr { fam: 6, v6: u.v6, port: port });
+        addr_n = 1;
+    } else {
+        var raw: u8[>..] = [];
+        let cnt = uio_resolve_all(hp, raw) as i64;
+        if cnt <= 0 || raw.len < cnt * 24 { e.append("host not found"); return false; }
+        for k in cnt {
+            var ga = GAddr {};
+            if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+            if ga.fam != 4 && ga.fam != 6 { continue; }
+            ga.port = port;
+            if ga.fam == 4 && addr == 0 { addr = ga.v4; }
+            tl_oc_addrs.push(ga);
+            addr_n++;
+        }
+        if addr_n == 0 { e.append("host not found"); return false; }
     }
+    host = hs_add(hp);
+    uri = hs_add(if ulen > 0 { rest[u.u_start..u.u_end] } else { "/" });
     return true;
 }
-fn ngx_atoi_to(s: const u8[:]) -> i64 {
-    if s.len == 0 { return -1; }
-    var v: i64 = 0;
-    for ch in s { if ch < '0' || ch > '9' { return -1; } v = v * 10 + (ch - '0'); if v > 1000000 { return -1; } }
-    return v;
-}
-fn hio_resolve4_to(h: const u8[:], a: u32&) -> i32 { return hio_resolve4(h, a); }
 
 // ngx_ssl_stapling for context T (certificates loaded): false with hc_err set.
 fn tl_stapling(T: TlsConf&) -> bool {
@@ -128,12 +137,13 @@ fn tl_stapling(T: TlsConf&) -> bool {
         var s = TlStaple { ctx: T.ctx, leaf: leaf, issuer: issuer, verify: T.stapling_verify == 1 };
         s.cert = hs_add(name);
         var e: u8[>..] = [];
-        if !to_parse_url(url, s.host, s.port, s.uri, s.addr, e) {
+        if !to_parse_url(url, s.host, s.port, s.uri, s.addr, s.addr_start, s.addr_n, e) {
             hc_warns.append(str("\"ssl_stapling\" ignored, ", e, " in OCSP responder \"", url, "\" in the certificate \"", name, "\"\n"));
             continue;
         }
         var pt: u8[>..] = [];
-        hc_addr_text(pt, s.addr, s.port);
+        let a0 = tl_oc_addrs[s.addr_start];
+        in_ntop_port(pt, a0.fam, a0.v4, a0.v6, s.port);
         s.peer = hs_add(pt);
         tls_ctx_staple(T.ctx, leaf, "");
         tl_staples.push(s);
@@ -148,6 +158,7 @@ fn tl_stapling(T: TlsConf&) -> bool {
 struct ToJob { live: bool = false, sync: bool = false, ssl: u64 = 0, kind: i64 = 0, idx: i64 = 0, gen: u32 = 0,
                ti: i64 = -1, chain: u64 = 0, n: i64 = 0, ncert: i64 = 0, fi: i64 = -1,
                cert: u64 = 0, issuer: u64 = 0, addr: u32 = 0, port: i64 = 80,
+               addrs: GAddr[..16] = [], naddrs: i64 = 0, cur_addr: i64 = 0,
                rsc: i64 = -1, jgen: u32 = 0,      // the resolver wait for a responder named by a host name
                host: u8[..256] = [], uri: u8[..1024] = [], peer: u8[..64] = [], key: u8[..64] = [] }
 var to_jobs: ToJob[>..<] = [];
@@ -218,11 +229,18 @@ fn to_next(ji: i64) {
         j.issuer = tls_chain_at(j.chain, (j.ncert + 1) as i32);
         j.host.clear(); j.uri.clear(); j.peer.clear();
         j.addr = 0;
+        j.addrs.clear(); j.naddrs = 0; j.cur_addr = 0;
         if tl_set(T.oc_host) && T.oc_host.len > 0 {
             j.host.append(hs(T.oc_host));
             j.uri.append(hs(T.oc_uri));
             j.addr = T.oc_addr;
             j.port = T.oc_port;
+            var k: i64 = 0;
+            while k < T.addr_n && j.addrs.len < 16 {
+                j.addrs.push(tl_oc_addrs[T.addr_start + k]);
+                k++;
+            }
+            j.naddrs = j.addrs.len;
         } else if !to_responder(ji) {
             to_finish(ji, 1);
             return;
@@ -245,7 +263,7 @@ fn to_next(ji: i64) {
     to_job_fetch(ji);
 }
 
-// ngx_ssl_ocsp_responder: the responder of the certificate's AIA extension (not resolved: an address only)
+// ngx_ssl_ocsp_responder: the responder of the certificate's AIA extension (not resolved: literal IPv4/IPv6 only)
 fn to_responder(ji: i64) -> bool {
     var j .= to_jobs[ji];
     var url: u8[>..] = [];
@@ -259,44 +277,47 @@ fn to_responder(ji: i64) -> bool {
         return false;
     }
     let rest = url[7..];
-    var end = rest.len;
-    let slash = position(rest, '/');
-    if slash >= 0 { end = slash; }
-    var hp = rest[..end];
-    var port: i64 = 80;
-    let colon = position(hp, ':');
-    if colon >= 0 {
-        port = ngx_atoi_to(hp[colon + 1..]);
-        if port < 1 || port > 65535 { elog(4, str("invalid port in OCSP responder \"", rest, "\" in certificate")); return false; }
-        hp = hp[..colon];
+    var u = InUrl {};
+    if !in_parse_url(rest, true, u) {
+        elog(4, str(u.err, " in OCSP responder \"", rest, "\" in certificate"));
+        return false;
     }
-    if hp.len == 0 { elog(4, "empty host in OCSP responder in certificate"); return false; }
-    if hp.len > 255 || (if slash >= 0 { rest.len - slash } else { 0 }) > 1000 {
+    if u.fam == 1 || (u.u_start < u.u_end && rest[u.u_start] != '/') {
         elog(4, str("invalid host in OCSP responder \"", rest, "\" in certificate"));
         return false;
     }
+    let hp = rest[u.h_start..u.h_end];
+    if hp.len == 0 { elog(4, "empty host in OCSP responder in certificate"); return false; }
+    let ulen = u.u_end - u.u_start;
+    if hp.len > 255 || ulen > 1000 {
+        elog(4, str("invalid host in OCSP responder \"", rest, "\" in certificate"));
+        return false;
+    }
+    let port = if u.no_port { 80 } else { u.port };
     j.host.append(hp);
-    if slash >= 0 { j.uri.append(rest[slash..]); }
+    if ulen > 0 { j.uri.append(rest[u.u_start..u.u_end]); }
     j.port = port;
-    let a = in_addr(hp);
-    j.addr = if a == 0xffffffff { 0 } else { a };
+    j.addrs.clear();
+    j.naddrs = 0;
+    j.cur_addr = 0;
+    if u.fam == 4 {
+        j.addr = u.v4;
+        j.addrs.push(GAddr { fam: 4, v4: u.v4, port: port });
+        j.naddrs = 1;
+    } else if u.fam == 6 {
+        j.addr = 0;
+        j.addrs.push(GAddr { fam: 6, v6: u.v6, port: port });
+        j.naddrs = 1;
+    } else {
+        j.addr = 0;
+    }
     return true;
 }
 
 fn to_job_fetch(ji: i64) {
-    var der: u8[>..] = [];
+    if to_jobs[ji].naddrs > 0 { to_job_connect(ji); return; }
     var host: u8[>..] = [];
-    var uri: u8[>..] = [];
-    var addr: u32 = 0;
-    var port: i64 = 80;
-    var cert: u64 = 0;
-    var issuer: u64 = 0;
-    {
-        let j .= to_jobs[ji];
-        host.append(j.host); uri.append(j.uri);
-        addr = j.addr; port = j.port; cert = j.cert; issuer = j.issuer;
-    }
-    if addr != 0 { to_job_connect(ji); return; }
+    host.append(to_jobs[ji].host);
     let ti = to_jobs[ji].ti;
     if tl_confs[ti].rs < 0 {
         to_log(-1, ji, 4, -1, str("no resolver defined to resolve ", host));
@@ -317,16 +338,35 @@ var to_jgen: u32 = 1;
 fn to_rs_done(ji: i64, ci: i64) {
     to_jobs[ji].rsc = -1;
     let st = rs_state(ci);
-    var a: u32 = 0;
+    let port = to_jobs[ji].port;
+    to_jobs[ji].addrs.clear();
+    to_jobs[ji].naddrs = 0;
+    to_jobs[ji].cur_addr = 0;
+    to_jobs[ji].addr = 0;
     if st == RS_OK {
         var off: i64 = 0;
         var n: i64 = 0;
         rs_take_results(ci, off, n);
-        for k in n { let x = rs_res_get(off + k); if !x.is6 && a == 0 { a = x.a4; } }
+        for k in n {
+            if to_jobs[ji].addrs.len >= 16 { break; }
+            let x = rs_res_get(off + k);
+            if x.is6 {
+                var ga = GAddr { fam: 6, port: port };
+                for b in 8 {
+                    ga.v6[b] = ((x.hi >> ((7 - b) * 8)) & 255) as u8;
+                    ga.v6[8 + b] = ((x.lo >> ((7 - b) * 8)) & 255) as u8;
+                }
+                to_jobs[ji].addrs.push(ga);
+            } else {
+                if to_jobs[ji].addr == 0 { to_jobs[ji].addr = x.a4; }
+                to_jobs[ji].addrs.push(GAddr { fam: 4, v4: x.a4, port: port });
+            }
+        }
+        to_jobs[ji].naddrs = to_jobs[ji].addrs.len;
         rs_free_results(off, n);
     }
     rs_name_done(ci);
-    if a == 0 {
+    if to_jobs[ji].naddrs == 0 {
         var host: u8[>..] = [];
         host.append(to_jobs[ji].host);
         let e = if st == RS_OK { RS_NXDOMAIN } else { st };
@@ -334,7 +374,6 @@ fn to_rs_done(ji: i64, ci: i64) {
         to_finish(ji, 1);
         return;
     }
-    to_jobs[ji].addr = a;
     to_job_connect(ji);
 }
 
@@ -342,20 +381,27 @@ fn to_job_connect(ji: i64) {
     var der: u8[>..] = [];
     var host: u8[>..] = [];
     var uri: u8[>..] = [];
-    var addr: u32 = 0;
     var port: i64 = 80;
     var cert: u64 = 0;
     var issuer: u64 = 0;
     {
         let j .= to_jobs[ji];
         host.append(j.host); uri.append(j.uri);
-        addr = j.addr; port = j.port; cert = j.cert; issuer = j.issuer;
+        port = j.port; cert = j.cert; issuer = j.issuer;
     }
-    var pt: u8[>..] = [];
-    hc_addr_text(pt, addr, port);
-    to_jobs[ji].peer.append(pt);
     if tls_ocsp_request(cert, issuer, der) == 0 { to_finish(ji, 1); return; }
-    to_fetch(-1, ji, der, addr, port, host, uri);
+    var req: u8[>..] = [];
+    if !to_build_req(der, host, uri, req) { to_finish(ji, 1); return; }
+    while to_jobs[ji].cur_addr < to_jobs[ji].naddrs {
+        let a = to_jobs[ji].addrs[to_jobs[ji].cur_addr];
+        var pt: u8[>..] = [];
+        in_ntop_port(pt, a.fam, a.v4, a.v6, port);
+        to_jobs[ji].peer.clear();
+        to_jobs[ji].peer.append(pt);
+        if to_fetch(-1, ji, req, a, port) { return; }
+        to_jobs[ji].cur_addr++;
+    }
+    to_finish(ji, 1);
 }
 
 // Resolver waits of OCSP checks that finished outside their own calls.
@@ -446,6 +492,7 @@ fn to_kick(ctx: u64) {
         if st.has && st.valid < now { tls_ctx_staple(ctx, s.leaf, ""); st.has = false; }
         if st.loading || st.refresh >= now { continue; }
         st.loading = true;
+        st.cur_addr = 0;
         to_start(i);
     }
 }
@@ -457,7 +504,14 @@ fn to_log(si: i64, ji: i64, level: i64, err: i64, msg: const u8[:]) {
     if err > 0 { format(m, " (", err, ": "); io_strerror(err as i32, m); m.push(')'); }
     if si >= 0 {
         let s .= tl_staples[si];
-        format(m, " while requesting certificate status, responder: ", hs(s.host), ", peer: ", hs(s.peer), ", certificate: \"", hs(s.cert), "\"");
+        var pt: u8[>..] = [];
+        if si < to_st.len && s.addr_n > 0 && to_st[si].cur_addr >= 0 && to_st[si].cur_addr < s.addr_n {
+            let a = tl_oc_addrs[s.addr_start + to_st[si].cur_addr];
+            in_ntop_port(pt, a.fam, a.v4, a.v6, s.port);
+        } else {
+            pt.append(hs(s.peer));
+        }
+        format(m, " while requesting certificate status, responder: ", hs(s.host), ", peer: ", pt, ", certificate: \"", hs(s.cert), "\"");
     } else {
         let j .= to_jobs[ji];
         format(m, " while requesting certificate status, responder: ", j.host);
@@ -467,29 +521,59 @@ fn to_log(si: i64, ji: i64, level: i64, err: i64, msg: const u8[:]) {
 }
 
 fn to_fail(si: i64, ji: i64) {
-    if si >= 0 { to_done(si, false, -1); } else { to_finish(ji, 1); }
+    if si >= 0 {
+        {
+            var st .= to_state(si);
+            st.cur_addr++;
+        }
+        if to_st[si].cur_addr < tl_staples[si].addr_n {
+            to_start(si);
+            return;
+        }
+        to_done(si, false, -1);
+        return;
+    }
+    if ji >= 0 && ji < to_jobs.len && to_jobs[ji].live {
+        to_jobs[ji].cur_addr++;
+        if to_jobs[ji].cur_addr < to_jobs[ji].naddrs {
+            to_job_connect(ji);
+            return;
+        }
+    }
+    to_finish(ji, 1);
 }
 
 fn to_start(i: i64) {
     var der: u8[>..] = [];
     var host: u8[>..] = [];
     var uri: u8[>..] = [];
-    var addr: u32 = 0;
     var port: i64 = 80;
+    var astart: i64 = 0;
+    var an: i64 = 0;
     {
         let s .= tl_staples[i];
         if tls_ocsp_request(s.leaf, s.issuer, der) == 0 { to_done(i, false, -1); return; }
         host.append(hs(s.host)); uri.append(hs(s.uri));
-        addr = s.addr; port = s.port;
+        port = s.port; astart = s.addr_start; an = s.addr_n;
     }
-    to_fetch(i, -1, der, addr, port, host, uri);
+    var req: u8[>..] = [];
+    if !to_build_req(der, host, uri, req) { to_done(i, false, -1); return; }
+    {
+        var st .= to_state(i);
+        if st.cur_addr < 0 { st.cur_addr = 0; }
+    }
+    while to_st[i].cur_addr < an {
+        let a = tl_oc_addrs[astart + to_st[i].cur_addr];
+        if to_fetch(i, -1, req, a, port) { return; }
+        to_st[i].cur_addr++;
+    }
+    to_done(i, false, -1);
 }
 
-// ngx_ssl_ocsp_create_request and the connect
-fn to_fetch(si: i64, ji: i64, der: const u8[:], addr: u32, port: i64, host: const u8[:], uri: const u8[:]) {
+// ngx_ssl_ocsp_create_request: HTTP/1.0 GET with percent-encoded base64 OCSP request.
+fn to_build_req(der: const u8[:], host: const u8[:], uri: const u8[:], req: u8[>..]&) -> bool {
     var b64: u8[>..] = [];
     to_b64(b64, der);
-    var req: u8[>..] = [];
     format(req, "GET ", uri);
     if uri.len == 0 || uri[uri.len - 1] != '/' { req.push('/'); }
     let hex = "0123456789ABCDEF";
@@ -498,7 +582,20 @@ fn to_fetch(si: i64, ji: i64, der: const u8[:], addr: u32, port: i64, host: cons
         else { req.push(ch); }
     }
     format(req, " HTTP/1.0\r\nHost: ", host, "\r\n\r\n");
-    if req.len > 4096 { to_fail(si, ji); return; }
+    return req.len <= 4096;
+}
+
+// Opens a non-blocking TCP socket to addr:port (IPv4 or IPv6), starts connect(), and arms epoll.
+fn to_fetch(si: i64, ji: i64, req: const u8[:], addr: GAddr, port: i64) -> bool {
+    if addr.fam != 4 && addr.fam != 6 { return false; }
+    let fd = if addr.fam == 6 { uio_socket6() } else { uio_socket(0) };
+    if fd < 0 { to_log(si, ji, 2, -fd, "socket() failed"); return false; }
+    let rc = if addr.fam == 6 { uio_connect6(fd, addr.v6, port as i32) } else { uio_connect4(fd, addr.v4, port as i32) };
+    if rc < 0 && -rc != 115 && -rc != 11 {
+        to_log(si, ji, 4, -rc, "connect() failed");
+        io_close(fd);
+        return false;
+    }
     var fi = -1;
     for &f, k in to_f { if f.st == 0 { fi = k; } }
     if fi < 0 { to_f.push(ToFetch {}); fi = to_f.len - 1; }
@@ -507,15 +604,6 @@ fn to_fetch(si: i64, ji: i64, der: const u8[:], addr: u32, port: i64, host: cons
     f.si = si;
     f.ji = ji;
     f.req.append(req);
-    let fd = uio_socket(0);
-    if fd < 0 { to_log(si, ji, 2, -fd, "socket() failed"); to_fail(si, ji); return; }
-    let rc = uio_connect4(fd, addr, port as i32);
-    if rc < 0 && -rc != 115 && -rc != 11 {
-        to_log(si, ji, 4, -rc, "connect() failed");
-        io_close(fd);
-        to_fail(si, ji);
-        return;
-    }
     to_gen = (to_gen + 1) & 0x0fffffff;
     f.gen = to_gen;
     f.fd = fd;
@@ -524,6 +612,7 @@ fn to_fetch(si: i64, ji: i64, der: const u8[:], addr: u32, port: i64, host: cons
     if ji >= 0 { to_jobs[ji].fi = fi; }
     let token = TOK_RS | ((f.gen as u64) << 32) | TO_TOKEN_BIT | (fi as u64);
     io_epoll_ctl(up_ep, 1, fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);
+    return true;
 }
 
 fn to_close(fi: i64) {
@@ -663,6 +752,7 @@ fn to_done(i: i64, ok: bool, valid: i64) {
     var st .= to_state(i);
     let now = ht_ms / 1000;
     st.loading = false;
+    st.cur_addr = 0;
     if !ok { st.refresh = now + 300; return; }
     st.has = true;
     st.valid = valid;
@@ -674,10 +764,11 @@ fn to_done(i: i64, ok: bool, valid: i64) {
 
 // fetch timeouts (60 s)
 fn to_run_timers() {
-    for &f, fi in to_f {
-        if f.st == 0 || f.deadline > ht_mono { continue; }
-        let si = f.si;
-        let ji = f.ji;
+    let n = to_f.len;
+    for fi in n {
+        if to_f[fi].st == 0 || to_f[fi].deadline > ht_mono { continue; }
+        let si = to_f[fi].si;
+        let ji = to_f[fi].ji;
         to_log(si, ji, 4, 110, "OCSP responder timed out");
         to_close(fi);
         to_fail(si, ji);

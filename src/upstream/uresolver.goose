@@ -14,6 +14,7 @@ import tls.tio;
 import http.hsys;
 import http.htime;
 import http.hlog;
+import conf.inet;
 import conf.http_conf;
 import conf.http_upstream;
 
@@ -35,6 +36,13 @@ let RS_NAME = 512;
 let TOK_RS: u64 = 0x1000000000000000;
 
 struct RsAddr { a4: u32 = 0, is6: bool = false, hi: u64 = 0, lo: u64 = 0 }
+
+fn rs_addr_v6(a: RsAddr, out: u8[16]&) {
+    for b in 8 {
+        out[b] = ((a.hi >> (56 - 8 * b)) & 0xff) as u8;
+        out[8 + b] = ((a.lo >> (56 - 8 * b)) & 0xff) as u8;
+    }
+}
 
 // ngx_resolver_connection_t: one per name server
 struct RsConn {
@@ -150,8 +158,8 @@ fn rs_log_conn(level: i64, err: i64, msg: const u8[:], si: i64) {
     hl_line.append(msg);
     hl_errno(err);
     let s = rs_srvs[si];
-    format(hl_line, " while resolving, resolver: ", (s.addr >> 24) & 255, ".", (s.addr >> 16) & 255, ".",
-           (s.addr >> 8) & 255, ".", s.addr & 255, ":", s.port);
+    hl_line.append(" while resolving, resolver: ");
+    in_ntop_port(hl_line, s.fam, s.addr, s.a6, s.port);
     hl_cap(2047);
     hl_line.push(10);
     hl_write_chain(head, level, hl_line);
@@ -663,7 +671,7 @@ fn rs_send_query(rn: i64) -> bool {
 fn rs_send_udp_node(rn: i64, six: bool, si: i64, q: const u8[:]) -> bool {
     if six { rs_udp_slot_close(rs_nodes.items[rn].ufd6); } else { rs_udp_slot_close(rs_nodes.items[rn].ufd4); }
     let s = rs_srvs[si];
-    let fd = hio_udp_connect(s.addr, s.port as i32);
+    let fd = if s.fam == 6 { uio_udp_connect6(s.a6, s.port as i32) } else { hio_udp_connect(s.addr, s.port as i32) };
     if fd < 0 { rs_log_conn(3, -fd, "connect() failed", si); return false; }
     let n = io_write(fd, q);
     if n != q.len {
@@ -728,10 +736,10 @@ fn rs_send_tcp(si: i64, q: const u8[:]) -> bool {
         }
         rs_conns[si].r_len = 0;
         rs_conns[si].w_len = 0;
-        let fd = uio_socket(0);
-        if fd < 0 { rs_log_conn(2, -fd, "socket() failed", si); return false; }
         let s = rs_srvs[si];
-        let rc = uio_connect4(fd, s.addr, s.port as i32);
+        let fd = if s.fam == 6 { uio_socket6() } else { uio_socket(0) };
+        if fd < 0 { rs_log_conn(2, -fd, "socket() failed", si); return false; }
+        let rc = if s.fam == 6 { uio_connect6(fd, s.a6, s.port as i32) } else { uio_connect4(fd, s.addr, s.port as i32) };
         if rc != 0 && rc != -115 {
             rs_log_conn(4, -rc, "connect() failed", si);
             io_close(fd);
@@ -1550,11 +1558,27 @@ fn rs_process_srv(cf: i64, buf: const u8[:], ident: i64, code0: i64, nan: i64, t
     rs_deliver_srv(chain, rn);
 }
 
-// ---- addresses (ngx_resolve_addr, IPv4): the wait's name is the address's in-addr.arpa name; a result replaces
-// it with the PTR answer ----
+// ---- addresses (ngx_resolve_addr, IPv4/IPv6): the wait's name is the address's in-addr.arpa or ip6.arpa
+// name; a result replaces it with the PTR answer ----
 fn rs_ctx_new_addr(cf: i64, a4: u32, timeout: i64, owner: i64, owner_gen: u32) -> i64 {
     var nm: u8[>..] = [];
     format(nm, a4 & 255, ".", (a4 >> 8) & 255, ".", (a4 >> 16) & 255, ".", (a4 >> 24) & 255, ".in-addr.arpa");
+    return rs_ctx_new(cf, nm, timeout, owner, owner_gen);
+}
+
+fn rs_ctx_new_addr6(cf: i64, a6: u8[16], timeout: i64, owner: i64, owner_gen: u32) -> i64 {
+    let hex = "0123456789abcdef";
+    var nm: u8[>..] = [];
+    var k = 15;
+    while k >= 0 {
+        let b = a6[k];
+        nm.push(hex[(b & 15) as i64]);
+        nm.push('.');
+        nm.push(hex[(b >> 4) as i64]);
+        nm.push('.');
+        k--;
+    }
+    nm.append("ip6.arpa");
     return rs_ctx_new(cf, nm, timeout, owner, owner_gen);
 }
 
@@ -1648,25 +1672,39 @@ fn rs_resolve_addr(ci: i64) -> bool {
     return true;
 }
 
-// ngx_resolver_process_ptr (IPv4)
+// ngx_resolver_process_ptr (IPv4 and IPv6)
 fn rs_process_ptr(cf: i64, buf: const u8[:], ident: i64, code0: i64, nan: i64, qend: i64, exp_rn: i64) {
     let n = buf.len;
     let now = rs_now();
     var m: u8[>..] = [];
     var name: u8[>..] = [];
     if !rs_copy(buf, 12, name) { return; }
-    // four decimal labels, then in-addr.arpa
+    // four decimal labels + .in-addr.arpa, or 32 hex nibble labels + .ip6.arpa
     var i = 12;
-    var okname = true;
-    for k in 4 {
-        let l = buf[i] as i64;
-        if l < 1 || l > 3 || i + 1 + l > n { okname = false; break; }
-        var v = 0;
-        for j in l { let ch = buf[i + 1 + j]; if ch < '0' || ch > '9' { okname = false; } v = v * 10 + (ch - '0'); }
-        if v > 255 { okname = false; }
-        i += 1 + l;
+    var okname = false;
+    if name.len > 13 && name[name.len - 13..] == ".in-addr.arpa" {
+        okname = true;
+        for k in 4 {
+            if i >= n { okname = false; break; }
+            let l = buf[i] as i64;
+            if l < 1 || l > 3 || i + 1 + l > n { okname = false; break; }
+            var v = 0;
+            for j in l { let ch = buf[i + 1 + j]; if ch < '0' || ch > '9' { okname = false; } v = v * 10 + (ch - '0'); }
+            if v > 255 { okname = false; }
+            i += 1 + l;
+        }
+        if okname && (i + 14 > n || buf[i] != 7) { okname = false; }
+    } else if name.len == 72 && name[63..] == ".ip6.arpa" {
+        okname = true;
+        for k in 32 {
+            if i + 2 > n || buf[i] != 1 { okname = false; break; }
+            let ch = buf[i + 1];
+            let hex_ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+            if !hex_ok { okname = false; break; }
+            i += 2;
+        }
+        if okname && (i + 10 > n || buf[i] != 3) { okname = false; }
     }
-    if okname && !(name.len > 13 && name[name.len - 13..] == ".in-addr.arpa") { okname = false; }
     if !okname { rs_log(4, "invalid in-addr.arpa or ip6.arpa name in DNS response"); return; }
     let rn = rs_lookup_ptr(cf, name[..]);
     if rn < 0 || (exp_rn >= 0 && rn != exp_rn) || rs_nodes.items[rn].naddrs != -1 {

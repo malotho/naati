@@ -298,7 +298,17 @@ var st_sess_clk: i64 = 0;
 
 fn st_sess_key(s: SSess&) -> i64 {
     if s.ub >= 0 && s.sel.peer >= 0 { return (1 << 40) | (s.ub << 24) | s.sel.peer; }
-    if s.direct && !s.d_unix { return (2 << 40) | ((s.d_addr as i64) << 16) | s.d_port; }
+    if s.direct && !s.d_unix {
+        if s.ra_n > 0 {
+            let h = hash_keyed(ss_get(s, s.pn_off, s.pn_len));
+            return (3 << 56) | ((h & 0x00ffffffffffffff) as i64);
+        }
+        if s.d_fam == 6 {
+            let h = hash_keyed_u64(s.d_port as! u64, s.d_addr6[..]);
+            return (3 << 56) | ((h & 0x00ffffffffffffff) as i64);
+        }
+        return (2 << 40) | ((s.d_addr as i64) << 16) | s.d_port;
+    }
     return -1;
 }
 fn st_up_save_sess(s: SSess&) {
@@ -355,13 +365,17 @@ fn st_up_ssl(s: SSess&) -> bool {
         var name: u8[>..<] = [];
         if U.has_name { ss_eval(s, U.name, name); }
         else if s.ub >= 0 { name.append(hs(up_blocks[s.ub].name)); }
-        var e = name.len;
-        var p = 0;
-        if e > 0 && name[0] == '[' { let rb = position(name[..], ']'); if rb >= 0 { p = rb; } }
-        let colon = position(name[p..], ':');
-        if colon >= 0 { e = p + colon; }
-        let nm = name[..e];
-        if tu_server_name(U) && nm.len > 0 && nm[0] != '[' && !up_ipv4_literal(nm) {
+        var ga = GAddr {};
+        var nm = name[..];
+        if !in_parse_addr(name[..], ga) {
+            var e = name.len;
+            var p = 0;
+            if e > 0 && name[0] == '[' { let rb = position(name[..], ']'); if rb >= 0 { p = rb; } }
+            let colon = position(name[p..], ':');
+            if colon >= 0 { e = p + colon; }
+            nm = name[..e];
+        }
+        if tu_server_name(U) && nm.len > 0 && nm[0] != '[' && !in_parse_addr(nm, ga) {
             if tls_set_host_name(s.ussl, nm) == 0 { ss_px_finalize(s, 500); return true; }
         }
         s.ussl_name.append(nm[..if nm.len > 255 { 255 } else { nm.len }]);
@@ -454,32 +468,75 @@ fn st_pass(s: SSess&) {
     let S .= sm_srvs[s.srv];
     if s.udp { ss_log(s, 4, -1, "cannot pass udp connection", true); ss_finalize(s, 500); return; }
     if s.pre_n > 0 { ss_log(s, 4, -1, "cannot pass connection with preread data", true); ss_finalize(s, 500); return; }
+    var fam = S.pass_fam;
     var addr = S.pass_addr;
+    var a6 = S.pass_a6;
     var port = S.pass_port;
     if S.pass_var {
         var v: u8[>..<] = [];
         ss_eval(s, S.pass_cv, v);
-        let colon = position(v[..], ':');
-        let a = if colon > 0 { in_addr(v[..colon]) } else { 0xffffffff };
-        if a == 0xffffffff { ss_log(s, 4, -1, str("no addresses in pass \"", v, "\""), true); ss_finalize(s, 500); return; }
-        if colon < 0 { ss_log(s, 4, -1, str("no port in pass \"", v, "\""), true); ss_finalize(s, 500); return; }
-        let p = ngx_atoi(v[colon + 1..]);
-        if p < 1 || p > 65535 { ss_log(s, 4, -1, str("invalid port in pass \"", v, "\""), true); ss_finalize(s, 500); return; }
-        addr = a;
-        port = p;
+        var u = InUrl {};
+        if !in_parse_url(v[..], false, u) {
+            if u.err[..] == "invalid port" { ss_log(s, 4, -1, str("invalid port in pass \"", v, "\""), true); }
+            else { ss_log(s, 4, -1, str("no addresses in pass \"", v, "\""), true); }
+            ss_finalize(s, 500);
+            return;
+        }
+        if u.fam != 4 && u.fam != 6 {
+            ss_log(s, 4, -1, str("no addresses in pass \"", v, "\""), true);
+            ss_finalize(s, 500);
+            return;
+        }
+        if u.no_port {
+            ss_log(s, 4, -1, str("no port in pass \"", v, "\""), true);
+            ss_finalize(s, 500);
+            return;
+        }
+        fam = u.fam;
+        addr = u.v4;
+        a6 = u.v6;
+        port = u.port;
     }
     var si = -1;
-    for &k, i in hc_socks {
-        if k.udp || k.port != port || k.fd < 0 { continue; }
-        if k.addr == addr { si = i; break; }
-        if k.addr == 0 && si < 0 { si = i; }
+    if fam == 6 {
+        for &k, i in hc_socks {
+            if k.udp || k.port != port || k.fd < 0 { continue; }
+            let xi = hc_xa(k.addr);
+            if xi < 0 || hc_xaddrs[xi].fam != 6 { continue; }
+            if hc_xaddrs[xi].a6 == a6 { si = i; break; }
+            if hc_is_v6_wild(k.addr) && si < 0 { si = i; }
+        }
+    } else {
+        for &k, i in hc_socks {
+            if k.udp || k.port != port || k.fd < 0 { continue; }
+            if k.addr == addr { si = i; break; }
+            if k.addr == 0 && si < 0 { si = i; }
+        }
     }
     if si < 0 || hc_socks[si].mail >= 0 {
         var t: u8[>..] = [];
-        hc_addr_text(t, addr, port);
+        in_ntop_port(t, fam, addr, a6, port);
         ss_log(s, 4, -1, str("port not found for \"", t, "\""), true);
         ss_finalize(s, 200);
         return;
+    }
+    var lraw: u8[24] = [0; 24];
+    lraw[0] = fam as u8;
+    lraw[2] = ((port >> 8) & 255) as u8;
+    lraw[3] = (port & 255) as u8;
+    var is_wild = false;
+    if fam == 6 {
+        is_wild = true;
+        for j in 16 {
+            lraw[4 + j] = a6[j];
+            if a6[j] != 0 { is_wild = false; }
+        }
+    } else {
+        is_wild = addr == 0;
+        lraw[4] = ((addr >> 24) & 255) as u8;
+        lraw[5] = ((addr >> 16) & 255) as u8;
+        lraw[6] = ((addr >> 8) & 255) as u8;
+        lraw[7] = (addr & 255) as u8;
     }
     let fd = s.fd;
     let ssl = s.ssl;
@@ -488,14 +545,15 @@ fn st_pass(s: SSess&) {
     s.fd = -1;
     s.ssl = 0;
     ss_close(s);
-    if hc_socks[si].stream >= 0 { ss_adopt(si, fd, pa, number, ssl); return; }
-    hn_adopt(si, fd, pa, number, ssl, addr, port);
+    if hc_socks[si].stream >= 0 { ss_adopt(si, fd, pa, number, ssl, lraw, !is_wild); return; }
+    hn_adopt_raw(si, fd, pa, number, ssl, lraw);
 }
-fn ss_adopt(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64) {
+fn ss_adopt(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, lraw: u8[24], set_local: bool) {
     let idx = ss_new(si, number);
     var s .= ss_pool.items[idx];
     s.fd = fd;
     ss_set_peer(s, pa);
+    if set_local { s.lraw = lraw; s.has_local = true; }
     s.ssl = ssl;
     let token = TOK_STREAM | ((s.gen as u64) << 32) | (idx as u64);
     io_epoll_ctl(ss_ep, 3, fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);

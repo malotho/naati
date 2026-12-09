@@ -301,21 +301,45 @@ fn hn_accept_fd(si: i64, fd: i32, pa: const u8[:], use_ur: bool, has_peer: bool)
     // the address configuration: getsockname() when several addresses share this socket
     c.addr = s.first_addr;
     if s.n_addrs > 1 {
-        var lp = HPeer { addr: 0, port: 0 };
-        if hio_sockname4(fd, lp) == 0 {
-            c.laddr = lp.addr; c.lport = lp.port; c.has_local = true;
-            var wild = -1;
-            var exact = -1;
-            for &a, ai in hc_addrs {
-                if a.sock != si { continue; }
-                if a.addr == lp.addr { exact = ai; }
-                if a.addr == 0 { wild = ai; }
+        if hc_is_v6(s.addr) {
+            var la: u8[24] = [0; 24];
+            if hio_sockname_any(fd, la) == 0 && la[0] == 6 {
+                c.lfam = 6;
+                for k in 16 { c.laddr6[k] = la[4 + k]; }
+                c.lport = ((la[2] as i64) << 8) | la[3];
+                c.has_local = true;
+                var wild = -1;
+                var exact = -1;
+                for &a, ai in hc_addrs {
+                    if a.sock != si { continue; }
+                    let xi = hc_xa(a.addr);
+                    if xi < 0 || hc_xaddrs[xi].fam != 6 { continue; }
+                    if hc_xaddrs[xi].a6 == c.laddr6 { exact = ai; }
+                    if hc_is_v6_wild(a.addr) { wild = ai; }
+                }
+                c.addr = if exact >= 0 { exact } else if wild >= 0 { wild } else { s.first_addr };
             }
-            c.addr = if exact >= 0 { exact } else if wild >= 0 { wild } else { s.first_addr };
+        } else {
+            var lp = HPeer { addr: 0, port: 0 };
+            if hio_sockname4(fd, lp) == 0 {
+                c.laddr = lp.addr; c.lport = lp.port; c.has_local = true;
+                var wild = -1;
+                var exact = -1;
+                for &a, ai in hc_addrs {
+                    if a.sock != si { continue; }
+                    if a.addr == lp.addr { exact = ai; }
+                    if a.addr == 0 { wild = ai; }
+                }
+                c.addr = if exact >= 0 { exact } else if wild >= 0 { wild } else { s.first_addr };
+            }
         }
     } else {
         let a .= hc_addrs[c.addr];
         if a.addr != 0 && a.addr < HC_XADDR { c.laddr = a.addr; c.lport = a.port; c.has_local = true; }
+        else if hc_is_v6(a.addr) && !hc_is_v6_wild(a.addr) {
+            let xi = hc_xa(a.addr);
+            c.lfam = 6; c.laddr6 = hc_xaddrs[xi].a6; c.lport = a.port; c.has_local = true;
+        }
     }
     hn_live++;
     if use_ur && !hc_addrs[c.addr].ssl {
@@ -2812,8 +2836,8 @@ fn hn_drain() {
 }
 
 // A connection handed over by the stream pass module (ngx_stream_pass_handler -> ngx_http_init_connection): fd
-// (with its TLS connection, 0 none) arrives on socket si as if accepted there; local is the pass address.
-fn hn_adopt(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, laddr: u32, lport: i64) {
+// (with its TLS connection, 0 none) arrives on socket si as if accepted there; local is the pass address (24-byte raw).
+fn hn_adopt_raw(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, lraw: u8[24]) {
     let idx = hn_conn_alloc();
     var c .= hn_conns.items[idx];
     c.gen = pf_next_gen(idx);
@@ -2832,14 +2856,31 @@ fn hn_adopt(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, laddr: u32, lpo
     st_class(c, 3);
     let s .= hc_socks[si];
     c.addr = s.first_addr;
-    c.laddr = laddr; c.lport = lport; c.has_local = true;
+    c.lfam = lraw[0];
+    c.lport = ((lraw[2] as i64) << 8) | lraw[3];
+    if c.lfam == 4 {
+        c.laddr = ((lraw[4] as u32) << 24) | ((lraw[5] as u32) << 16) | ((lraw[6] as u32) << 8) | lraw[7];
+    } else if c.lfam == 6 {
+        for k in 16 { c.laddr6[k] = lraw[4 + k]; }
+    }
+    c.has_local = true;
     if s.n_addrs > 1 {
         var wild = -1;
         var exact = -1;
-        for &a, ai in hc_addrs {
-            if a.sock != si { continue; }
-            if a.addr == laddr { exact = ai; }
-            if a.addr == 0 { wild = ai; }
+        if c.lfam == 6 {
+            for &a, ai in hc_addrs {
+                if a.sock != si { continue; }
+                let xi = hc_xa(a.addr);
+                if xi < 0 || hc_xaddrs[xi].fam != 6 { continue; }
+                if hc_xaddrs[xi].a6 == c.laddr6 { exact = ai; }
+                if hc_is_v6_wild(a.addr) { wild = ai; }
+            }
+        } else {
+            for &a, ai in hc_addrs {
+                if a.sock != si { continue; }
+                if a.addr == c.laddr { exact = ai; }
+                if a.addr == 0 { wild = ai; }
+            }
         }
         c.addr = if exact >= 0 { exact } else if wild >= 0 { wild } else { s.first_addr };
     }
@@ -2850,6 +2891,17 @@ fn hn_adopt(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, laddr: u32, lpo
     let def = hc_addrs[c.addr].def_srv;
     hn_timer(c, idx, hc_srvs[def].client_header_timeout);
     hn_drive(idx);
+}
+fn hn_adopt(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, laddr: u32, lport: i64) {
+    var lraw: u8[24] = [0; 24];
+    lraw[0] = 4;
+    lraw[2] = ((lport >> 8) & 255) as u8;
+    lraw[3] = (lport & 255) as u8;
+    lraw[4] = ((laddr >> 24) & 255) as u8;
+    lraw[5] = ((laddr >> 16) & 255) as u8;
+    lraw[6] = ((laddr >> 8) & 255) as u8;
+    lraw[7] = (laddr & 255) as u8;
+    hn_adopt_raw(si, fd, pa, number, ssl, lraw);
 }
 
 // Connections whose client certificate check (ssl_ocsp) ended while they waited.

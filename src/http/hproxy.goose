@@ -14,6 +14,7 @@ import http.hstate;
 import http.hvar;
 import http.hlog;
 import http.hout;
+import conf.inet;
 import conf.http_conf;
 import conf.http_upstream;
 import upstream.ucodec;
@@ -72,48 +73,16 @@ fn px_eval(r: Req&, u: UpCtx&) -> i64 {
     let rest = s[add..];
     let dport = if u.ssl_on { 443 } else { 80 };
     // ngx_parse_url with uri_part, no_resolve
-    var host = rest;
-    var uri = rest[0..0];
-    var unix = false;
-    if rest.len >= 5 && up_ieq(rest[..5], "unix:") {
-        unix = true;
-        host = rest[5..];
-        let c = position(host, ':');
-        if c >= 0 { uri = host[c + 1..]; host = host[..c]; }
-        if host.len == 0 {
-            hl_req_error(r, 4, -1, str("no path in the unix domain socket in upstream \"", rest, "\""));
-            return 500;
-        }
-    } else {
-        var last = rest.len;
-        let slash = position(rest, '/');
-        let q = position(rest, '?');
-        if slash >= 0 && (q < 0 || slash < q) { last = slash; } else if q >= 0 { last = q; }
-        host = rest[..last];
-        uri = rest[last..];
+    var iu = InUrl {};
+    if !in_parse_url(rest, true, iu) {
+        hl_req_error(r, 4, -1, str(iu.err, " in upstream \"", rest, "\""));
+        return 500;
     }
-    var port: i64 = 0;
-    var no_port = true;
-    var hname = host;
-    var port_text = host[0..0];
-    if !unix {
-        let c = position(host, ':');
-        if c >= 0 {
-            port_text = host[c + 1..];
-            let pn = ngx_atoi(port_text);
-            if pn < 1 || pn > 65535 {
-                hl_req_error(r, 4, -1, str("invalid port in upstream \"", rest, "\""));
-                return 500;
-            }
-            port = pn;
-            no_port = false;
-            hname = host[..c];
-        }
-        if hname.len == 0 {
-            hl_req_error(r, 4, -1, str("no host in upstream \"", rest, "\""));
-            return 500;
-        }
-    }
+    let unix = iu.fam == 1;
+    let hname = rest[iu.h_start..iu.h_end];
+    let port_text = if iu.no_port { rest[0..0] } else { rest[iu.p_start..iu.p_end] };
+    let uri = if iu.u_end > iu.u_start { rest[iu.u_start..iu.u_end] } else { rest[0..0] };
+    let host = if unix || iu.no_port { hname } else { rest[iu.h_start..iu.p_end] };
     var xh: u8[..256] = [];
     var xp: u8[..16] = [];
     var xhost: u8[..280] = [];
@@ -129,12 +98,12 @@ fn px_eval(r: Req&, u: UpCtx&) -> i64 {
     px_ub.append(uri);
     u.res_unix = unix;
     u.res_host = rq_add(r, xh);
-    u.res_no_port = no_port;
-    u.res_port = if no_port { dport } else { port };
+    u.res_no_port = iu.no_port;
+    u.res_port = if iu.no_port { dport } else { iu.port };
     if unix {
         u.px.v_host = rq_add(r, "localhost");
         u.px.v_port = RStr {};
-    } else if no_port || (port == dport && !grpc) {
+    } else if iu.no_port || (iu.port == dport && !grpc) {
         u.px.v_host = u.res_host;
         u.px.v_port = rq_add(r, if u.ssl_on { "443" } else { "80" });
     } else {

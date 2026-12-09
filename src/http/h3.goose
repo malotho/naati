@@ -588,7 +588,7 @@ fn h3_create_stream(qi: i64, h: i64, qsi: i64, sid: u64) -> i64 {
     fc.fd = -1;
     fc.st = CS_H3HDR;
     fc.peer = qc.peer; fc.peer_port = qc.peer_port; fc.pfam = qc.pfam; fc.peer6 = qc.peer6;
-    fc.lfam = qc.lfam; fc.laddr = qc.laddr; fc.lport = qc.lport; fc.has_local = true;
+    fc.lfam = qc.lfam; fc.laddr = qc.laddr; fc.laddr6 = qc.laddr6; fc.lport = qc.lport; fc.has_local = true;
     fc.sock = qc.sock; fc.addr = qc.addr; fc.number = qc.number;
     fc.start_ms = qc.start_ms; fc.requests = qc.requests;
     fc.ssl = qc.ssl; fc.tls_on = qc.ssl != 0; fc.ssl_t0 = qc.ssl_t0; fc.ssl_tc = qc.ssl_tc; fc.ssl_srv = qc.ssl_srv; fc.ssl_re = qc.ssl_re;

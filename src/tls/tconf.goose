@@ -10,6 +10,7 @@ import conf.values;
 import conf.http_conf;
 import conf.http_compile;
 import conf.http_limit;
+import conf.inet;
 import tls.tocsp;
 
 let TM_HTTP = 1;
@@ -48,6 +49,7 @@ struct TlsConf {
     tkeys_start: i64 = 0, tkeys_n: i64 = -1,       // ssl_session_ticket_key files (tl_strs)
     ocsp: i64 = -1, ocsp_responder: HStr = HStr { off: -1, len: 0 }, ocsp_cache: i64 = -2,
     oc_addr: u32 = 0, oc_port: i64 = 80, oc_host: HStr = HStr { off: -1, len: 0 }, oc_uri: HStr = HStr { off: -1, len: 0 },
+    addr_start: i64 = 0, addr_n: i64 = 0,
     stapling: i64 = -1, stapling_verify: i64 = -1,
     stapling_file: HStr = HStr { off: -1, len: 0 }, stapling_responder: HStr = HStr { off: -1, len: 0 },
     alpn_start: i64 = 0, alpn_n: i64 = -1,         // stream ssl_alpn (tl_strs)
@@ -71,6 +73,7 @@ var tl_ccaches: TlsCCache[>..<] = [];
 var tl_ctxs: u64[>..<] = [];        // every SSL_CTX this configuration made (freed with it)
 var tl_chains: u64[>..<] = [];      // chains a configuration owns (none: the object cache owns them)
 var tl_leaves: u64[>..<] = [];      // leaf certificates of the contexts, in load order (they name staples; the contexts hold them)
+var tl_oc_addrs: GAddr[>..<] = []; // resolved IPv4/IPv6 responder addresses for ssl_ocsp_responder and ssl_stapling
 
 // The cycle object cache (ngx_openssl_cache_module): certificates and keys loaded for contexts, kept across reloads
 // (ssl_object_cache_inheritable) and reused while their file keeps its inode and mtime.
@@ -84,6 +87,7 @@ fn tl_obj_free(kind: i64, h: u64) {
 fn tl_reset() {
     tl_pw_mark = tl_pwb.len;
     tl_confs.clear(); tl_strs.clear(); tl_cvs.clear(); tl_ccaches.clear(); tl_ctxs.clear(); tl_chains.clear(); tl_leaves.clear();
+    tl_oc_addrs.clear();
     tu_confs.clear();
     to_reset();
     var inherit = true;
@@ -651,12 +655,13 @@ fn tl_build(ti: i64, m: i64, sess: const u8[:], alpn: const u8[:], alpn_on: bool
         return false;
     }
     if T.ocsp > 0 && tl_set(T.ocsp_responder) && T.ocsp_responder.len > 0 {
-        let url = hs(T.ocsp_responder);
+        var url: u8[>..] = [];
+        url.append(hs(T.ocsp_responder));
         if url.len <= 7 || !tl_ieq(url[..7], "http://") {
             return tl_err(str("invalid URL prefix in OCSP responder \"", url, "\" in \"ssl_ocsp_responder\""));
         }
         var e: u8[>..] = [];
-        if !to_parse_url(url, T.oc_host, T.oc_port, T.oc_uri, T.oc_addr, e) {
+        if !to_parse_url(url, T.oc_host, T.oc_port, T.oc_uri, T.oc_addr, T.addr_start, T.addr_n, e) {
             return tl_err(str(e, " in OCSP responder \"", url[7..], "\" in \"ssl_ocsp_responder\""));
         }
     }

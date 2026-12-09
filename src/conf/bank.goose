@@ -23,6 +23,7 @@ import conf.http_rewrite;
 import conf.http_sub;
 import conf.http_upstream;
 import conf.http_cgi;
+import conf.inet;
 import conf.mail_conf;
 import conf.parse;
 import conf.stream_conf;
@@ -38,6 +39,7 @@ var bk_tl_ccaches: TlsCCache[>..<] = [];
 var bk_tl_ctxs: u64[>..<] = [];
 var bk_tl_chains: u64[>..<] = [];
 var bk_tl_leaves: u64[>..<] = [];
+var bk_tl_oc_addrs: GAddr[>..<] = [];
 var bk_tu_confs: TlsUp[>..<] = [];
 var bk_tl_staples: TlStaple[>..<] = [];
 var bk_tl_x509s: u64[>..<] = [];
@@ -205,6 +207,7 @@ fn bank_save() {
     bk_tl_ctxs = copy(tl_ctxs);
     bk_tl_chains = copy(tl_chains);
     bk_tl_leaves = copy(tl_leaves);
+    bk_tl_oc_addrs = copy(tl_oc_addrs);
     bk_tu_confs = copy(tu_confs);
     bk_tl_staples = copy(tl_staples);
     bk_tl_x509s = copy(tl_x509s);
@@ -390,6 +393,7 @@ fn bank_restore() {
     tl_ctxs = copy(bk_tl_ctxs);
     tl_chains = copy(bk_tl_chains);
     tl_leaves = copy(bk_tl_leaves);
+    tl_oc_addrs = copy(bk_tl_oc_addrs);
     tu_confs = copy(bk_tu_confs);
     tl_staples = copy(bk_tl_staples);
     tl_x509s = copy(bk_tl_x509s);
@@ -570,6 +574,7 @@ fn bank_drop() {
     bk_tl_cvs.clear();
     bk_tl_ccaches.clear();
     bk_tl_leaves.clear();
+    bk_tl_oc_addrs.clear();
     bk_tu_confs.clear();
     for h in bk_tl_x509s { tls_x509_free(h); }
     bk_tl_x509s.clear();

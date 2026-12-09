@@ -23,7 +23,7 @@ weight: 4
 
 ## Dynamic DNS Resolution, IPv6 & Syslog
 - `resolve` upstream peer capacity scales with the configured upstream `zone` size (up to **1,024** resolved addresses per hostname).
-- IPv6 client listeners (`[::]:port`, always `ipv6only=on`) and `unix:` sockets work out of the box; IPv6 upstream peers, IPv6 mail clients, IPv6 `listen ... quic`, and `listen` port-range syntax (`addr:port1-port2`) are on the roadmap.
+- Full dual-stack IPv4/IPv6 support works across HTTP/1.1, HTTP/2, HTTP/3 (QUIC), `stream` (TCP and UDP), `mail` (including `ip6.arpa` PTR and `PROXY TCP6`), DNS `resolver`, upstreams (including `resolve` zones, `proxy_bind`, and keepalive), OCSP responders with multi-address failover, UDP `syslog`, `ipv6only=on|off`, and `listen` port ranges (`addr:port1-port2`).
 - `syslog:` logging supports UDP targets (`syslog:server=host:port`); Unix domain socket syslog (`server=unix:`) is not yet supported.
 
 ## HTTP/2, HTTP/3, Pipelining & Built-In `brotli_static`

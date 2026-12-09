@@ -202,6 +202,14 @@ extern fn tls_chain_count(chain: u64) -> i32;
 extern fn tls_chain_at(chain: u64, i: i32) -> u64;
 extern fn tls_ocsp_key(cert: u64, issuer: u64, out: u8[>..]&) -> i32;
 
+// upstream.h (IPv6 and dual-stack resolution)
+extern fn uio_socket6() -> i32;
+extern fn uio_connect6(fd: i32, addr16: const u8[:], port: i32) -> i32;
+extern fn uio_bind6(fd: i32, addr16: const u8[:], port: i32) -> i32;
+extern fn uio_transparent6(fd: i32) -> i32;
+extern fn uio_udp_connect6(addr16: const u8[:], port: i32) -> i32;
+extern fn uio_resolve_all(host: const u8[:], out: u8[>..]&) -> i32;
+
 // uring.h
 extern fn ur_setup(rx_arena: u8[:]) -> i32;
 extern fn ur_shutdown();
