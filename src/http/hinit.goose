@@ -30,6 +30,15 @@ fn hi_errno_text(out: u8[>..]&, e: i64) {
     out.push(')');
 }
 
+// Stable listener reuse key across SIGHUP reloads (includes udp and IPv6 ipv6only since IPV6_V6ONLY is immutable once bound).
+fn hi_sock_key(out: u8[>..]&, s: HSock&) {
+    if s.udp { out.append("udp:"); }
+    if hc_is_v6(s.addr) {
+        out.append(if s.v6only { "v6o1:" } else { "v6o0:" });
+    }
+    hc_addr_text(out, s.addr, s.port);
+}
+
 // Opens (or reuses) every listening socket of hc_socks. Returns false with hc_err set.
 fn hi_open_listeners() -> bool {
     var tries = 5;
@@ -39,8 +48,7 @@ fn hi_open_listeners() -> bool {
             if s.fd >= 0 { continue; }
             var reused = -1;
             var skey: u8[>..] = [];
-            if s.udp { skey.append("udp:"); }
-            hc_addr_text(skey, s.addr, s.port);
+            hi_sock_key(skey, s);
             for &o, k in hi_old { if o.fd >= 0 && o.key[..] == skey[..] { reused = k; } }
             if reused >= 0 && !(s.reuseport && (s.quic || !s.udp)) {
                 s.fd = hi_old[reused].fd;
@@ -182,8 +190,7 @@ fn hi_close_new() {
             if s.rp_start + k >= hc_rpfds.len { break; }
             let fd = hc_rpfds[s.rp_start + k];
             var key: u8[>..] = [];
-            if s.udp { key.append("udp:"); }
-            hc_addr_text(key, s.addr, s.port);
+            hi_sock_key(key, s);
             var full: u8[>..] = [];
             format(full, "rp", k, ":", key);
             var mine = true;
@@ -197,8 +204,7 @@ fn hi_close_new() {
         if s.fd < 0 { continue; }
         var mine = true;
         var skey: u8[>..] = [];
-        if s.udp { skey.append("udp:"); }
-        hc_addr_text(skey, s.addr, s.port);
+        hi_sock_key(skey, s);
         for &o in hi_old { if o.key[..] == skey[..] && o.fd == -1 { o.fd = s.fd; mine = false; break; } }
         if mine { io_close(s.fd as i32); }
         s.fd = -1;
@@ -248,8 +254,7 @@ fn hi_save_old() {
             var o = HiOld { key: [], fd: hc_rpfds[s.rp_start + k] };
             var t: u8[>..] = [];
             format(t, "rp", k, ":");
-            if s.udp { t.append("udp:"); }
-            hc_addr_text(t, s.addr, s.port);
+            hi_sock_key(t, s);
             o.key.append(t[..if t.len > 300 { 300 } else { t.len }]);
             hi_old.push(o);
         }
@@ -257,8 +262,7 @@ fn hi_save_old() {
         if s.fd < 0 { continue; }
         var o = HiOld { key: [], fd: s.fd };
         var t: u8[>..] = [];
-        if s.udp { t.append("udp:"); }
-        hc_addr_text(t, s.addr, s.port);
+        hi_sock_key(t, s);
         o.key.append(t[..if t.len > 300 { 300 } else { t.len }]);
         hi_old.push(o);
     }

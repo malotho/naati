@@ -232,6 +232,12 @@ like(
     qr/^dual\|(?:::ffff:)?127\.0\.0\.1\|(?:::ffff:)?127\.0\.0\.1\|$p_udp_dual$/,
     'stream dual-stack listen [::] udp ipv6only=off handles IPv4 client'
 );
+my $dual4_alt = udp_exchange('127.0.0.2', $p_udp_dual, 'ping4-alt');
+like(
+    $dual4_alt // '',
+    qr/^dual\|(?:::ffff:)?127\.0\.0\.\d+\|(?:::ffff:)?127\.0\.0\.2\|$p_udp_dual$/,
+    'stream dual-stack listen [::] udp ipv6only=off preserves non-default IPv4 destination 127.0.0.2 via IP_PKTINFO'
+);
 
 # 4. UDP proxy_pass [::1] + proxy_bind [::1]
 is(

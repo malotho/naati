@@ -142,11 +142,11 @@ fn mc_proto_of_port(port: i64) -> i64 {
 fn mc_listen(n: i64, si: i64) -> bool {
     var v: u8[>..] = [];
     v.append(node_arg(n, 1));
-    var addr: u32 = 0;
+    var addrs: u32[..64] = [];
     var port: i64 = 0;
     var bad: u8[..40] = [];
     if hc_has_prefix(v, "unix:") {
-        if v.len == 5 { bad.append("no host"); } else { addr = hc_xaddr_unix(v[5..]); }
+        if v.len == 5 { bad.append("no host"); } else { addrs.push(hc_xaddr_unix(v[5..])); }
     } else if v.len > 0 && v[0] == '[' {
         let rb = position(v, ']');
         var a6: u8[16] = [0; 16];
@@ -154,7 +154,7 @@ fn mc_listen(n: i64, si: i64) -> bool {
         else {
             port = if rb + 1 < v.len && v[rb + 1] == ':' { ngx_atoi(v[rb + 2..]) } else { -1 };
             if port < 1 || port > 65535 { bad.clear(); bad.append("invalid port"); }
-            addr = hc_xaddr6(a6);
+            else { addrs.push(hc_xaddr6(a6)); }
         }
     } else {
         let colon = position(v, ':');
@@ -163,24 +163,34 @@ fn mc_listen(n: i64, si: i64) -> bool {
             if port < 1 || port > 65535 { bad.append("invalid port"); }
             let host = v[..colon];
             if host.len == 0 { bad.clear(); bad.append("no host"); }
-            else if !(host == "*") {
-                addr = in_addr(host);
-                if addr == 0xffffffff {
+            else if host == "*" { addrs.push(0); }
+            else {
+                let a = in_addr(host);
+                if a != 0xffffffff {
+                    addrs.push(a);
+                } else {
                     var raw: u8[>..] = [];
                     let cnt = uio_resolve_all(host, raw) as i64;
-                    var ga = GAddr {};
-                    if cnt > 0 && raw.len >= 24 && in_addr_unpack(raw[..24], ga) {
-                        if ga.fam == 4 { addr = ga.v4; }
-                        else if ga.fam == 6 { addr = hc_xaddr6(ga.v6); }
-                        else { bad.clear(); bad.append("host not found"); }
-                    } else {
-                        bad.clear(); bad.append("host not found");
+                    if cnt > 0 && raw.len >= cnt * 24 {
+                        for k in cnt {
+                            var ga = GAddr {};
+                            if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+                            var ra: u32 = 0;
+                            if ga.fam == 4 { ra = ga.v4; }
+                            else if ga.fam == 6 { ra = hc_xaddr6(ga.v6); }
+                            else { continue; }
+                            var seen_a = false;
+                            for ea in addrs { if ea == ra { seen_a = true; break; } }
+                            if !seen_a && addrs.len < 64 { addrs.push(ra); }
+                        }
                     }
+                    if addrs.len == 0 { bad.clear(); bad.append("host not found"); }
                 }
             }
         } else {
             port = ngx_atoi(v);
             if port < 1 || port > 65535 { bad.append(if port == -1 { "no port" } else { "invalid port" }); }
+            else { addrs.push(0); }
         }
     }
     if bad.len > 0 { return hc_fail(n, str(bad, " in \"", v, "\" of the \"listen\" directive")); }
@@ -220,13 +230,16 @@ fn mc_listen(n: i64, si: i64) -> bool {
         return hc_fail(n, str("invalid parameter \"", a, "\""));
     }
     var text: u8[>..] = [];
-    hc_addr_text(text, addr, port);
-    for &l in ml_listens {
-        if l.addr == addr && l.port == port { return hc_fail(n, str("duplicate \"", text, "\" address and port pair")); }
+    for addr in addrs {
+        text.clear();
+        hc_addr_text(text, addr, port);
+        for &l in ml_listens {
+            if l.addr == addr && l.port == port { return hc_fail(n, str("duplicate \"", text, "\" address and port pair")); }
+        }
+        ml_listens.push(MListen { srv: si, pp: pp, text: hs_add(text), addr: addr, port: port, ssl: ssl, v6only: v6only });
+        hc_socks.push(HSock { addr: addr, port: port, fd: -1, backlog: backlog, n_addrs: 0, first_addr: 0, mail: ml_listens.len - 1, v6only: v6only });
     }
-    ml_listens.push(MListen { srv: si, pp: pp, text: hs_add(text), addr: addr, port: port, ssl: ssl, v6only: v6only });
     if ssl { ml_srvs[si].ssl_listen = n; }
-    hc_socks.push(HSock { addr: addr, port: port, fd: -1, backlog: backlog, n_addrs: 0, first_addr: 0, mail: ml_listens.len - 1, v6only: v6only });
     return true;
 }
 

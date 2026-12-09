@@ -496,17 +496,16 @@ fn hc_parse_port_range(s: const u8[:], p1: i64&, p2: i64&) -> bool {
 
 fn hc_listen(n: i64, srv: i64) -> bool {
     let v = node_arg(n, 1);
-    var addr: u32 = 0;
+    var addrs: u32[>..<] = [];
     var port = 80;
     var last_port = 80;
-    var wildcard = false;
     var uerr: u8[..40] = [];
     var special = false;
     if hc_has_prefix(v, "unix:") {
         if v.len == 5 { uerr.append("no host"); }
         else {
             // a path relative to the prefix, as ngx_parse_unix_domain_url leaves it to bind()
-            addr = hc_xaddr_unix(v[5..]);
+            addrs.push(hc_xaddr_unix(v[5..]));
             port = 0;
             last_port = 0;
         }
@@ -520,9 +519,7 @@ fn hc_listen(n: i64, srv: i64) -> bool {
             if rb + 1 < v.len {
                 if v[rb + 1] != ':' || !hc_parse_port_range(v[rb + 2..], port, last_port) { uerr.append("invalid port"); }
             }
-            addr = hc_xaddr6(a6);
-            wildcard = true;
-            for k in 16 { if a6[k] != 0 { wildcard = false; } }
+            addrs.push(hc_xaddr6(a6));
         }
     }
     let colon = if special { -1 } else { position(v, ':') };
@@ -538,32 +535,38 @@ fn hc_listen(n: i64, srv: i64) -> bool {
             let b = ngx_atoi(v[dash + 1..]);
             if a != -1 && b != -1 {
                 if a < 1 || a > 65535 || b < 1 || b > 65535 || a > b { uerr.append("invalid port"); }
-                port = a; last_port = b; wildcard = true; port_only = true;
+                port = a; last_port = b; addrs.push(0); port_only = true;
             }
         } else {
             let p = ngx_atoi(v);
             if p != -1 {
                 if p < 1 || p > 65535 { uerr.append("invalid port"); }
-                port = p; last_port = p; wildcard = true; port_only = true;
+                port = p; last_port = p; addrs.push(0); port_only = true;
             }
         }
     }
     if uerr.len == 0 && !port_only {
         if host.len == 0 { uerr.append("no host"); }
-        else if host == "*" { wildcard = true; }
+        else if host == "*" { addrs.push(0); }
         else {
             let a, ok = hc_inet_addr(host);
-            if ok { addr = a; wildcard = a == 0; }
+            if ok { addrs.push(a); }
             else {
                 var raw: u8[>..] = [];
                 let cnt = uio_resolve_all(host, raw) as i64;
-                var ga = GAddr {};
-                if cnt > 0 && raw.len >= 24 && in_addr_unpack(raw[..24], ga) {
-                    if ga.fam == 4 { addr = ga.v4; wildcard = ga.v4 == 0; }
-                    else if ga.fam == 6 { addr = hc_xaddr6(ga.v6); wildcard = hc_is_v6_wild(addr); }
-                    else { uerr.append("host not found"); }
-                } else {
+                if cnt <= 0 || raw.len < cnt * 24 {
                     uerr.append("host not found");
+                } else {
+                    for k in cnt {
+                        var ga = GAddr {};
+                        if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+                        var ra: u32 = 0;
+                        if ga.fam == 4 { ra = ga.v4; }
+                        else if ga.fam == 6 { ra = hc_xaddr6(ga.v6); }
+                        else { continue; }
+                        if !contains(addrs, ra) { addrs.push(ra); }
+                    }
+                    if addrs.len == 0 { uerr.append("host not found"); }
                 }
             }
         }
@@ -622,19 +625,22 @@ fn hc_listen(n: i64, srv: i64) -> bool {
         if ssl { return hc_fail(n, "\"ssl\" parameter is incompatible with \"quic\""); }
         if h2 { return hc_fail(n, "\"http2\" parameter is incompatible with \"quic\""); }
         if pp { return hc_fail(n, "\"proxy_protocol\" parameter is incompatible with \"quic\""); }
-        if hc_is_unix(addr) { return hc_fail(n, "\"quic\" is not supported on unix domain sockets"); }
+        if addrs.len > 0 && hc_is_unix(addrs[0]) { return hc_fail(n, "\"quic\" is not supported on unix domain sockets"); }
     }
-    for pt in port..last_port + 1 {
-        for &l in hc_listens {
-            if l.addr == addr && l.port == pt && l.quic == quic {
-                var t: u8[>..] = [];
-                hc_addr_text(t, addr, pt);
-                if l.srv == srv { return hc_fail(n, str("a duplicate listen ", t)); }
-                if def && l.def { return hc_fail(n, str("a duplicate default server for ", t)); }
+    for cur_addr in addrs {
+        let cur_wild = hc_is_wild(cur_addr);
+        for pt in port..last_port + 1 {
+            for &l in hc_listens {
+                if l.addr == cur_addr && l.port == pt && l.quic == quic {
+                    var t: u8[>..] = [];
+                    hc_addr_text(t, cur_addr, pt);
+                    if l.srv == srv { return hc_fail(n, str("a duplicate listen ", t)); }
+                    if def && l.def { return hc_fail(n, str("a duplicate default server for ", t)); }
+                }
             }
+            hc_listens.push(HListen { addr: cur_addr, port: pt, srv: srv, def: def, backlog: backlog, node: n, wildcard: cur_wild, pp: pp, ssl: ssl, h2: h2, quic: quic,
+                                     reuseport: reuseport, sndbuf: sndbuf, rcvbuf: rcvbuf, bind: bind_opt, v6only: v6only, v6only_set: v6only_set });
         }
-        hc_listens.push(HListen { addr: addr, port: pt, srv: srv, def: def, backlog: backlog, node: n, wildcard: wildcard, pp: pp, ssl: ssl, h2: h2, quic: quic,
-                                 reuseport: reuseport, sndbuf: sndbuf, rcvbuf: rcvbuf, bind: bind_opt, v6only: v6only, v6only_set: v6only_set });
     }
     return true;
 }

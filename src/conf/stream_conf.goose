@@ -223,12 +223,12 @@ fn sm_realip(n: i64, S: SSrv&) -> bool {
 fn sm_listen(n: i64, si: i64) -> bool {
     var v: u8[>..] = [];
     v.append(node_arg(n, 1));
-    var addr: u32 = 0;
+    var addrs: u32[>..<] = [];
     var port: i64 = 0;
     var last_port: i64 = 0;
     var bad: u8[..40] = [];
     if hc_has_prefix(v, "unix:") {
-        if v.len == 5 { bad.append("no host"); } else { addr = hc_xaddr_unix(v[5..]); }
+        if v.len == 5 { bad.append("no host"); } else { addrs.push(hc_xaddr_unix(v[5..])); }
     } else if v.len > 0 && v[0] == '[' {
         let rb = position(v, ']');
         var a6: u8[16] = [0; 16];
@@ -236,7 +236,7 @@ fn sm_listen(n: i64, si: i64) -> bool {
         else {
             if rb + 1 >= v.len { bad.clear(); bad.append("no port"); }
             else if v[rb + 1] != ':' || !hc_parse_port_range(v[rb + 2..], port, last_port) { bad.clear(); bad.append("invalid port"); }
-            addr = hc_xaddr6(a6);
+            addrs.push(hc_xaddr6(a6));
         }
     } else {
         let colon = position(v, ':');
@@ -244,18 +244,27 @@ fn sm_listen(n: i64, si: i64) -> bool {
             if !hc_parse_port_range(v[colon + 1..], port, last_port) { bad.append("invalid port"); }
             let host = v[..colon];
             if host.len == 0 { bad.clear(); bad.append("no host"); }
-            else if !(host == "*") {
-                addr = in_addr(host);
-                if addr == 0xffffffff {
+            else if host == "*" { addrs.push(0); }
+            else {
+                let a4 = in_addr(host);
+                if a4 != 0xffffffff {
+                    addrs.push(a4);
+                } else {
                     var raw: u8[>..] = [];
                     let cnt = uio_resolve_all(host, raw) as i64;
-                    var ga = GAddr {};
-                    if cnt > 0 && raw.len >= 24 && in_addr_unpack(raw[..24], ga) {
-                        if ga.fam == 4 { addr = ga.v4; }
-                        else if ga.fam == 6 { addr = hc_xaddr6(ga.v6); }
-                        else { bad.clear(); bad.append("host not found"); }
-                    } else {
+                    if cnt <= 0 || raw.len < cnt * 24 {
                         bad.clear(); bad.append("host not found");
+                    } else {
+                        for k in cnt {
+                            var ga = GAddr {};
+                            if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+                            var ra: u32 = 0;
+                            if ga.fam == 4 { ra = ga.v4; }
+                            else if ga.fam == 6 { ra = hc_xaddr6(ga.v6); }
+                            else { continue; }
+                            if !contains(addrs, ra) { addrs.push(ra); }
+                        }
+                        if addrs.len == 0 { bad.clear(); bad.append("host not found"); }
                     }
                 }
             }
@@ -266,7 +275,7 @@ fn sm_listen(n: i64, si: i64) -> bool {
                 let b = ngx_atoi(v[dash + 1..]);
                 if a != -1 && b != -1 {
                     if a < 1 || a > 65535 || b < 1 || b > 65535 || a > b { bad.append("invalid port"); }
-                    else { port = a; last_port = b; }
+                    else { port = a; last_port = b; addrs.push(0); }
                 } else {
                     bad.append("no port");
                 }
@@ -274,12 +283,13 @@ fn sm_listen(n: i64, si: i64) -> bool {
                 port = ngx_atoi(v);
                 last_port = port;
                 if port < 1 || port > 65535 { bad.append(if port == -1 { "no port" } else { "invalid port" }); }
+                else { addrs.push(0); }
             }
         }
     }
     if bad.len > 0 { return hc_fail(n, str(bad, " in \"", v, "\" of the \"listen\" directive")); }
     sm_srvs[si].has_listen = true;
-    var l = SListen { srv: si, addr: addr, port: port, udp: false, pp: false, def: false, text: HStr {}, node: n };
+    var l = SListen { srv: si, addr: 0, port: port, udp: false, pp: false, def: false, text: HStr {}, node: n };
     var has_backlog = false;
     for i in 2..node_nargs(n) + 1 {
         var a: u8[>..] = [];
@@ -320,20 +330,23 @@ fn sm_listen(n: i64, si: i64) -> bool {
         if l.ssl { return hc_fail(n, "\"ssl\" parameter is incompatible with \"udp\""); }
         if l.so_keepalive { return hc_fail(n, "\"so_keepalive\" parameter is incompatible with \"udp\""); }
         if l.pp { return hc_fail(n, "\"proxy_protocol\" parameter is incompatible with \"udp\""); }
-        if hc_is_unix(addr) { return hc_fail(n, "udp listen on unix domain socket is not supported"); }
+        if addrs.len > 0 && hc_is_unix(addrs[0]) { return hc_fail(n, "udp listen on unix domain socket is not supported"); }
     }
-    for pt in port..last_port + 1 {
-        var cur = l;
-        cur.port = pt;
-        var text: u8[>..] = [];
-        hc_addr_text(text, addr, pt);
-        cur.text = hs_add(text);
-        for &o in sm_listens {
-            if o.addr != addr || o.port != pt || o.udp != cur.udp { continue; }
-            if o.srv == si { return hc_fail(n, str("a duplicate listen ", text)); }
-            if o.def && cur.def { return hc_fail(n, str("a duplicate default server for ", text)); }
+    for cur_addr in addrs {
+        for pt in port..last_port + 1 {
+            var cur = l;
+            cur.addr = cur_addr;
+            cur.port = pt;
+            var text: u8[>..] = [];
+            hc_addr_text(text, cur_addr, pt);
+            cur.text = hs_add(text);
+            for &o in sm_listens {
+                if o.addr != cur_addr || o.port != pt || o.udp != cur.udp { continue; }
+                if o.srv == si { return hc_fail(n, str("a duplicate listen ", text)); }
+                if o.def && cur.def { return hc_fail(n, str("a duplicate default server for ", text)); }
+            }
+            sm_listens.push(cur);
         }
-        sm_listens.push(cur);
     }
     return true;
 }

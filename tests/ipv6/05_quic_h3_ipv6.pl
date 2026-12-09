@@ -822,6 +822,9 @@ http {
         location = /info {
             return 200 "dual|\$remote_addr|\$server_addr|\$server_port|\$http3";
         }
+        location = /big.bin {
+            root html;
+        }
     }
 }
 EOF
@@ -873,6 +876,16 @@ is($st_d4, 200, 'dual-stack listen [::] quic ipv6only=off handles IPv4 client');
 like($b_d4, qr/^dual\|(?:::ffff:)?127\.0\.0\.1\|(?:::ffff:)?127\.0\.0\.1\|$p_dual\|h3$/,
     'dual-stack QUIC IPv4 client reports 127.0.0.1');
 quic_close($c_d4);
+
+my $c_d4_alt = quic_connect('127.0.0.2', $p_dual);
+my ($st_d4a, $b_d4a) = h3_get($c_d4_alt, '/info');
+is($st_d4a, 200, 'dual-stack QUIC ipv6only=off preserves non-default IPv4 destination 127.0.0.2');
+like($b_d4a, qr/^dual\|(?:::ffff:)?127\.0\.0\.\d+\|(?:::ffff:)?127\.0\.0\.2\|$p_dual\|h3$/,
+    'dual-stack QUIC IPv4 client on 127.0.0.2 preserves IP_PKTINFO source/dest');
+my ($st_d4b, $b_d4b) = h3_get($c_d4_alt, '/big.bin');
+is($st_d4b, 200, 'dual-stack QUIC ipv6only=off 128 KiB GSO+IP_PKTINFO on 127.0.0.2 returns 200');
+ok($b_d4b eq $big_payload, 'dual-stack QUIC ipv6only=off 128 KiB GSO+IP_PKTINFO bytes exact on 127.0.0.2');
+quic_close($c_d4_alt);
 
 my ($clean1, $elog1) = stop_naati($ctx);
 ok($clean1, 'primary IPv6 QUIC naati instance exited cleanly');

@@ -61,20 +61,30 @@ static void gs_pktinfo_out(struct msghdr *msg, unsigned char *lo) {
 static size_t gs_pktinfo_put(struct cmsghdr *cm, const struct sockaddr_storage *ss, const unsigned char *lo) {
     int v4 = ss->ss_family == AF_INET ||
              (ss->ss_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&((const struct sockaddr_in6 *)ss)->sin6_addr));
-    if (v4 && lo[0] == 4) {
+    if (v4) {
+        const unsigned char *src4 = NULL;
+        if (lo[0] == 4) {
+            src4 = lo + 4;
+        } else if (lo[0] == 6) {
+            struct in6_addr a6;
+            memcpy(&a6, lo + 4, 16);
+            if (IN6_IS_ADDR_V4MAPPED(&a6)) src4 = lo + 16;
+        }
+        if (!src4) return 0;
         struct gs_in_pktinfo pi;
         memset(&pi, 0, sizeof pi);
-        memcpy(&pi.ipi_spec_dst, lo + 4, 4);
+        memcpy(&pi.ipi_spec_dst, src4, 4);
         cm->cmsg_level = IPPROTO_IP;
         cm->cmsg_type = IP_PKTINFO;
         cm->cmsg_len = CMSG_LEN(sizeof pi);
         memcpy(CMSG_DATA(cm), &pi, sizeof pi);
         return CMSG_SPACE(sizeof pi);
     }
-    if (ss->ss_family == AF_INET6 && !v4 && lo[0] == 6) {
+    if (ss->ss_family == AF_INET6 && lo[0] == 6) {
         struct gs_in6_pktinfo pi6;
         memset(&pi6, 0, sizeof pi6);
         memcpy(&pi6.ipi6_addr, lo + 4, 16);
+        if (IN6_IS_ADDR_V4MAPPED(&pi6.ipi6_addr)) return 0;
         if (IN6_IS_ADDR_LINKLOCAL(&pi6.ipi6_addr)) memcpy(&pi6.ipi6_ifindex, lo + 20, 4);
         cm->cmsg_level = IPPROTO_IPV6;
         cm->cmsg_type = IPV6_PKTINFO;
