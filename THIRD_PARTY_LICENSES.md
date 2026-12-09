@@ -79,4 +79,4 @@ SUCH DAMAGE.
 ## Trademarks & Affiliation
 
 - **naati** and the **naati** logo/emblem (`assets/naati-*.svg`, `assets/naati-*.png`) are brand assets of the naati project. Under Section 6 of the Apache License 2.0, the license does not grant permission to use project trademarks or logos except for reasonable and customary use in describing the origin of the work and reproducing the content of the [`NOTICE`](NOTICE) file.
-- **NGINX** is a registered trademark of F5, Inc. **naati** is an independent, clean-room implementation and is not affiliated with or endorsed by F5, Inc.
+- **NGINX** is a registered trademark of F5, Inc. **naati** is an independent project and is not affiliated with or endorsed by F5, Inc.

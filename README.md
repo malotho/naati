@@ -143,5 +143,5 @@ Full documentation is live at **[malotho.github.io/naati](https://malotho.github
 <p align="center">
   <strong>Copyright &copy; 2026 The naati Authors</strong><br />
   <a href="https://malotho.github.io/naati/"><strong>Documentation</strong></a> &nbsp;·&nbsp; <a href="https://discord.gg/NRCjycufmC"><strong>Discord</strong></a> &nbsp;·&nbsp; <a href="https://x.com/naatiproxy"><strong>X (@naatiproxy)</strong></a> &nbsp;·&nbsp; <a href="LICENSE"><strong>Apache-2.0</strong></a> &nbsp;·&nbsp; <a href="NOTICE"><strong>NOTICE</strong></a><br />
-  <sub>NGINX&reg; is a registered trademark of F5, Inc. naati is an independent, clean-room implementation and is not affiliated with or endorsed by F5, Inc.</sub>
+  <sub>NGINX&reg; is a registered trademark of F5, Inc. naati is an independent project and is not affiliated with or endorsed by F5, Inc.</sub>
 </p>
