@@ -27,10 +27,9 @@ Confirm your config does not rely on features currently outside **naati**'s scop
 
 - Dynamic `load_module` plugins (all supported **naati** modules are compiled in)
 - OpenResty / Lua (`lua_*` directives, including `kubernetes/ingress-nginx` Lua extensions)
-- IPv6 upstream peers, IPv6 mail clients, or IPv6 `listen ... quic` *(IPv6 TCP/HTTP client listeners are supported; IPv6 upstreams and QUIC are on the roadmap)*
-- `syslog:server=unix:`, `listen` port ranges, or `disable_symlinks on|if_not_owner` *(see [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}}))*
+- `syslog:server=unix:` or `disable_symlinks on|if_not_owner` *(see [Behavioral Notes]({{< relref "/docs/compatibility/behavioral-notes" >}}))*
 
-Check the [Modules Matrix]({{< relref "/docs/compatibility/modules" >}}) or search any directive in the [Directives Index]({{< relref "/docs/compatibility/directives-index" >}}).
+Full dual-stack IPv4/IPv6 works out of the box across HTTP/1.1, HTTP/2, HTTP/3 (QUIC), upstreams, DNS `resolver`, upstream `zone` resolution, `stream` (TCP and UDP), `mail` (including `ip6.arpa` PTR and `PROXY TCP6`), OCSP responders with multi-address failover, UDP `syslog`, and `listen` port ranges (`addr:port1-port2`). Check the [Modules Matrix]({{< relref "/docs/compatibility/modules" >}}) or search any directive in the [Directives Index]({{< relref "/docs/compatibility/directives-index" >}}).
 
 ### Clear On-Disk HTTP Cache Directories
 

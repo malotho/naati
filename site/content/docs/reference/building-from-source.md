@@ -71,6 +71,7 @@ make release
 
 make unit
 make test-shm
+make test-ipv6
 tests/cli/cli.sh
 tests/conf/syntax.sh
 tests/proc/lifecycle.sh
@@ -81,4 +82,4 @@ tests/nginx-tests/run.sh build/sbin/nginx cand 4
 tests/nginx-tests/compare.sh cand ref-min ref-min
 ```
 
-*(See `.github/workflows/ci.yml` for the CI filter excluding currently unsupported suites such as IPv6 upstream resolution and `disable_symlinks`.)*
+*(See `.github/workflows/ci.yml` for the full CI gate, which runs the standalone `tests/ipv6/` suite (`make test-ipv6`) alongside all in-scope `nginx-tests` including IPv6 and QUIC/HTTP/3, excluding only currently unsupported suites such as `fastcgi_merge_params` and `http_disable_symlinks`.)*

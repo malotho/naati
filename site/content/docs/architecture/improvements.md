@@ -23,9 +23,10 @@ This page summarizes what **naati** improves over stock NGINX 1.30.8 and planned
 
 ## Roadmap
 
+*(Full dual-stack IPv6 support across upstreams, DNS `resolver`, upstream `zone` resolution, HTTP/3 QUIC, `stream` TCP/UDP, `mail`, OCSP failover, UDP `syslog`, and `listen` port ranges is now shipped and covered by the standalone `tests/ipv6/` suite.)*
+
 1. **Continuous Third-Party Benchmark Tracking:** Keep [HttpArena Infrastructure](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) updated with newer releases (improving memory footprint and `Static H/2`) and track [Web Frameworks Benchmark](https://github.com/the-benchmarker/web-frameworks/pull/10507) leaderboard publication.
-2. **IPv6 Upstreams, Resolver & QUIC:** Full IPv6 support for `proxy_pass` / `fastcgi_pass` / stream / mail upstreams, AAAA resolver connections, `ip6.arpa` mail PTR lookups, and IPv6 `listen ... quic`.
-3. **Zero-Downtime Live Binary Upgrade (`SIGUSR2` / `SIGWINCH`):** `.oldbin` pidfile management and inherited listening sockets for in-place binary upgrades, including bidirectional upgrades with NGINX.
-4. **Listen Port Ranges & `disable_symlinks`:** `listen addr:port1-port2` port-range syntax and full `disable_symlinks on|if_not_owner` support (currently fail-closed at `-t`).
-5. **HTTP/3 Multi-Worker Scaling & OpenSSL 3.5 Features:** eBPF `quic_bpf` socket steering, non-v1 QUIC Version Negotiation, `stub_status` QUIC counters, and TLS 1.3 0-RTT early data on OpenSSL 3.5+.
-6. **Long-Tail Compatibility Polish:** `syslog:server=unix:` targets, `proxy_force_ranges` on streamed responses, length-changing UTF-8 charset recoding on proxied bodies, and HTTP/2 upstream response-head parsing while request bodies are still in flight.
+2. **Zero-Downtime Live Binary Upgrade (`SIGUSR2` / `SIGWINCH`):** `.oldbin` pidfile management and inherited listening sockets for in-place binary upgrades, including bidirectional upgrades with NGINX.
+3. **`disable_symlinks` Support:** Full `disable_symlinks on|if_not_owner` support (currently fail-closed at `-t`).
+4. **HTTP/3 Multi-Worker Scaling & OpenSSL 3.5 Features:** eBPF `quic_bpf` socket steering, non-v1 QUIC Version Negotiation, `stub_status` QUIC counters, and TLS 1.3 0-RTT early data on OpenSSL 3.5+.
+5. **Long-Tail Compatibility Polish:** `syslog:server=unix:` targets, `proxy_force_ranges` on streamed responses, length-changing UTF-8 charset recoding on proxied bodies, and HTTP/2 upstream response-head parsing while request bodies are still in flight.
