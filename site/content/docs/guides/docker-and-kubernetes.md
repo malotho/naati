@@ -34,7 +34,7 @@ server {
 
 ## Kubernetes Deployment (Unprivileged Pod)
 
-Pin a versioned tag such as `ghcr.io/malotho/naati:0.1.10-unprivileged` in production (or `:unprivileged` to track the latest stable release):
+Pin a versioned tag such as `ghcr.io/malotho/naati:0.1.11-unprivileged` in production (or `:unprivileged` to track the latest stable release):
 
 ```yaml
 apiVersion: apps/v1

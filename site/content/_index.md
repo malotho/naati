@@ -30,7 +30,7 @@ layout: hextra-home
 {{< hextra/feature-grid >}}
   {{< hextra/feature-card
     title="1-Line Drop-In Swap"
-    subtitle="Same nginx.conf, CLI, and signals — change one FROM line. Built-in brotli_static, over 50% less RAM than NGINX, and a non-root image ready for strict Kubernetes and OpenShift."
+    subtitle="Same nginx.conf, CLI, and signals: change one FROM line. Built-in brotli_static, 6x-18x less RAM than NGINX under load, and a non-root image ready for strict Kubernetes and OpenShift."
     link="docs/getting-started/migrating-from-nginx"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(0, 208, 132, 0.16), hsla(0, 0%, 100%, 0));"
   >}}
@@ -42,14 +42,14 @@ layout: hextra-home
   >}}
   {{< hextra/feature-card
     title="High-Concurrency Edge"
-    subtitle="The only Infrastructure server on HttpArena holding 1,000,000 concurrent TLS connections, +53% overall vs NGINX, resilient HTTP/2 upstream keepalive, and native gRPC."
+    subtitle="Only Infrastructure server on HttpArena holding 1,000,000 concurrent TLS connections, #2 Overall (+65.6% vs NGINX, winning all 11 shared profiles), 100% HTTP/1.1/2/3 compliance, and native gRPC."
     link="docs/perf/third-party"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(16, 185, 129, 0.14), hsla(0, 0%, 100%, 0));"
   >}}
   {{< hextra/feature-card
     title="Built for Speed"
     icon="lightning-bolt"
-    subtitle="Official HttpArena Infrastructure #2 HTTP/1.1, #1 Pipelined (43M req/s), and #3 Overall, in 66,321 lines vs 226,994 in NGINX 1.30.8 (71% smaller)."
+    subtitle="Official HttpArena Infrastructure #2 Overall, #2 HTTP/1.1, #2 HTTP/3, #1 HTTP/3 Static across all 43 entries (12 medals), in 68,864 lines vs 226,994 in NGINX 1.30.8 (70% smaller)."
     link="docs/perf"
   >}}
   {{< hextra/feature-card

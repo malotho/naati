@@ -7,97 +7,100 @@ weight: 1
 All results on this page were executed on **dedicated bare-metal Linux servers** (no hypervisor, no shared vCPUs) with full hardware specs, compiler flags, and reproduction commands documented alongside every table.
 
 {{< callout type="info" >}}
-These measurements are self-hosted bare-metal benchmarks. For independent external leaderboards run by third-party maintainers, see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
+These measurements are self-hosted bare-metal benchmarks (`naati v0.1.11`, executed `2026-12-10`). For independent external 64-core leaderboards run by third-party maintainers (`#2 Overall Infrastructure`, 12 medals, 100% HTTP/1.1/2/3 compliance), see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
 {{< /callout >}}
 
 ---
 
-## Bare-Metal Drop-In A/B: `naati v0.1.1` vs NGINX `1.30.8`
+## Bare-Metal Drop-In A/B: `naati v0.1.11` vs NGINX `1.30.8`
 
 ### Test Environment
 
 | Component | Specification |
 |---|---|
-| **Provider / Plan** | Vultr Bare Metal `vbm-4c-32gb` (dedicated physical host) |
-| **CPU** | Intel Xeon E3-1270 v6 @ 3.80 GHz (4 physical cores / 8 threads, turbo up to 4.20 GHz) |
-| **RAM** | 32 GiB |
-| **OS / Kernel** | Ubuntu 24.04 LTS, Linux `6.8.0-151-generic` (x86-64) |
+| **Provider / Plan** | Vultr Bare Metal `vbm-4c-32gb` (dedicated physical host, New Jersey) |
+| **CPU** | Intel Xeon E3-1270 v5 @ 3.60 GHz (4 physical cores / 8 threads, turbo up to 4.00 GHz) |
+| **RAM** | 62 GiB |
+| **OS / Kernel** | Ubuntu 24.04.5 LTS, Linux `6.8.0-151-generic` (x86-64) |
 | **TLS Library** | OpenSSL `3.0.13` (shared system library for both servers) |
 | **Compilers** | GCC `13.3.0` (Track 1) · Clang `18.1.3` + `lld` (Tracks 2 & 3) |
-| **Binaries** | `naati v0.1.1` (`41bbdf7`) vs NGINX `1.30.8` built from `tools/modules.conf` (identical module set) |
+| **Binaries** | `naati v0.1.11` (`2ca8ac8`) vs NGINX `1.30.8` built from `tools/modules.conf` (identical module set) |
 | **Methodology** | 5 interleaved rounds (`A/B/A/B`) × 6 s per workload (gRPC: 5 × 30,000 unary calls); medians reported; server and load generator pinned to separate physical cores (`CPU 0` vs `CPU 1` for 1-worker tracks; `CPUs 0–1` vs `2–3` for 2-worker track) |
 
 ---
 
 ### Track 2: Matched Clang `-O3 -march=native -flto=thin` (Single Core)
 
-Both NGINX `1.30.8` (`--with-cc=clang --with-cc-opt='-O3 -march=native -flto=thin -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE' --with-ld-opt='-flto=thin -fuse-ld=lld -pie'`) and `naati v0.1.1` (`make release`) compiled with Clang `18.1.3` + ThinLTO + `-O3 -march=native` and binary hardening. Server pinned to physical core `0`, load generator (`wrk` / `h2load`) pinned to physical core `1`.
+Both NGINX `1.30.8` (`--with-cc=clang --with-cc-opt='-O3 -march=native -flto=thin -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE' --with-ld-opt='-flto=thin -fuse-ld=lld -pie'`) and `naati v0.1.11` (`make release`) compiled with Clang `18.1.3` + ThinLTO + `-O3 -march=native` and binary hardening. Server pinned to physical core `0`, load generator (`wrk` / `h2load`) pinned to physical core `1`.
 
-| Workload | NGINX `1.30.8` (req/s) | `naati v0.1.1` (req/s) | Speedup | Server CPU/req (NGINX → naati) | Notes |
+| Workload | NGINX `1.30.8` (req/s) | `naati v0.1.11` (req/s) | Speedup | Server CPU/req (NGINX → naati) | Notes |
 |---|---:|---:|---:|---:|---|
-| **Static 1 KB (realistic, `access_log` on)** | 42,230 | **131,533** | **3.11×** | 23.7 µs → **7.6 µs** | Default realistic config |
-| **Static 1 KB (tuned, buffered `access_log`)** | 54,173 | **131,140** | **2.42×** | 18.2 µs → **7.6 µs** | Buffered `access_log` + `open_file_cache` (no-op in v0.1.1) |
-| **Many-URI static (4,096 files)** | 43,384 | **83,641** | **1.93×** | 23.1 µs → **12.0 µs** | Multi-URI routing across 4,096 files |
-| **HTTP/1.1 Pipelined (depth 16)** | 19,041 | **560,495** | **29.44×** | 24.8 µs → **1.8 µs** | 16-deep HTTP/1.1 pipelining |
-| **HTTP/2 Static (h2c, `h2load`)** | 34,247 | **353,915** | **10.33×** | 29.2 µs → **2.8 µs** | Multiplexed HTTP/2 |
-| **TLS 1.3 HTTP/2 (`h2load`)** | 36,244 | **283,592** | **7.82×** | 27.5 µs → **3.5 µs** | TLS 1.3 over HTTP/2 |
-| **TLS 1.3 HTTP/1.1 Keepalive** | 33,222 | **87,664** | **2.64×** | 30.1 µs → **11.4 µs** | Same OpenSSL `3.0.13` system library |
-| **HTTP Cache HIT (1 KB, `proxy_cache`)** | 39,541 | **87,118** | **2.20×** | 25.2 µs → **11.5 µs** | Lock-free shared-zone cache path |
-| **HTTP Cache HIT (100 KB, `proxy_cache`)** | 28,401 | **29,072** | **1.02×** | 30.7 µs → **27.2 µs** | Loopback bandwidth-bound (~2.9 GB/s) |
-| **gRPC Unary Proxy (h2c)** | 13,299 | **19,673** | **1.48×** | 75.0 µs → **46.0 µs** | 30,000 unary calls × 5 rounds |
-| **gRPC Unary Proxy (TLS 1.3)** | 12,079 | **17,342** | **1.44×** | 81.7 µs → **51.3 µs** | 30,000 unary calls × 5 rounds |
-| **Reverse Proxy (`proxy_pass`, no keepalive)** | 18,951 | **19,683** | **1.04×** | 52.6 µs → **50.8 µs** | Upstream TCP connect-bound |
-| **Reverse Proxy (`proxy_pass` + keepalive)** | 45,567 | 45,797 | 1.01× | 21.9 µs → 21.8 µs | Tie (loopback + upstream ceiling) |
-| **Static `Connection: close`** | 22,331 | 22,299 | 1.00× | 36.5 µs → **24.9 µs** | Tie on RPS (TCP teardown ceiling); **32% less server CPU** |
-| **TLS 1.3 Handshake (resumed)** | 2,801 | 2,829 | 1.01× | 356.0 µs → 352.3 µs | Tie (OpenSSL 3.0.13 handshake crypto) |
-| **TLS 1.3 Handshake (full)** | 1,619 | 1,610 | 0.99× | 391.1 µs → 405.9 µs | Tie (OpenSSL 3.0.13 ECDSA/ECDHE crypto) |
-| **HTTP/2 Reverse Proxy (`h2proxy`)** | **42,854** | 36,439 | **0.85×** | **23.4 µs** → 26.0 µs | **NGINX leads** (+18% faster on H2→H1 proxy) |
+| **Static 1 KB (realistic, `access_log` on)** | 36,638 | **110,749** | **3.02×** | 27.3 µs → **9.0 µs** | Default realistic config |
+| **Static 1 KB (tuned, buffered `access_log`)** | 51,518 | **110,652** | **2.15×** | 19.4 µs → **9.0 µs** | Buffered `access_log` + `open_file_cache` |
+| **Many-URI static (4,096 files)** | 37,148 | **72,825** | **1.96×** | 26.9 µs → **13.7 µs** | Multi-URI routing across 4,096 files |
+| **HTTP/1.1 Pipelined (depth 16)** | 19,036 | **526,009** | **27.63×** | 23.2 µs → **1.9 µs** | 16-deep HTTP/1.1 pipelining |
+| **HTTP/2 Static (h2c, `h2load`)** | 29,857 | **345,417** | **11.57×** | 33.5 µs → **2.9 µs** | Multiplexed HTTP/2 |
+| **TLS 1.3 HTTP/2 (`h2load`)** | 32,746 | **302,378** | **9.23×** | 30.6 µs → **3.3 µs** | TLS 1.3 over HTTP/2 |
+| **TLS 1.3 HTTP/1.1 Keepalive** | 29,594 | **76,644** | **2.59×** | 33.7 µs → **13.2 µs** | Same OpenSSL `3.0.13` system library |
+| **HTTP Cache HIT (1 KB, `proxy_cache`)** | 35,397 | **83,199** | **2.35×** | 28.2 µs → **12.0 µs** | Lock-free shared-zone cache path |
+| **HTTP Cache HIT (100 KB, `proxy_cache`)** | 23,350 | **23,573** | **1.01×** | 35.8 µs → **30.7 µs** | Loopback bandwidth-bound; **14% less server CPU** |
+| **gRPC Unary Proxy (h2c)** | 11,901 | **19,269** | **1.62×** | 83.3 µs → **48.0 µs** | 30,000 unary calls × 5 rounds (0 errors for naati; 1 error for NGINX in round 5) |
+| **gRPC Unary Proxy (TLS 1.3)** | 11,127 | **16,727** | **1.50×** | 89.0 µs → **54.3 µs** | 30,000 unary calls × 5 rounds |
+| **Reverse Proxy (`proxy_pass` + keepalive)** | 38,683 | **40,552** | **1.05×** | 25.8 µs → **24.6 µs** | Upstream keepalive reuse |
+| **HTTP/2 Reverse Proxy (`h2proxy`)** | 37,681 | **38,472** | **1.02×** | 26.5 µs → **24.6 µs** | H2→H1 reverse proxy (up from `0.85×` in `v0.1.1`) |
+| **Reverse Proxy (`proxy_pass`, no keepalive)** | 14,198 | 14,197 | 1.00× | 70.2 µs → 70.0 µs | Tie (upstream TCP connect-bound) |
+| **`return 200 "hello"`** | 113,318 | **113,968** | 1.01× | 8.8 µs → **8.4 µs** | Client-bound (`wrk` on 1 core) |
+| **Static `Connection: close`** | 19,381 | 19,323 | 1.00× | 42.7 µs → **28.2 µs** | Tie on RPS (TCP teardown ceiling); **34% less server CPU** |
+| **TLS 1.3 Handshake (resumed)** | 2,630 | 2,645 | 1.01× | 380.9 µs → 379.0 µs | Tie (OpenSSL 3.0.13 handshake crypto) |
+| **TLS 1.3 Handshake (full)** | 1,544 | 1,548 | 1.00× | 419.9 µs → 432.4 µs | Tie (OpenSSL 3.0.13 ECDSA/ECDHE crypto) |
 
 ---
 
 ### Track 3: Max-Tuned NGINX Config + Tail Latency & Memory (1 & 2 Workers)
 
-Both Clang `-O3 -march=native -flto=thin` binaries running the **exact same max-tuned `nginx.conf`**: `access_log off`, `open_file_cache max=1000 inactive=60s`, `open_file_cache_valid 300s`, `sendfile on`, `tcp_nopush on`, `tcp_nodelay on`, `reuseport`, `multi_accept on`, `timer_resolution 1s`, `keepalive_requests 100000`. Measured with `wrk --latency` (5 interleaved rounds × 6 s, physical cores `0` vs `1` for 1w; `0–1` vs `2–3` for 2w) and worker RSS summed via `/proc/<pid>/status`.
+Both Clang `-O3 -march=native -flto=thin` binaries running the **exact same max-tuned `nginx.conf`**: `access_log off`, `open_file_cache max=1000 inactive=60s`, `open_file_cache_valid 300s`, `sendfile on`, `tcp_nopush on`, `tcp_nodelay on`, `reuseport`, `multi_accept on`, `timer_resolution 1s`, `keepalive_requests 100000`. Measured with `wrk -c100 --latency` (5 interleaved rounds × 6 s, physical cores `0` vs `1` for 1w; `0–1` vs `2–3` for 2w) and worker RSS summed via `/proc/<pid>/status`.
 
-| Workload | NGINX `1.30.8` RPS | `naati v0.1.1` RPS | Speedup | p50 (NGINX → naati) | p99 (NGINX → naati) | RSS (NGINX → naati) |
+| Workload | NGINX `1.30.8` RPS | `naati v0.1.11` RPS | Speedup | p50 (NGINX → naati) | p99 (NGINX → naati) | RSS (NGINX → naati) |
 |---|---:|---:|---:|---:|---:|---:|
-| **1 worker · Static 1 KB** | 80,597 | **128,441** | **1.59×** | 1.23 ms → **771 µs** | 1.29 ms → **812 µs** (−37%) | 30.8 MiB → 36.1 MiB |
-| **2 workers · Static 1 KB** | 162,056 | **257,354** | **1.59×** | 629 µs → **365 µs** | 657 µs → **405 µs** (−38%) | 61.3 MiB → 72.0 MiB |
-| **2 workers · Static 64 KB** | 76,868 | 75,873 | 0.99× | 591 µs → 656 µs | 37.58 ms → **1.32 ms** (**28.5× lower**) | 61.3 MiB → 71.9 MiB |
-| **2 workers · `return 200 "hello"`** | 263,038 | 263,069 | 1.00× | 178 µs → 180 µs | 376 µs → 375 µs | 61.4 MiB → **50.4 MiB** (−18%) |
-| **2 workers · Pipelined 16×** | 38,408 | **1,088,371** | **28.34×** | 22.77 ms → **1.12 ms** | 42.80 ms → —\* | 61.9 MiB → 69.8 MiB |
+| **1 worker · Static 1 KB** | 70,798 | **111,155** | **1.57×** | 1.40 ms → **436 µs** | 1.48 ms → **0.91 ms** (−39%) | 7.1 MiB → **6.4 MiB** (−10%) |
+| **2 workers · Static 1 KB** | 138,152 | **210,590** | **1.52×** | 710 µs → **228 µs** | 817 µs → **472 µs** (−42%) | 14.2 MiB → **12.6 MiB** (−11%) |
+| **2 workers · Static 64 KB** | **56,563** | 52,537 | 0.93× | **805 µs** → 960 µs | 38.33 ms → **1.93 ms** (**19.9× lower**) | 14.1 MiB → **12.7 MiB** (−10%) |
+| **2 workers · `return 200 "hello"`** | 215,289 | **215,918** | 1.00× | 224 µs → 226 µs | 463 µs → 463 µs | 14.2 MiB → **12.0 MiB** (−15%) |
+| **2 workers · Pipelined 16×** | 38,329 | **1,083,005** | **28.26×** | 22.71 ms → **1.05 ms** | 42.85 ms → n/a\* | 14.5 MiB → **12.4 MiB** (−14%) |
 
-*\*`wrk --latency` reports `0.00us` at p99 for Lua 16× pipelined scripts above 1M req/s due to `wrk`'s pipeline timestamping behavior; median latency (`p50`) was `1.12 ms` vs `22.77 ms`.*
+*\*`wrk --latency` reports `0.00us` at p99 for Lua 16× pipelined scripts above 1M req/s due to `wrk`'s pipeline timestamping behavior; median latency (`p50`) was `1.05 ms` vs `22.71 ms`.*
 
 Key observations from Track 3:
-- **`2w-hello` is client-saturated** on a 4-core host (`wrk` on cores `2–3` caps at ~263k req/s against both servers), while `naati` uses **18% less RSS** (`50.4 MiB` vs `61.4 MiB`).
-- **`2w-static64k` is bandwidth-saturated** (~4.9 GB/s loopback), yet `naati`'s `io_uring` path eliminates the `sendfile` tail spikes seen in NGINX (`1.32 ms` vs `37.58 ms` p99).
-- **1-worker → 2-worker scaling** is linear for both servers (`1.59×` advantage holds identically at 1w and 2w).
+- **Lower RSS across all 5 workloads:** `naati v0.1.11` uses **10% to 15% less worker RSS** than NGINX `1.30.8` across every 1-worker and 2-worker run (`6.4 MiB` vs `7.1 MiB` for 1w; `12.0–12.7 MiB` vs `14.1–14.5 MiB` for 2w).
+- **`2w-static64k` tail latency vs raw loopback throughput:** NGINX leads raw loopback throughput by 7.7% (`56.6k` vs `52.5k` req/s, ~3.7 GB/s vs ~3.4 GB/s), while `naati`'s `io_uring` path eliminates NGINX's `sendfile` tail spikes (`1.93 ms` vs `38.33 ms` p99, **19.9× lower**).
+- **`2w-hello` is client-saturated** on a 4-core host (`wrk` on cores `2–3` caps at ~215k req/s against both servers), while `naati` uses **15% less RSS** (`12.0 MiB` vs `14.2 MiB`).
+- **1-worker → 2-worker scaling** stays nearly linear (`1.57×` at 1w and `1.52×` at 2w on Static 1 KB, cutting p99 latency by 39% to 42%).
 
 ---
 
 ### Track 1: Matched GCC `13.3.0` `-O2` (Default Hardened Builds)
 
-Reference NGINX `1.30.8` (`tools/build-nginx-min.sh`, GCC `13.3.0 -O2`) vs default `make nginx` (`naati v0.1.1`, GCC `13.3.0 -O2`), 5 interleaved rounds × 6 s, physical core `0` vs `1`.
+Reference NGINX `1.30.8` (`tools/build-nginx-min.sh`, GCC `13.3.0 -O2`) vs default `make nginx` (`naati v0.1.11`, GCC `13.3.0 -O2`), 5 interleaved rounds × 6 s, physical core `0` vs `1`.
 
-| Workload | NGINX `1.30.8` (req/s) | `naati v0.1.1` (req/s) | Speedup |
+| Workload | NGINX `1.30.8` (req/s) | `naati v0.1.11` (req/s) | Speedup |
 |---|---:|---:|---:|
-| Static 1 KB (realistic, `access_log` on) | 40,933 | **120,600** | **2.95×** |
-| Static 1 KB (tuned, buffered `access_log`) | 52,516 | **116,970** | **2.23×** |
-| Many-URI static (4,096 files) | 41,563 | **77,614** | **1.87×** |
-| HTTP/1.1 Pipelined (depth 16) | 19,048 | **496,977** | **26.09×** |
-| HTTP/2 Static (h2c) | 34,246 | **328,170** | **9.58×** |
-| TLS 1.3 HTTP/2 (`h2load`) | 35,943 | **292,262** | **8.13×** |
-| TLS 1.3 HTTP/1.1 Keepalive | 32,914 | **92,727** | **2.82×** |
-| HTTP Cache HIT (1 KB) | 37,814 | **76,014** | **2.01×** |
-| HTTP Cache HIT (100 KB) | 27,491 | **28,972** | **1.05×** |
-| gRPC Unary Proxy (h2c) | 13,138 | **17,555** | **1.34×** |
-| gRPC Unary Proxy (TLS 1.3) | 12,106 | **17,341** | **1.43×** |
-| Reverse Proxy (`proxy_pass`, no keepalive) | 18,857 | **19,276** | **1.02×** |
-| Reverse Proxy (`proxy_pass` + keepalive) | 46,442 | 45,074 | 0.97× |
-| Static `Connection: close` | 22,281 | 22,332 | 1.00× |
-| TLS 1.3 Handshake (resumed / full) | 2,801 / 1,619 | 2,817 / 1,610 | 1.01× / 0.99× |
-| HTTP/2 Reverse Proxy (`h2proxy`) | **42,988** | 34,405 | **0.80×** |
+| Static 1 KB (realistic, `access_log` on) | 35,603 | **111,232** | **3.12×** |
+| Static 1 KB (tuned, buffered `access_log`) | 48,835 | **111,438** | **2.28×** |
+| Many-URI static (4,096 files) | 35,603 | **71,247** | **2.00×** |
+| HTTP/1.1 Pipelined (depth 16) | 19,034 | **478,682** | **25.15×** |
+| HTTP/2 Static (h2c) | 29,307 | **305,737** | **10.43×** |
+| TLS 1.3 HTTP/2 (`h2load`) | 32,100 | **272,970** | **8.50×** |
+| TLS 1.3 HTTP/1.1 Keepalive | 28,540 | **75,900** | **2.66×** |
+| HTTP Cache HIT (1 KB) | 34,392 | **73,453** | **2.14×** |
+| HTTP Cache HIT (100 KB) | 23,402 | **23,629** | **1.01×** |
+| gRPC Unary Proxy (h2c) | 11,906 | **18,912** | **1.59×** |
+| gRPC Unary Proxy (TLS 1.3) | 11,059 | **16,501** | **1.49×** |
+| Reverse Proxy (`proxy_pass` + keepalive) | 38,389 | **40,425** | **1.05×** |
+| HTTP/2 Reverse Proxy (`h2proxy`) | 36,716 | **39,614** | **1.08×** |
+| Reverse Proxy (`proxy_pass`, no keepalive) | 14,184 | 14,200 | 1.00× |
+| `return 200 "hello"` | 112,607 | **113,911** | 1.01× |
+| Static `Connection: close` | 19,445 | 19,340 | 0.99× |
+| TLS 1.3 Handshake (resumed / full) | 2,602 / 1,546 | 2,624 / 1,539 | 1.01× / 1.00× |
 
 ---
 

@@ -4,7 +4,7 @@ description: "High-level architecture of naati: master/worker supervision, Linux
 weight: 1
 ---
 
-**naati** (**66,321 lines** vs **226,994 lines** in NGINX 1.30.8) separates protocol, routing, caching, and supervision logic in [Goose](https://aardappel.github.io/goose/) from minimal OS and cryptography bindings:
+**naati** (**68,864 lines** vs **226,994 lines** in NGINX 1.30.8) separates protocol, routing, caching, and supervision logic in [Goose](https://aardappel.github.io/goose/) from minimal OS and cryptography bindings:
 
 ```mermaid
 flowchart LR
