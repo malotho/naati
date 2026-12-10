@@ -10,7 +10,7 @@ aliases:
 
 {{< cards >}}
   {{< card link="own-infrastructure" title="Own Infrastructure" subtitle="Dedicated bare-metal Linux benchmarks: matched NGINX 1.30.8 vs naati A/B suites and self-hosted harness runs." icon="server" >}}
-  {{< card link="third-party" title="Third-Party Benchmarks" subtitle="Official 64-core HttpArena Infrastructure results (#2 HTTP/1.1, #3 Overall) and Web Frameworks Benchmark status." icon="globe-alt" >}}
+  {{< card link="third-party" title="Third-Party Benchmarks" subtitle="Official 64-core HttpArena Infrastructure results (#2 Overall, #2 HTTP/1.1, #2 HTTP/3, #1 HTTP/3 Static, 12 medals, 100% HTTP/1.1/2/3 compliance) and Web Frameworks Benchmark status." icon="globe-alt" >}}
 {{< /cards >}}
 
 ## Fair Comparison Principles

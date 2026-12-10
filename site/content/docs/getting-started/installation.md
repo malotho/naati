@@ -8,7 +8,7 @@ weight: 2
 
 ## 1. Container Images (GHCR)
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) with OCI SBOM and SLSA build provenance (pin versioned tags such as `:0.1.10` or `:0.1.10-unprivileged` in production):
+Multi-arch images (`linux/amd64`, `linux/arm64`) with OCI SBOM and SLSA build provenance (pin versioned tags such as `:0.1.11` or `:0.1.11-unprivileged` in production):
 
 ```sh
 docker pull ghcr.io/malotho/naati:latest

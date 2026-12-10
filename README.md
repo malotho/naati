@@ -31,7 +31,7 @@
 
 </div>
 
-**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged — in **66,321 lines** (vs **226,994 lines** in NGINX 1.30.8, 71% fewer lines), continuously verified against the upstream NGINX test suite.
+**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged, in **68,864 lines** (vs **226,994 lines** in NGINX 1.30.8, 70% fewer lines), continuously verified against the upstream NGINX test suite.
 
 ## Why naati
 
@@ -39,54 +39,60 @@
   <tr>
     <td valign="top" width="33%">
       <h4>🔁 1-Line Drop-In Swap</h4>
-      Same <code>nginx.conf</code>, CLI, and signals — change one <code>FROM</code> line. Over 50% less RAM than NGINX, non-root K8s/OpenShift image, and built-in <code>brotli_static</code> (15–25% smaller assets than gzip, zero compression CPU, no third-party module).<br /><br />
+      Same <code>nginx.conf</code>, CLI, and signals: change one <code>FROM</code> line. Uses 6x-18x less RAM than NGINX under load, ships a non-root K8s/OpenShift image, and includes built-in <code>brotli_static</code> (15-25% smaller assets than gzip, zero compression CPU, no third-party module).<br /><br />
       <a href="https://malotho.github.io/naati/docs/getting-started/migrating-from-nginx/">Migration guide ↗</a>
     </td>
     <td valign="top" width="33%">
       <h4>🛡️ Memory-Safe, No Rewrite</h4>
-      HTTP/2, HTTP/3, TLS, parsing, caching, and config run in a memory-safe core — the code where NGINX's recent HTTP/2 and HTTP/3 memory-corruption CVEs were found. Keep your <code>nginx.conf</code>; no rebuild on a framework like Pingora.<br /><br />
+      HTTP/2, HTTP/3, TLS, parsing, caching, and config run in a memory-safe core, covering the parsers where NGINX's recent HTTP/2 and HTTP/3 memory-corruption CVEs were found. Keep your <code>nginx.conf</code>; no rebuild on a framework like Pingora.<br /><br />
       <a href="https://malotho.github.io/naati/docs/architecture/security-model/">Security model ↗</a>
     </td>
     <td valign="top" width="33%">
       <h4>⚡ High-Concurrency Edge</h4>
-      The only Infrastructure server on HttpArena holding <strong>1,000,000 concurrent TLS connections</strong> (sub-ms p99), <strong>+53%</strong> overall vs NGINX, resilient HTTP/2 upstream keepalive with no spurious <code>502</code>s, and native gRPC — built for streaming APIs, SSE, and gRPC gateways.<br /><br />
+      The only Infrastructure server on HttpArena holding <strong>1,000,000 concurrent TLS connections</strong> (131 us p99), <strong>#2 Overall Infrastructure</strong> (<strong>+65.6%</strong> vs NGINX, winning all 11 shared profiles), <strong>100%</strong> HTTP/1.1/2/3 spec compliance, resilient HTTP/2 upstream keepalive, and native gRPC.<br /><br />
       <a href="https://http-arena.com/frameworks/naati/">Live results ↗</a>
     </td>
   </tr>
 </table>
 
-## Performance — HttpArena (64-Core Infrastructure)
+## Performance: HttpArena (64-Core Infrastructure)
 
-Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/naati/)** on a 64-core AMD Threadripper PRO 3995WX. The three HttpArena badges above auto-update live from `http-arena.com`; highlights below reflect the 2026-12-03 snapshot of naati v0.1.4 ([live Infrastructure board](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0)).
+Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/naati/)** on a 64-core AMD Threadripper PRO 3995WX. The three HttpArena badges above auto-update live from `http-arena.com`; highlights below reflect the `2026-12-10` snapshot of `naati v0.1.8` ([live Infrastructure board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0)).
 
 ### Head-to-Head vs. NGINX
 
 | Benchmark | naati vs. NGINX | Live on HttpArena |
 |---|---|---|
-| **Overall Composite** | **+53%** · wins **8 of 9** scored profiles | [Overall Board ↗](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) |
-| **HTTP/1.1 & TLS** | **+47%** composite · **>50% less RAM** · **1.29–1.37×** TLS | [HTTP/1.1 Board ↗](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) |
-| **Pipelined** | **10.7×** throughput (**🥇 #1 Infrastructure**, 43M req/s) | [Pipelined Board ↗](https://http-arena.com/board/pipelined/#type=infrastructure&tuned=0) |
-| **HTTP/2** | **+70%** composite (**3.8×** Baseline; NGINX leads Static at 0.76×) | [HTTP/2 Board ↗](https://http-arena.com/board/http2/#rescale=1&type=infrastructure&tuned=0) |
-| **HTTP/3 (QUIC)** | **+62%** composite (**2.0×** Static · **1.36×** Baseline) | [HTTP/3 Board ↗](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0) |
+| **Overall Composite** | **#2 Overall** (`7,820` vs `4,723`, **+65.6%**) · wins **11 of 11** shared profiles (**2.25×** with memory efficiency) | [Overall Board ↗](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) |
+| **HTTP/1.1 & TLS** | **+35.7%** composite (`4,340` vs `3,198`) · **6×–18× less RAM** (`197–586 MiB` vs `3.5–3.8 GiB`) · **1.26×** Static TLS | [HTTP/1.1 Board ↗](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) |
+| **Pipelined** | **6.25×** throughput (`25.23M` vs `4.04M` req/s, **10.4×** lower p99) | [Pipelined Board ↗](https://http-arena.com/board/pipelined/#type=infrastructure&tuned=0) |
+| **HTTP/2** | **+156.8%** composite (**4.35×** Baseline, **16×** lower p99 · **1.79×** Static, **8×** lower p99 · **#1** with memory efficiency) | [HTTP/2 Board ↗](https://http-arena.com/board/http2/#rescale=1&type=infrastructure&tuned=0) |
+| **HTTP/3 (QUIC)** | **+105.6%** composite (**3.35×** Static, **🥇 #1 of all 43 H/3 entries** · **1.36×** Baseline · **#1** with memory efficiency) | [HTTP/3 Board ↗](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0) |
 
-### 8 Official HttpArena Achievements — 🥇 1 Gold · 🥈 3 Silver · 🥉 4 Bronze
+### 12 Official HttpArena Achievements: 🥇 1 Gold · 🥈 5 Silver · 🥉 6 Bronze
 
 <table align="center">
   <tr>
-    <td align="center" width="220"><a href="https://http-arena.com/board/pipelined/#type=infrastructure&amp;tuned=0"><strong>🥇 Pipelined</strong></a><br /><sub>#1 of 10 · Connection</sub></td>
+    <td align="center" width="220"><a href="https://http-arena.com/board/static-h3/#type=infrastructure&amp;tuned=0"><strong>🥇 HTTP/3 Static</strong></a><br /><sub>#1 of 7 · #1 of 43 overall</sub></td>
     <td align="center" width="220"><a href="https://http-arena.com/#type=infrastructure&amp;tuned=0"><strong>🥈 HTTP/1.1</strong></a><br /><sub>#2 of 10 · Composite</sub></td>
+    <td align="center" width="220"><a href="https://http-arena.com/board/http3/#type=infrastructure&amp;tuned=0"><strong>🥈 HTTP/3</strong></a><br /><sub>#2 of 7 · Composite</sub></td>
     <td align="center" width="220"><a href="https://http-arena.com/board/baseline/#type=infrastructure&amp;tuned=0"><strong>🥈 Baseline</strong></a><br /><sub>#2 of 10 · Connection</sub></td>
-    <td align="center" width="220"><a href="https://http-arena.com/board/json-tls/#type=infrastructure&amp;tuned=0"><strong>🥈 JSON TLS</strong></a><br /><sub>#2 of 8 · Workload</sub></td>
   </tr>
   <tr>
-    <td align="center" width="220"><a href="https://http-arena.com/board/http3/#type=infrastructure&amp;tuned=0"><strong>🥉 HTTP/3</strong></a><br /><sub>#3 of 7 · Composite</sub></td>
-    <td align="center" width="220"><a href="https://http-arena.com/board/short-lived/#type=infrastructure&amp;tuned=0"><strong>🥉 Short-lived</strong></a><br /><sub>#3 of 10 · Connection</sub></td>
+    <td align="center" width="220"><a href="https://http-arena.com/board/pipelined/#type=infrastructure&amp;tuned=0"><strong>🥈 Pipelined</strong></a><br /><sub>#2 of 10 · Connection</sub></td>
+    <td align="center" width="220"><a href="https://http-arena.com/board/short-lived/#type=infrastructure&amp;tuned=0"><strong>🥈 Short-lived</strong></a><br /><sub>#2 of 10 · Connection</sub></td>
+    <td align="center" width="220"><a href="https://http-arena.com/board/http2/#type=infrastructure&amp;tuned=0"><strong>🥉 HTTP/2</strong></a><br /><sub>#3 of 9 · Composite</sub></td>
+    <td align="center" width="220"><a href="https://http-arena.com/board/baseline-h2/#type=infrastructure&amp;tuned=0"><strong>🥉 Baseline H/2</strong></a><br /><sub>#3 of 9 · HTTP/2</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="220"><a href="https://http-arena.com/board/static-h2/#type=infrastructure&amp;tuned=0"><strong>🥉 Static H/2</strong></a><br /><sub>#3 of 9 · HTTP/2</sub></td>
     <td align="center" width="220"><a href="https://http-arena.com/board/baseline-h3/#type=infrastructure&amp;tuned=0"><strong>🥉 Baseline H/3</strong></a><br /><sub>#3 of 7 · HTTP/3</sub></td>
+    <td align="center" width="220"><a href="https://http-arena.com/board/json-tls/#type=infrastructure&amp;tuned=0"><strong>🥉 JSON TLS</strong></a><br /><sub>#3 of 8 · Workload</sub></td>
     <td align="center" width="220"><a href="https://http-arena.com/board/static-tls/#type=infrastructure&amp;tuned=0"><strong>🥉 Static TLS</strong></a><br /><sub>#3 of 8 · Workload</sub></td>
   </tr>
 </table>
 
-> **Also on HttpArena:** Unary gRPC at ~6.5M req/s ([gRPC board ↗](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)) and **96.9% HTTP/1.1 compliance**. Explore live numbers on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.
+> **Also on HttpArena:** **100% protocol compliance** across HTTP/1.1 (`159/159`), HTTP/2 (`146/146`), and HTTP/3 (`85/85`), Unary gRPC at **6.99M req/s** (`6.78M` TLS; [gRPC board ↗](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)), and WebSocket Echo Pipelined at **70.6M req/s**. Explore live numbers on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.
 
 ## Drop-In Quickstart
 
@@ -107,7 +113,7 @@ docker run --rm -p 8080:80 \
 See [**malotho/naati-examples**](https://github.com/malotho/naati-examples) for runnable real-world 1-line migrations (WordPress + PHP-FPM + MariaDB, Node.js + Redis load balancer, and React SPA) with unmodified upstream `nginx.conf` files.
 
 > [!TIP]
-> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.10`, `:0.1.10-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
+> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.11`, `:0.1.11-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
 
 ## Supported Features
 

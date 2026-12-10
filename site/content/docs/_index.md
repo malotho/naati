@@ -10,9 +10,9 @@ It runs your existing NGINX 1.x configurations (`nginx.conf`), CLI flags (`-t`, 
 
 ## Why naati
 
-- **1-line drop-in swap:** Same `nginx.conf`, CLI, and signals — change one `FROM` line (`ghcr.io/malotho/naati:0.1.10-unprivileged`). Built-in `brotli_static`, over 50% less RAM than NGINX, and a non-root image for strict Kubernetes and OpenShift. See [Migrating from NGINX]({{< relref "/docs/getting-started/migrating-from-nginx" >}}).
+- **1-line drop-in swap:** Same `nginx.conf`, CLI, and signals: change one `FROM` line (`ghcr.io/malotho/naati:0.1.11-unprivileged`). Built-in `brotli_static`, 6x-18x less RAM than NGINX under load, and a non-root image for strict Kubernetes and OpenShift. See [Migrating from NGINX]({{< relref "/docs/getting-started/migrating-from-nginx" >}}).
 - **Memory-safe, no rewrite:** HTTP/2, HTTP/3, TLS, request parsing, caching, and config handling run in a memory-safe core. Keep your `nginx.conf` instead of rebuilding on a new proxy framework like Pingora. See the [Security Model]({{< relref "/docs/architecture/security-model" >}}).
-- **High-concurrency edge:** The only Infrastructure server on HttpArena holding 1,000,000 concurrent TLS connections, +53% overall vs NGINX, resilient HTTP/2 upstream keepalive, and native gRPC. See [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
+- **High-concurrency edge:** Only Infrastructure server on HttpArena holding 1,000,000 concurrent TLS connections, #2 Overall (+65.6% vs NGINX, winning all 11 shared profiles), 100% HTTP/1.1/2/3 spec compliance, resilient HTTP/2 upstream keepalive, and native gRPC. See [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
 
 ## Start Here
 

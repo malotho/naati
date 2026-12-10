@@ -7,7 +7,7 @@ weight: 1
 All results on this page were executed on **dedicated bare-metal Linux servers** (no hypervisor, no shared vCPUs) with full hardware specs, compiler flags, and reproduction commands documented alongside every table.
 
 {{< callout type="info" >}}
-These measurements are self-hosted bare-metal benchmarks. For independent external leaderboards run by third-party maintainers, see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
+These measurements are archived self-hosted bare-metal benchmarks from the `naati v0.1.1` baseline (prior to `open_file_cache`, HTTP/2, HTTP/3 UDP GSO, and dual-stack IPv6 updates) pending a fresh `v0.1.11` bare-metal rerun. For the latest `2026-12-10` independent 64-core HttpArena standings (`#2 Overall Infrastructure`, 12 medals, 100% HTTP/1.1/2/3 compliance), see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
 {{< /callout >}}
 
 ---
