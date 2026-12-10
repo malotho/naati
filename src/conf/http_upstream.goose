@@ -9,6 +9,7 @@ import core.sys;
 import http.hsys;
 import conf.parse;
 import conf.values;
+import conf.inet;
 import conf.http_conf;
 import conf.http_compile;
 import conf.http_cache;
@@ -24,7 +25,7 @@ let UB_RANDOM = 4;
 // One address of a server line (a peer). Runtime fields change in each worker independently, as NGINX's
 // upstreams without a shared zone.
 struct UpPeer {
-    addr: u32 = 0, port: i64 = 0, unix: HStr = HStr {},
+    fam: i64 = 0, addr: u32 = 0, a6: u8[16] = [0; 16], port: i64 = 0, unix: HStr = HStr {},
     name: HStr = HStr {},          // "127.0.0.1:8081" / "unix:/path": $upstream_addr
     server: HStr = HStr {},        // the server line's address as written (hash consistent points)
     weight: i64 = 1, max_fails: i64 = 1, fail_timeout: i64 = 10, max_conns: i64 = 0,
@@ -442,7 +443,7 @@ fn up_copy_list(start: i64&, n: i64&) {
 }
 
 // ---- resolver (ngx_resolver_create): one resolver per directive, each with its own name servers and cache ----
-struct RsSrv { addr: u32 = 0, port: i64 = 53, conf: i64 = -1 }
+struct RsSrv { fam: i64 = 4, addr: u32 = 0, a6: u8[16] = [0; 16], port: i64 = 53, conf: i64 = -1 }
 struct RsConf { srv_start: i64 = 0, srv_n: i64 = 0, valid: i64 = 0, ipv4: bool = true, ipv6: bool = true }
 var rs_confs: RsConf[>..<] = [];
 var rs_srvs: RsSrv[>..<] = [];
@@ -470,9 +471,24 @@ fn up_resolver(n: i64, out: i64&) -> bool {
             if u.err.len == 0 { u.err.append("invalid host"); }
             return hc_fail(n, str(u.err, " in resolver \"", a, "\""));
         }
-        var addr, ok = hc_inet_addr(hs(u.host));
-        if !ok && hio_resolve4(hs(u.host), addr) != 0 { return hc_fail(n, str("host not found in resolver \"", a, "\"")); }
-        rs_srvs.push(RsSrv { addr: addr, port: if u.no_port { 53 } else { u.port }, conf: ci });
+        let port = if u.no_port { 53 } else { u.port };
+        if u.fam == 6 {
+            rs_srvs.push(RsSrv { fam: 6, a6: u.a6, port: port, conf: ci });
+        } else if u.fam == 4 {
+            rs_srvs.push(RsSrv { fam: 4, addr: u.addr, port: port, conf: ci });
+        } else {
+            var raw: u8[>..] = [];
+            let cnt = uio_resolve_all(hs(u.host), raw) as i64;
+            if cnt <= 0 || raw.len < cnt * 24 { return hc_fail(n, str("host not found in resolver \"", a, "\"")); }
+            let before = rs_srvs.len;
+            for k in cnt {
+                var ga = GAddr {};
+                if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+                if ga.fam == 4 { rs_srvs.push(RsSrv { fam: 4, addr: ga.v4, port: port, conf: ci }); }
+                else if ga.fam == 6 { rs_srvs.push(RsSrv { fam: 6, a6: ga.v6, port: port, conf: ci }); }
+            }
+            if rs_srvs.len == before { return hc_fail(n, str("host not found in resolver \"", a, "\"")); }
+        }
     }
     r.srv_n = rs_srvs.len - r.srv_start;
     if !r.ipv4 && !r.ipv6 { return hc_fail(n, "\"ipv4\" and \"ipv6\" cannot both be \"off\""); }
@@ -485,47 +501,25 @@ fn up_resolver(n: i64, out: i64&) -> bool {
 // ---- ngx_parse_url (no resolving): host, port, uri part ----
 struct UpUrl {
     host: HStr = HStr {}, port: i64 = 0, no_port: bool = true, port_text: HStr = HStr {}, uri: HStr = HStr {},
-    unix: bool = false, err: u8[..64] = [],
+    unix: bool = false, fam: i64 = 0, addr: u32 = 0, a6: u8[16] = [0; 16], err: u8[..64] = [],
 }
 
 fn up_parse_url(s: const u8[:], uri_part: bool, u: UpUrl&) -> bool {
-    if s.len >= 5 && up_ieq(s[..5], "unix:") {
-        u.unix = true;
-        var path = s[5..];
-        if uri_part {
-            let c = position(path, ':');
-            if c >= 0 { u.uri = hs_add(path[c + 1..]); path = path[..c]; }
-        }
-        if path.len == 0 { u.err.append("no path in the unix domain socket"); return false; }
-        u.host = hs_add(path);
-        return true;
+    u = UpUrl {};
+    var iu = InUrl {};
+    if !in_parse_url(s, uri_part, iu) {
+        u.err.append(iu.err[..]);
+        return false;
     }
-    if s.len > 0 && s[0] == '[' { u.err.append("IPv6 is not supported"); return false; }
-    var end = s.len;
-    var last = s.len;
-    let slash = position(s, '/');
-    let q = position(s, '?');
-    if slash >= 0 && (q < 0 || slash < q) { last = slash; }
-    else if q >= 0 { last = q; }
-    if last < s.len {
-        if !uri_part { u.err.append("invalid host"); return false; }
-        u.uri = hs_add(s[last..]);
-        end = last;
-    }
-    let hp = s[..end];
-    let colon = position(hp, ':');
-    var host = hp;
-    if colon >= 0 {
-        let pt = hp[colon + 1..];
-        let p = ngx_atoi(pt);
-        if p < 1 || p > 65535 { u.err.append("invalid port"); return false; }
-        u.port = p;
-        u.no_port = false;
-        u.port_text = hs_add(pt);
-        host = hp[..colon];
-    }
-    if host.len == 0 { u.err.append("no host"); return false; }
-    u.host = hs_add(host);
+    u.fam = iu.fam;
+    u.unix = iu.fam == 1;
+    u.addr = iu.v4;
+    u.a6 = iu.v6;
+    u.port = iu.port;
+    u.no_port = iu.no_port;
+    u.host = hs_add(s[iu.h_start..iu.h_end]);
+    if !iu.no_port { u.port_text = hs_add(s[iu.p_start..iu.p_end]); }
+    if iu.u_end > iu.u_start { u.uri = hs_add(s[iu.u_start..iu.u_end]); }
     return true;
 }
 
@@ -714,15 +708,14 @@ fn up_server(n: i64, ub: i64) -> bool {
     if !up_parse_url(hs(s.url), false, u) { return hc_fail(n, str(u.err, " in upstream \"", hs(s.url), "\"")); }
     if s.service.len > 0 {
         if !u.no_port { return hc_fail(n, str("service upstream \"", hs(s.url), "\" may not have port")); }
-        let _a, lit = hc_inet_addr(hs(u.host));
-        if lit || u.unix { return hc_fail(n, str("service upstream \"", hs(s.url), "\" requires domain name")); }
+        if u.fam != 0 { return hc_fail(n, str("service upstream \"", hs(s.url), "\" requires domain name")); }
     }
     up_srvs.push(s);
     up_blocks[ub].srv_n++;
     return true;
 }
 
-// Peers of one address text ("host:port", "unix:path"); false with hc_err set when the host is not found.
+// Peers of one address text ("host:port", "[::1]:port", "unix:path"); false with hc_err set when the host is not found.
 fn up_add_peers(n: i64, url: const u8[:], s: UpSrv, cnt: i64&) -> bool {
     var u = UpUrl {};
     if !up_parse_url(url, false, u) { return hc_fail(n, str(u.err, " in upstream \"", url, "\"")); }
@@ -731,6 +724,7 @@ fn up_add_peers(n: i64, url: const u8[:], s: UpSrv, cnt: i64&) -> bool {
     p.max_conns = s.max_conns; p.down = s.down; p.drain = s.drain;
     p.server = hs_add(url);
     if u.unix {
+        p.fam = 1;
         p.unix = u.host;
         p.name = hs_add(str("unix:", hs(u.host)));
         up_sid(p, hs(p.name), hs(s.route));
@@ -739,20 +733,53 @@ fn up_add_peers(n: i64, url: const u8[:], s: UpSrv, cnt: i64&) -> bool {
         return true;
     }
     let port = if u.no_port { 80 } else { u.port };
-    var addr: u32 = 0;
-    let a, ok = hc_inet_addr(hs(u.host));
-    if ok { addr = a; }
-    else if hio_resolve4(hs(u.host), addr) != 0 {
+    if u.fam == 6 {
+        p.fam = 6;
+        p.a6 = u.a6;
+        p.port = port;
+        var t: u8[>..] = [];
+        in_ntop_port(t, 6, 0, u.a6, port);
+        p.name = hs_add(t);
+        up_sid(p, t, hs(s.route));
+        up_peers.push(p);
+        cnt++;
+        return true;
+    }
+    if u.fam == 4 {
+        p.fam = 4;
+        p.addr = u.addr;
+        p.port = port;
+        var t: u8[>..] = [];
+        in_ntop_port(t, 4, u.addr, p.a6, port);
+        p.name = hs_add(t);
+        up_sid(p, t, hs(s.route));
+        up_peers.push(p);
+        cnt++;
+        return true;
+    }
+    var raw: u8[>..] = [];
+    let naddr = uio_resolve_all(hs(u.host), raw) as i64;
+    if naddr <= 0 || raw.len < naddr * 24 {
         return hc_fail(n, str("host not found in upstream \"", url, "\""));
     }
-    p.addr = addr;
-    p.port = port;
-    var t: u8[>..] = [];
-    hc_addr_text(t, addr, port);
-    p.name = hs_add(t);
-    up_sid(p, t, hs(s.route));
-    up_peers.push(p);
-    cnt++;
+    let before = cnt;
+    for k in naddr {
+        var ga = GAddr {};
+        if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+        if ga.fam != 4 && ga.fam != 6 { continue; }
+        var pk = p;
+        pk.fam = ga.fam;
+        pk.addr = ga.v4;
+        pk.a6 = ga.v6;
+        pk.port = port;
+        var t: u8[>..] = [];
+        in_ntop_port(t, ga.fam, ga.v4, ga.v6, port);
+        pk.name = hs_add(t);
+        up_sid(pk, t, hs(s.route));
+        up_peers.push(pk);
+        cnt++;
+    }
+    if cnt == before { return hc_fail(n, str("host not found in upstream \"", url, "\"")); }
     return true;
 }
 
@@ -781,9 +808,7 @@ fn up_finish_from(base: i64, stream: bool) -> bool {
                 let s = up_srvs[b.srv_start + k];
                 if !s.resolve { continue; }
                 var u = UpUrl {};
-                up_parse_url(hs(s.url), false, u);
-                let _a, lit = hc_inet_addr(hs(u.host));
-                if lit || u.unix { continue; }
+                if !up_parse_url(hs(s.url), false, u) || u.fam != 0 { continue; }
                 resolve = true;
                 up_hosts.push(UpHost { ub: bi, backup: s.backup, name: u.host, service: s.service,
                                        port: if u.no_port { 80 } else { u.port }, server: s.url, weight: s.weight,
@@ -962,8 +987,9 @@ fn up_hash_sig(bi: i64) -> u32 {
         let w: u8[16] = [(p.server.off & 255) as u8, ((p.server.off >> 8) & 255) as u8, ((p.server.off >> 16) & 255) as u8, ((p.server.off >> 24) & 255) as u8,
                          (p.server.len & 255) as u8, ((p.server.len >> 8) & 255) as u8, (p.weight & 255) as u8, ((p.weight >> 8) & 255) as u8,
                          (p.addr & 255) as u8, ((p.addr >> 8) & 255) as u8, ((p.addr >> 16) & 255) as u8, ((p.addr >> 24) & 255) as u8,
-                         (p.port & 255) as u8, ((p.port >> 8) & 255) as u8, (k & 255) as u8, 1];
+                         (p.port & 255) as u8, ((p.port >> 8) & 255) as u8, (k & 255) as u8, (p.fam & 255) as u8];
         h = up_crc32_update(h, w);
+        if p.fam == 6 { h = up_crc32_update(h, p.a6); }
     }
     return h;
 }
@@ -1503,9 +1529,8 @@ fn mc_apply(n: i64, level: i64, li: i64) -> bool {
 fn up_srv_is_host(s: UpSrv) -> bool {
     if !s.resolve { return false; }
     var u = UpUrl {};
-    up_parse_url(hs(s.url), false, u);
-    let _a, lit = hc_inet_addr(hs(u.host));
-    return !lit && !u.unix;
+    if !up_parse_url(hs(s.url), false, u) { return false; }
+    return u.fam == 0;
 }
 
 // ngx_http_upstream_init_round_robin_sid: the route, or the MD5 of the peer's name in hex

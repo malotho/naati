@@ -88,6 +88,7 @@ static void gs_addr_out(struct sockaddr_storage *ss, unsigned char *o) {
     if (ss->ss_family == AF_INET6) {
         struct sockaddr_in6 *a = (struct sockaddr_in6 *)ss;
         o[0] = 6; o[2] = ntohs(a->sin6_port) >> 8; o[3] = ntohs(a->sin6_port) & 255; memcpy(o + 4, &a->sin6_addr, 16);
+        memcpy(o + 20, &a->sin6_scope_id, 4);
     } else if (ss->ss_family == AF_INET) {
         struct sockaddr_in *a = (struct sockaddr_in *)ss;
         o[0] = 4; o[2] = ntohs(a->sin_port) >> 8; o[3] = ntohs(a->sin_port) & 255; memcpy(o + 4, &a->sin_addr, 4);
@@ -95,14 +96,16 @@ static void gs_addr_out(struct sockaddr_storage *ss, unsigned char *o) {
         o[0] = 1;
     }
 }
-gs_i32 hio_listen6(sl_u8 addr16, gs_i32 port, gs_i32 backlog, gs_i32 *stage) {
+gs_i32 hio_listen6_ex(sl_u8 addr16, gs_i32 port, gs_i32 backlog, gs_i32 reuseport, gs_i32 ipv6only, gs_i32 *stage) {
     *stage = 1;
     if (addr16.len != 16) return -EINVAL;
     int fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return -errno;
     int one = 1;
+    int v6o = ipv6only ? 1 : 0;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+    if (reuseport) setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6o, sizeof v6o);
     struct sockaddr_in6 a; memset(&a, 0, sizeof a);
     a.sin6_family = AF_INET6; a.sin6_port = htons((uint16_t)port);
     memcpy(&a.sin6_addr, addr16.data, 16);
@@ -111,6 +114,9 @@ gs_i32 hio_listen6(sl_u8 addr16, gs_i32 port, gs_i32 backlog, gs_i32 *stage) {
     *stage = 3;
     if (listen(fd, backlog) < 0) { int e = errno; close(fd); return -e; }
     return fd;
+}
+gs_i32 hio_listen6(sl_u8 addr16, gs_i32 port, gs_i32 backlog, gs_i32 *stage) {
+    return hio_listen6_ex(addr16, port, backlog, 0, 1, stage);
 }
 gs_i32 hio_listen_unix(sl_u8 path, gs_i32 backlog, gs_i32 *stage) {
     *stage = 1;

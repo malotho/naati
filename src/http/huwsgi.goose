@@ -17,6 +17,7 @@ import http.hout;
 import http.hproxy;
 import http.hfastcgi;
 import http.hproxy2;
+import conf.inet;
 import conf.http_conf;
 import conf.http_upstream;
 import conf.http_cgi;
@@ -56,15 +57,16 @@ fn cg_eval(r: Req&, u: UpCtx&) -> i64 {
         if url.len > 8 && up_ieq(url[..8], "uwsgi://") { add = 8; }
         else if url.len > 9 && up_ieq(url[..9], "suwsgi://") { add = 9; u.ssl_on = true; }
     }
-    var u2 = UpUrl {};
-    if !up_parse_url(url[add..], false, u2) {
-        hl_req_error(r, 4, -1, str(u2.err, " in upstream \"", url[add..], "\""));
+    let rest = url[add..];
+    var iu = InUrl {};
+    if !in_parse_url(rest, false, iu) {
+        hl_req_error(r, 4, -1, str(iu.err, " in upstream \"", rest, "\""));
         return 500;
     }
-    u.res_unix = u2.unix;
-    u.res_host = rq_add(r, hs(u2.host));
-    u.res_no_port = u2.no_port;
-    u.res_port = if u2.no_port { 0 } else { u2.port };
+    u.res_unix = iu.fam == 1;
+    u.res_host = rq_add(r, rest[iu.h_start..iu.h_end]);
+    u.res_no_port = iu.no_port;
+    u.res_port = if iu.no_port { 0 } else { iu.port };
     return 0;
 }
 

@@ -92,8 +92,8 @@ struct MSess {
     live: bool = false, gen: u32 = 0, idx: i64 = 0,
     fd: i32 = -1, ufd: i32 = -1,
     srv: i64 = 0, ls: i64 = 0, number: i64 = 0, proto: i64 = 0,
-    pfam: i64 = 4, peer: u32 = 0, peer_port: i64 = 0, addr: u8[..64] = [],
-    laddr: u32 = 0, lport: i64 = 0,
+    pfam: i64 = 4, peer: u32 = 0, peer6: u8[16] = [0; 16], peer_port: i64 = 0, addr: u8[..64] = [],
+    lfam: i64 = 0, laddr: u32 = 0, laddr6: u8[16] = [0; 16], lport: i64 = 0,
     rh: i64 = 0, wh: i64 = 0, urh: i64 = 0, uwh: i64 = 0,
     rready: bool = false, urready: bool = false, c_eof: bool = false, u_eof: bool = false,
     tm: i64[4] = [0; 4],                                  // timers: client read, client write, upstream read, upstream write
@@ -771,11 +771,12 @@ fn ml_ah_request(s: MSess&) {
     s.rq_len = t.len;
 }
 
-// A non-blocking connection to addr:port registered for upstream events: 0 connected, 1 in progress, -1 failed.
-fn ml_connect(s: MSess&, addr: u32, port: i64) -> i64 {
-    let fd = uio_socket(0);
-    if fd < 0 { return -1; }
-    let rc = uio_connect4(fd, addr, port as i32);
+// A non-blocking connection to addr:port (IPv4 or IPv6) registered for upstream events: 0 connected, 1 in progress, -1 failed.
+fn ml_connect(s: MSess&, fam: i64, addr: u32, addr6: u8[16], port: i64) -> i64 {
+    if fam != 4 && fam != 6 { return -1; }
+    let fd = if fam == 6 { uio_socket6() } else { uio_socket(0) };
+    if fd < 0 { ml_log(s, 2, -(fd as i64), "socket() failed"); return -1; }
+    let rc = if fam == 6 { uio_connect6(fd, addr6, port as i32) } else { uio_connect4(fd, addr, port as i32) };
     if rc != 0 && -rc != 115 {
         ml_log(s, 4, -(rc as i64), "connect() failed");
         io_close(fd);
@@ -818,7 +819,7 @@ fn ml_ah_init(s: MSess&) {
     let S .= ml_srvs[s.srv];
     s.action = A_HTTP;
     ml_ah_request(s);
-    let rc = ml_connect(s, S.ah_addr, S.ah_port);
+    let rc = ml_connect(s, S.ah_fam, S.ah_addr, S.ah_addr6, S.ah_port);
     if rc < 0 { ml_ise(s); return; }
     s.ob_len = 0;
     s.rh = RH_BLOCK;
@@ -1025,22 +1026,22 @@ fn ml_ah_headers(s: MSess&) {
             let p = ms_get(s, s.ah_port);
             pt.append(p[..if p.len > 16 { 16 } else { p.len }]);
         }
-        let addr = in_addr(at);
-        if addr == 0xffffffff {
+        var ga = GAddr {};
+        if s.ah_addr.len > 64 || !in_parse_addr(at, ga) {
             ml_log(s, 4, -1, str("auth http server ", hs(S.ah_name), " sent invalid server address:\"", at, "\""));
             ml_ise(s);
             return;
         }
-        let port = ngx_atoi(pt);
+        let port = if s.ah_port.len > 16 { -1 } else { ngx_atoi(pt) };
         if port < 1 || port > 65535 {
             ml_log(s, 4, -1, str("auth http server ", hs(S.ah_name), " sent invalid server port:\"", pt, "\""));
             ml_ise(s);
             return;
         }
-        var nm: u8[>..<] = [];
-        format(nm, at, ":", pt);
+        var nm: u8[>..] = [];
+        in_ntop_port(nm, ga.fam, ga.v4, ga.v6, port);
         s.upname = ms_put(s, nm);
-        ml_proxy_init(s, addr, port);
+        ml_proxy_init(s, ga.fam, ga.v4, ga.v6, port);
         return;
     }
 }
@@ -1447,13 +1448,17 @@ fn ml_init_session(s: MSess&) {
         return;
     }
     if S.rs < 0 { s.host = 1; ml_smtp_greeting(s); return; }
-    if s.pfam != 4 { s.host = 2; ml_smtp_greeting(s); return; }
+    if s.pfam != 4 && s.pfam != 6 { s.host = 2; ml_smtp_greeting(s); return; }
     // ngx_mail_smtp_init_session: the greeting waits for the client address and name
     s.action = A_RESOLVE_ADDR;
     s.rh = RH_BLOCK;
     s.wh = WH_BLOCK;
     rs_ep = ml_ep;
-    let ci = rs_ctx_new_addr(S.rs, s.peer, S.rs_timeout, RS_OWNER_MAIL + s.idx, s.gen);
+    let ci = if s.pfam == 6 {
+        rs_ctx_new_addr6(S.rs, s.peer6, S.rs_timeout, RS_OWNER_MAIL + s.idx, s.gen)
+    } else {
+        rs_ctx_new_addr(S.rs, s.peer, S.rs_timeout, RS_OWNER_MAIL + s.idx, s.gen)
+    };
     s.rs_ctx = ci;
     s.rs_name = false;
     if !rs_resolve_addr(ci) { ml_close(s); return; }
@@ -1518,7 +1523,18 @@ fn ml_rs_name_done(s: MSess&, ci: i64) {
         var n: i64 = 0;
         rs_take_results(ci, off, n);
         var found = false;
-        for k in n { let a = rs_res_get(off + k); if !a.is6 && a.a4 == s.peer { found = true; } }
+        for k in n {
+            let a = rs_res_get(off + k);
+            if s.pfam == 6 {
+                if a.is6 {
+                    var a6: u8[16] = [0; 16];
+                    rs_addr_v6(a, a6);
+                    if a6 == s.peer6 { found = true; }
+                }
+            } else if !a.is6 && a.a4 == s.peer {
+                found = true;
+            }
+        }
         rs_free_results(off, n);
         if !found { s.host = 1; }
     }
@@ -1637,7 +1653,12 @@ fn ml_realip(s: MSess&) {
     for k in S.rip_n {
         let c .= ml_cidrs[S.rip_start + k];
         if c.fam == 1 && s.pfam == 1 { hit = true; }
-        if c.fam == 4 && s.pfam == 4 && (s.peer & c.mask) == c.addr { hit = true; }
+        else if c.fam == 4 && s.pfam == 4 && (s.peer & c.mask) == c.addr { hit = true; }
+        else if c.fam == 6 && s.pfam == 6 {
+            var eq = true;
+            for b in 16 { if (s.peer6[b] & c.m6[b]) != c.a6[b] { eq = false; break; } }
+            if eq { hit = true; }
+        }
     }
     if !hit { return; }
     var src: u8[..64] = [];
@@ -1645,14 +1666,14 @@ fn ml_realip(s: MSess&) {
         let t = ms_get(s, s.pp_src);
         src.append(t[..if t.len > 64 { 64 } else { t.len }]);
     }
-    let a = in_addr(src);
-    var a6: u8[16] = [0; 16];
-    if a != 0xffffffff { s.pfam = 4; s.peer = a; }
-    else if in6_addr(src, a6) { s.pfam = 6; }
-    else { return; }
+    var ga = GAddr {};
+    if !in_parse_addr(src, ga) { return; }
+    s.pfam = ga.fam;
+    s.peer = ga.v4;
+    s.peer6 = ga.v6;
     s.peer_port = s.pp_sport;
     s.addr.clear();
-    s.addr.append(src);
+    if s.pfam == 6 { in_ntop6(s.addr, s.peer6); } else { in_ntop4(s.addr, s.peer); }
 }
 
 fn ml_pp_handler(s: MSess&, timedout: bool) {
@@ -1954,9 +1975,13 @@ fn ml_proxy_write(s: MSess&) {
     if s.px_pp {
         s.action = A_SEND_PP;
         var h: u8[..128] = [];
-        if s.pfam == 4 && s.laddr != 0 {
+        if s.pfam == 4 && s.lfam == 4 {
             format(h, "PROXY TCP4 ", s.addr, " ");
             in_ntop4(h, s.laddr);
+            format(h, " ", s.peer_port, " ", s.lport, "\r\n");
+        } else if s.pfam == 6 && s.lfam == 6 {
+            format(h, "PROXY TCP6 ", s.addr, " ");
+            in_ntop6(h, s.laddr6);
             format(h, " ", s.peer_port, " ", s.lport, "\r\n");
         } else { h.append("PROXY UNKNOWN\r\n"); }
         let n = ml_write(s.ufd, h);
@@ -1973,11 +1998,11 @@ fn ml_proxy_write(s: MSess&) {
 }
 
 // ngx_mail_proxy_init
-fn ml_proxy_init(s: MSess&, addr: u32, port: i64) {
+fn ml_proxy_init(s: MSess&, fam: i64, addr: u32, addr6: u8[16], port: i64) {
     let S .= ml_srvs[s.srv];
     s.action = A_CONNECT;
     s.has_proxy = true;
-    let rc = ml_connect(s, addr, port);
+    let rc = ml_connect(s, fam, addr, addr6, port);
     if rc < 0 { ml_proxy_ise(s); return; }
     ml_timer(s, 2, S.timeout);
     s.rh = RH_BLOCK;
@@ -2123,13 +2148,20 @@ fn ml_accept(si: i64, counter0: i64, http_live: i64) -> i64 {
         if s.pfam == 4 {
             s.peer = ((pa[4] as u32) << 24) | ((pa[5] as u32) << 16) | ((pa[6] as u32) << 8) | pa[7];
             in_ntop4(s.addr, s.peer);
-            var lp = HPeer { addr: 0, port: 0 };
-            if hio_sockname4(fd, lp) == 0 { s.laddr = lp.addr; s.lport = lp.port; }
         } else if s.pfam == 6 {
-            var a6: u8[16] = [0; 16];
-            for j in 16 { a6[j] = pa[4 + j]; }
-            in_ntop6(s.addr, a6);
+            for j in 16 { s.peer6[j] = pa[4 + j]; }
+            in_ntop6(s.addr, s.peer6);
         } else { s.addr.append("unix:"); }
+        var la: u8[24] = [0; 24];
+        if hio_sockname_any(fd, la) == 0 {
+            s.lfam = la[0];
+            s.lport = ((la[2] as i64) << 8) | la[3];
+            if s.lfam == 4 {
+                s.laddr = ((la[4] as u32) << 24) | ((la[5] as u32) << 16) | ((la[6] as u32) << 8) | la[7];
+            } else if s.lfam == 6 {
+                for j in 16 { s.laddr6[j] = la[4 + j]; }
+            }
+        }
         ml_live++;
         let token = TOK_MAIL | ((s.gen as u64) << 32) | (idx as u64);
         io_epoll_ctl(ml_ep, 1, fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);

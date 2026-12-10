@@ -13,6 +13,7 @@ import http.hlog;
 import http.hout;
 import http.hcharset;
 import http.hproxy;
+import conf.inet;
 import conf.http_conf;
 import conf.http_upstream;
 import upstream.ucodec;
@@ -41,15 +42,15 @@ fn fc_eval(r: Req&, u: UpCtx&) -> i64 {
     http_eval_cv(r, F.cv, fc_val);
     var url: u8[>..] = [];
     url.append(fc_val);
-    var u2 = UpUrl {};
-    if !up_parse_url(url, false, u2) {
-        hl_req_error(r, 4, -1, str(u2.err, " in upstream \"", url, "\""));
+    var iu = InUrl {};
+    if !in_parse_url(url[..], false, iu) {
+        hl_req_error(r, 4, -1, str(iu.err, " in upstream \"", url, "\""));
         return 500;
     }
-    u.res_unix = u2.unix;
-    u.res_host = rq_add(r, hs(u2.host));
-    u.res_no_port = u2.no_port;
-    u.res_port = if u2.no_port { 0 } else { u2.port };
+    u.res_unix = iu.fam == 1;
+    u.res_host = rq_add(r, url[iu.h_start..iu.h_end]);
+    u.res_no_port = iu.no_port;
+    u.res_port = if iu.no_port { 0 } else { iu.port };
     return 0;
 }
 

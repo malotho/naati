@@ -10,12 +10,26 @@ gs_i32 uio_socket(gs_i32 unix_) {
     int fd = socket(unix_ ? AF_UNIX : AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     return fd < 0 ? -errno : fd;
 }
+/* Non-blocking AF_INET6 stream socket: fd or -errno. */
+gs_i32 uio_socket6(void) {
+    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    return fd < 0 ? -errno : fd;
+}
 /* connect() to IPv4 addr:port (host order): 0, -EINPROGRESS, or -errno. */
 gs_i32 uio_connect4(gs_i32 fd, gs_u32 addr, gs_i32 port) {
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)port);
     a.sin_addr.s_addr = htonl(addr);
+    return connect(fd, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0;
+}
+/* connect() to IPv6 addr16:port: 0, -EINPROGRESS, or -errno. */
+gs_i32 uio_connect6(gs_i32 fd, sl_u8 addr16, gs_i32 port) {
+    if (addr16.len != 16) return -EINVAL;
+    struct sockaddr_in6 a = {0};
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons((uint16_t)port);
+    memcpy(&a.sin6_addr, addr16.data, 16);
     return connect(fd, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0;
 }
 /* connect() to a unix socket path: 0, -EINPROGRESS/-EAGAIN, or -errno. */
@@ -33,6 +47,15 @@ gs_i32 uio_bind4(gs_i32 fd, gs_u32 addr, gs_i32 port) {
     a.sin_addr.s_addr = htonl(addr);
     return bind(fd, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0;
 }
+/* bind() to IPv6 addr16:port before connecting: 0 or -errno. */
+gs_i32 uio_bind6(gs_i32 fd, sl_u8 addr16, gs_i32 port) {
+    if (addr16.len != 16) return -EINVAL;
+    struct sockaddr_in6 a = {0};
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons((uint16_t)port);
+    memcpy(&a.sin6_addr, addr16.data, 16);
+    return bind(fd, (struct sockaddr *)&a, sizeof a) < 0 ? -errno : 0;
+}
 /* setsockopt(IP_TRANSPARENT): 0 or -errno. */
 gs_i32 uio_transparent(gs_i32 fd) {
     int one = 1;
@@ -41,6 +64,63 @@ gs_i32 uio_transparent(gs_i32 fd) {
 #else
     return -EOPNOTSUPP;
 #endif
+}
+/* setsockopt(IPV6_TRANSPARENT): 0 or -errno. */
+gs_i32 uio_transparent6(gs_i32 fd) {
+#ifdef IPV6_TRANSPARENT
+    int one = 1;
+    return setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &one, sizeof one) < 0 ? -errno : 0;
+#else
+    (void)fd;
+    return -EOPNOTSUPP;
+#endif
+}
+/* Connected non-blocking IPv6 UDP socket to addr16:port (for syslog/DNS): fd or -errno. */
+gs_i32 uio_udp_connect6(sl_u8 addr16, gs_i32 port) {
+    if (addr16.len != 16) return -EINVAL;
+    int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+    struct sockaddr_in6 a = {0};
+    a.sin6_family = AF_INET6;
+    a.sin6_port = htons((uint16_t)port);
+    memcpy(&a.sin6_addr, addr16.data, 16);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { int e = errno; close(fd); return -e; }
+    return fd;
+}
+/* Resolves a host name to all unique IPv4/IPv6 addresses (24-byte records as gs_addr_out); count or -1. */
+gs_i32 uio_resolve_all(sl_u8 host, gs_rref out) {
+    char h[256];
+    if (host.len <= 0 || gs_cpath(host, h, sizeof h)) return -1;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(h, NULL, &hints, &res) != 0 || !res) return -1;
+    unsigned char seen[64][24];
+    int cnt = 0;
+    for (struct addrinfo *p = res; p && cnt < 64; p = p->ai_next) {
+        unsigned char rec[24];
+        memset(rec, 0, sizeof rec);
+        if (p->ai_family == AF_INET && p->ai_addr && p->ai_addrlen >= (socklen_t)sizeof(struct sockaddr_in)) {
+            rec[0] = 4;
+            memcpy(rec + 4, &((struct sockaddr_in *)p->ai_addr)->sin_addr, 4);
+        } else if (p->ai_family == AF_INET6 && p->ai_addr && p->ai_addrlen >= (socklen_t)sizeof(struct sockaddr_in6)) {
+            rec[0] = 6;
+            memcpy(rec + 4, &((struct sockaddr_in6 *)p->ai_addr)->sin6_addr, 16);
+        } else {
+            continue;
+        }
+        int dup = 0;
+        for (int i = 0; i < cnt; i++) {
+            if (memcmp(seen[i], rec, 24) == 0) { dup = 1; break; }
+        }
+        if (!dup) {
+            memcpy(seen[cnt], rec, 24);
+            gs_bld_append(out, rec, 24);
+            cnt++;
+        }
+    }
+    freeaddrinfo(res);
+    return cnt > 0 ? cnt : -1;
 }
 /* setsockopt(SO_KEEPALIVE): 0 or -errno. */
 gs_i32 uio_so_keepalive(gs_i32 fd) {

@@ -17,8 +17,8 @@ let SL_FACILITIES = ["kern", "user", "mail", "daemon", "auth", "intern", "lpr", 
 let SL_SEVERITIES = ["emerg", "alert", "crit", "error", "warn", "notice", "info", "debug"];
 let SL_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-struct SlPeer { addr: u32 = 0, port: i64 = 514, facility: i64 = -1, severity: i64 = -1, tag: u8[..32] = [], nohostname: bool = false,
-                fd: i32 = -1, has_server: bool = false }
+struct SlPeer { fam: i64 = 4, addr: u32 = 0, a6: u8[16] = [0; 16], port: i64 = 514, facility: i64 = -1, severity: i64 = -1,
+                tag: u8[..32] = [], nohostname: bool = false, fd: i32 = -1, has_server: bool = false }
 var sl_peers: SlPeer[>..<] = [];
 var sl_host: u8[..256] = [];
 
@@ -38,20 +38,25 @@ fn sl_add(spec: const u8[:], err: u8[>..]&) -> i64 {
         if a.len >= 7 && a[..7] == "server=" {
             if p.has_server { format(err, "duplicate syslog \"server\""); return -1; }
             let v = a[7..];
-            if v.len >= 5 && v[..5] == "unix:" { format(err, "syslog over a unix socket is not supported by this build yet"); return -1; }
-            let colon = position(v, ':');
-            let host = if colon >= 0 { v[..colon] } else { v };
-            if colon >= 0 {
-                let port = ngx_atoi(v[colon + 1..]);
-                if port < 1 || port > 65535 { format(err, "invalid port in syslog server \"", v, "\""); return -1; }
-                p.port = port;
-            }
-            if host.len == 0 { format(err, "no host in syslog server \"", v, "\""); return -1; }
-            p.addr = in_addr(host);
-            if p.addr == IN_NONE {
-                var ra: u32 = 0;
-                if hio_resolve4(host, ra) != 0 { format(err, "host not found in syslog server \"", v, "\""); return -1; }
-                p.addr = ra;
+            if v.len >= 5 && lower_eq(v[..5], "unix:") { format(err, "syslog over a unix socket is not supported by this build yet"); return -1; }
+            var u = InUrl {};
+            if !in_parse_url(v, false, u) { format(err, u.err, " in syslog server \"", v, "\""); return -1; }
+            if !u.no_port { p.port = u.port; }
+            if u.fam == 6 {
+                p.fam = 6;
+                p.a6 = u.v6;
+            } else if u.fam == 4 {
+                p.fam = 4;
+                p.addr = u.v4;
+            } else {
+                var raw: u8[>..] = [];
+                let cnt = uio_resolve_all(v[u.h_start..u.h_end], raw);
+                if cnt <= 0 || raw.len < 24 { format(err, "host not found in syslog server \"", v, "\""); return -1; }
+                var ga = GAddr {};
+                if !in_addr_unpack(raw[..24], ga) { format(err, "host not found in syslog server \"", v, "\""); return -1; }
+                p.fam = ga.fam;
+                p.addr = ga.v4;
+                p.a6 = ga.v6;
             }
             p.has_server = true;
         } else if a.len >= 9 && a[..9] == "facility=" {
@@ -130,7 +135,7 @@ fn sl_send(i: i64, severity: i64, text: const u8[:]) {
         }
     }
     if p.fd < 0 {
-        let fd = hio_udp_connect(p.addr, p.port as i32);
+        let fd = if p.fam == 6 { uio_udp_connect6(p.a6, p.port as i32) } else { hio_udp_connect(p.addr, p.port as i32) };
         if fd < 0 { return; }
         p.fd = fd;
     }

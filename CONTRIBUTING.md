@@ -19,7 +19,7 @@ Verify headers and license metadata before opening a pull request with `make che
 
 - **No Python anywhere** in the build, tooling, or test workflow.
 - **Thin C bindings only:** Platform and library wrappers (OpenSSL, PCRE2, zlib, `libcrypt`) live in `native/`. All event-loop, state, protocol, configuration, shared-zone, and supervision logic belongs in Goose (`src/`). For language documentation, see the [Goose documentation](https://aardappel.github.io/goose/).
-- **Validate with existing suites:** Use pinned `nginx-tests` plus `tests/cli`, `tests/conf`, `tests/proc`, `tests/native`, and `tests/unit`. Keep throwaway reproduction scripts outside the repository.
+- **Validate with existing suites:** Use pinned `nginx-tests` plus `tests/ipv6`, `tests/cli`, `tests/conf`, `tests/proc`, `tests/native`, and `tests/unit`. Keep throwaway reproduction scripts outside the repository.
 - **Every commit must build cleanly on its own.**
 - **Route all client writes through the connection I/O layer;** never write directly to a raw client file descriptor.
 - **Keep user docs in sync:** Update [`site/content/docs/compatibility/behavioral-notes.md`](site/content/docs/compatibility/behavioral-notes.md) for any user-observable behavioral difference from NGINX 1.30.8.
@@ -33,6 +33,7 @@ make check-license
 make goose
 make naati && make debug && make release
 make unit && make test-shm
+make test-ipv6
 tools/build-nginx.sh
 tools/build-nginx-min.sh
 tests/cli/cli.sh && tests/conf/syntax.sh && tests/proc/lifecycle.sh
@@ -41,7 +42,7 @@ tests/nginx-tests/run.sh build/sbin/nginx cand 4
 tests/nginx-tests/compare.sh cand ref-min ref-min
 ```
 
-*(See `.github/workflows/ci.yml` for the exact CI exclusion filter covering currently unsupported suites such as IPv6 upstream resolution and `disable_symlinks`. When running `nginx-tests` as `root`, `tests/nginx-tests/run.sh` sets `TEST_NGINX_GLOBALS="user root;"` automatically.)*
+*(Install `libio-socket-ssl-perl`, `libnet-ssleay-perl`, and `libcryptx-perl` on Debian/Ubuntu for the standalone IPv6 suite `tests/ipv6/run.sh`. See `.github/workflows/ci.yml` for the exact CI exclusion filter covering currently unsupported suites such as `disable_symlinks`. When running `nginx-tests` as `root`, `tests/nginx-tests/run.sh` sets `TEST_NGINX_GLOBALS="user root;"` automatically.)*
 
 ## Community & Discussion
 

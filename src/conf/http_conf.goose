@@ -553,18 +553,18 @@ struct HName { srv: i64, name: HStr, kind: i64, regex: u64, ncap: i64 }
 var hc_names: HName[>..<] = [];
 
 struct HListen { addr: u32, port: i64, srv: i64, def: bool, backlog: i64, node: i64, wildcard: bool, pp: bool = false, ssl: bool = false, h2: bool = false, quic: bool = false,
-                 reuseport: bool = false, sndbuf: i64 = -1, rcvbuf: i64 = -1 }
+                 reuseport: bool = false, sndbuf: i64 = -1, rcvbuf: i64 = -1, bind: bool = false, v6only: bool = true, v6only_set: bool = false }
 var hc_listens: HListen[>..<] = [];
 
 // One entry per distinct address:port; names is the range of that address's virtual names in hc_anames.
 struct HAddr { addr: u32, port: i64, def_srv: i64, sock: i64, an_start: i64, an_n: i64, has_regex: bool, backlog: i64,
                pp: bool = false, ssl: bool = false, h2: bool = false, quic: bool = false, reuseport: bool = false, sndbuf: i64 = -1, rcvbuf: i64 = -1,
-               ssl_can_drop: bool = false }    // pp: "listen ... proxy_protocol", ssl: "listen ... ssl"; h2: "listen ... http2"; quic: "listen ... quic"
+               ssl_can_drop: bool = false, bind: bool = false, v6only: bool = true, v6only_set: bool = false }    // pp: "listen ... proxy_protocol", ssl: "listen ... ssl"; h2: "listen ... http2"; quic: "listen ... quic"
 var hc_addrs: HAddr[>..<] = [];
 var hc_anames: HName[>..<] = [];
 // mail: MListen index of a mail{} listener; stream: SListen index of a stream{} listener (udp: a datagram socket)
 struct HSock { addr: u32, port: i64, fd: i64, backlog: i64, n_addrs: i64, first_addr: i64, mail: i64 = -1, stream: i64 = -1, udp: bool = false, quic: bool = false,
-               reuseport: bool = false, rp_start: i64 = 0, rp_n: i64 = 0, sndbuf: i64 = -1, rcvbuf: i64 = -1 }
+               reuseport: bool = false, rp_start: i64 = 0, rp_n: i64 = 0, sndbuf: i64 = -1, rcvbuf: i64 = -1, v6only: bool = true, wildcard: bool = false }
 // "listen ... reuseport" (TCP): one socket per worker in hc_rpfds[rp_start .. rp_start + rp_n] (ngx_clone_listening);
 // worker k uses socket k as its HSock.fd. hc_worker_index is that k (set when the worker is forked).
 var hc_rpfds: i64[>..<] = [];
@@ -614,6 +614,22 @@ struct HXAddr { fam: i64, a6: u8[16] = [0; 16], path: HStr = HStr {} }
 var hc_xaddrs: HXAddr[>..<] = [];
 
 fn hc_xa(addr: u32) -> i64 { return if addr >= HC_XADDR { (addr - HC_XADDR) as i64 } else { -1 }; }
+
+fn hc_is_v6(addr: u32) -> bool {
+    let xi = hc_xa(addr);
+    return xi >= 0 && hc_xaddrs[xi].fam == 6;
+}
+fn hc_is_unix(addr: u32) -> bool {
+    let xi = hc_xa(addr);
+    return xi >= 0 && hc_xaddrs[xi].fam == 1;
+}
+fn hc_is_v6_wild(addr: u32) -> bool {
+    let xi = hc_xa(addr);
+    if xi < 0 || hc_xaddrs[xi].fam != 6 { return false; }
+    for k in 16 { if hc_xaddrs[xi].a6[k] != 0 { return false; } }
+    return true;
+}
+fn hc_is_wild(addr: u32) -> bool { return addr == 0 || hc_is_v6_wild(addr); }
 
 fn hc_xaddr6(a6: u8[16]) -> u32 {
     for &x, i in hc_xaddrs { if x.fam == 6 && x.a6 == a6 { return HC_XADDR + (i as u32); } }

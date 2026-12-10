@@ -11,6 +11,7 @@ import http.hreq;
 import http.htime;
 import http.hstate;
 import http.hvar;
+import conf.inet;
 import conf.http_conf;
 import conf.http_upstream;
 import upstream.uengine;
@@ -94,6 +95,24 @@ fn up_tu(u: UpCtx&) -> i64 {
     return hc_locs[u.loc].px.tu;
 }
 
+// Length of an SSL server name with optional :port stripped, preserving "[::1]" and bare IPv6 "::1".
+fn up_ssl_name_len(name: const u8[:]) -> i64 {
+    var e = name.len;
+    if e > 0 && name[0] == '[' {
+        let rb = position(name, ']');
+        if rb >= 0 {
+            let colon = position(name[rb..], ':');
+            if colon >= 0 { e = rb + colon; }
+        }
+        return e;
+    }
+    var a6: u8[16] = [0; 16];
+    if in6_addr(name, a6) { return e; }
+    let colon = position(name, ':');
+    if colon >= 0 { e = colon; }
+    return e;
+}
+
 // Evaluates the TLS keepalive-isolation identity (tu_conf index, SNI hash, dynamic client-cert hash) for u.
 fn up_tls_key(r: Req&, u: UpCtx&, tu_out: i64&, name_h: u64&, cert_h: u64&) {
     if !u.ssl_on { tu_out = -1; name_h = 0; cert_h = 0; return; }
@@ -108,11 +127,7 @@ fn up_tls_key(r: Req&, u: UpCtx&, tu_out: i64&, name_h: u64&, cert_h: u64&) {
         if U.has_name { http_eval_cv(r, U.name, name); }
         else if u.res_vars { name.append(rq_s(r, u.res_host)); }
         else if u.ub >= 0 { name.append(hs(up_blocks[u.ub].name)); }
-        var e = name.len;
-        var p = 0;
-        if e > 0 && name[0] == '[' { let rb = position(name[..], ']'); if rb >= 0 { p = rb; } }
-        let colon = position(name[p..], ':');
-        if colon >= 0 { e = p + colon; }
+        let e = up_ssl_name_len(name[..]);
         let nm = name[..if e > 255 { 255 } else { e }];
         name_h = if nm.len > 0 { hash_keyed(nm) } else { 0 };
     }
@@ -148,14 +163,12 @@ fn up_ssl_start(idx: i64, ui: i64) {
         if U.has_name { http_eval_cv(r, U.name, name); }
         else if u.res_vars { name.append(rq_s(r, u.res_host)); }
         else if u.ub >= 0 { name.append(hs(up_blocks[u.ub].name)); }
-        // a port in the name ($proxy_host, $http_host) is stripped
-        var e = name.len;
-        var p = 0;
-        if e > 0 && name[0] == '[' { let rb = position(name[..], ']'); if rb >= 0 { p = rb; } }
-        let colon = position(name[p..], ':');
-        if colon >= 0 { e = p + colon; }
+        // a port in the name ($proxy_host, $http_host) is stripped without truncating bare IPv6
+        let e = up_ssl_name_len(name[..]);
         let nm = name[..e];
-        if tu_server_name(U) && nm.len > 0 && nm[0] != '[' && !up_ipv4_literal(nm) {
+        var ip6: u8[16] = [0; 16];
+        let is_ip = nm.len > 0 && (nm[0] == '[' || up_ipv4_literal(nm) || in6_addr(nm, ip6));
+        if tu_server_name(U) && nm.len > 0 && !is_ip {
             if tls_set_host_name(u.ssl, nm) == 0 {
                 var m: u8[>..] = [];
                 format(m, "SSL_set_tlsext_host_name(\"", nm, "\") failed");

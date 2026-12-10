@@ -37,7 +37,7 @@ This product is compiled with and statically links the Goose runtime
 Under **Section 6** of the Apache License 2.0, the license grants copyright and patent rights — not trademark rights:
 
 - **naati brand assets:** The name **naati** and the **naati** logo/emblem (`assets/naati-*.svg`, `assets/naati-*.png`) identify official releases from [github.com/malotho/naati](https://github.com/malotho/naati). You may refer to **naati** truthfully when describing compatibility, benchmarks, origin, or reproducing [`NOTICE`](https://github.com/malotho/naati/blob/main/NOTICE), but modified forks or third-party products must not present themselves as official **naati** releases or imply project endorsement.
-- **NGINX trademark disclaimer:** **NGINX** is a registered trademark of F5, Inc. **naati** is an independent, clean-room implementation and is not affiliated with or endorsed by F5, Inc.
+- **NGINX trademark disclaimer:** **NGINX** is a registered trademark of F5, Inc. **naati** is an independent project and is not affiliated with or endorsed by F5, Inc.
 
 ## Third-Party Components
 

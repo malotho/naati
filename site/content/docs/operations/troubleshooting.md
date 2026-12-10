@@ -27,4 +27,4 @@ Ensure both `worker_rlimit_nofile` in `nginx.conf` and systemd's `LimitNOFILE=` 
 
 1. Enable `error_log ... info;` temporarily on the failing `server` or `location` to inspect the exact connect/read/TLS error.
 2. Verify `proxy_ssl_server_name on;` is set when proxying to HTTPS upstreams behind SNI.
-3. If your upstream resolves to IPv6-only (`AAAA`) addresses, add `ipv6=off` on `resolver` until IPv6 upstream support lands.
+3. Dual-stack IPv4/IPv6 upstreams, `AAAA` DNS resolution, upstream `zone` resolution, `stream`, `mail`, and OCSP responders are supported out of the box. If your host or container has no IPv6 routing (causing `ENETUNREACH` or `EADDRNOTAVAIL` on `AAAA` peers), either enable IPv6 networking or add `ipv6=off` on `resolver` to restrict resolution to IPv4.

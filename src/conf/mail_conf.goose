@@ -27,7 +27,8 @@ let MA_NONE_EN = 0x40;
 struct MSrv {
     node: i64 = -1, proto: i64 = 0, has_listen: bool = false,
     timeout: i64 = -1, max_errors: i64 = -1, name: HStr = HStr {}, errlog: i64 = -1,
-    ah_set: bool = false, ah_addr: u32 = 0, ah_port: i64 = 80, ah_host: HStr = HStr {}, ah_uri: HStr = HStr {},
+    ah_set: bool = false, ah_fam: i64 = 4, ah_addr: u32 = 0, ah_addr6: u8[16] = [0; 16], ah_port: i64 = 80,
+    ah_host: HStr = HStr {}, ah_uri: HStr = HStr {},
     ah_name: HStr = HStr {}, ah_timeout: i64 = -1, ah_hdr: HStr = HStr {},
     px_buffer: i64 = -1, px_timeout: i64 = -1, pass_err: i64 = -1, xclient: i64 = -1, px_smtp_auth: i64 = -1, px_pp: i64 = -1,
     imap_buf: i64 = -1, imap_auth: i64 = 0, imap_caps: HStr = HStr {},
@@ -44,7 +45,7 @@ struct MSrv {
     imap_cap_tls: HStr = HStr {}, imap_cap_only: HStr = HStr {}, pop3_cap_tls: HStr = HStr {}, pop3_cap_only: HStr = HStr {},
     smtp_cap_tls: HStr = HStr {}, smtp_cap_only: HStr = HStr {},
 }
-struct MListen { srv: i64, pp: bool, text: HStr, addr: u32, port: i64, ssl: bool = false }
+struct MListen { srv: i64, pp: bool, text: HStr, addr: u32, port: i64, ssl: bool = false, v6only: bool = true }
 struct MSeen { imap_auth: bool = false, pop3_auth: bool = false, smtp_auth: bool = false, imap_caps: bool = false,
                pop3_caps: bool = false, smtp_caps: bool = false, hdr: bool = false, errlog: bool = false, rip: bool = false,
                starttls: bool = false }
@@ -90,36 +91,43 @@ fn mc_auth_http(n: i64, S: MSrv&) -> bool {
     var url: u8[>..] = [];
     url.append(node_arg(n, 1));
     var u = url[..];
-    if hc_has_prefix(u, "http://") { u = u[7..]; }
+    if u.len >= 7 && lower_eq(u[..7], "http://") { u = u[7..]; }
     var uu: u8[>..] = [];
     uu.append(u);
-    if hc_has_prefix(uu, "unix:") { return hc_fail(n, str("unix-domain auth_http \"", uu, "\" is not supported by this build yet")); }
-    var he = 0;
-    while he < uu.len && uu[he] != '/' && uu[he] != '?' { he++; }
-    let hostport = uu[..he];
-    var port = 80;
-    var host = hostport;
-    let colon = position(hostport, ':');
-    if colon >= 0 {
-        host = hostport[..colon];
-        port = ngx_atoi(hostport[colon + 1..]);
-        if port < 1 || port > 65535 { return hc_fail(n, str("invalid port in auth_http \"", uu, "\"")); }
-    }
+    if uu.len >= 5 && lower_eq(uu[..5], "unix:") { return hc_fail(n, str("unix-domain auth_http \"", uu, "\" is not supported by this build yet")); }
+    var iu = InUrl {};
+    if !in_parse_url(uu, true, iu) { return hc_fail(n, str(iu.err, " in auth_http \"", uu, "\"")); }
+    let host = uu[iu.h_start..iu.h_end];
     if host.len == 0 { return hc_fail(n, str("no host in auth_http \"", uu, "\"")); }
-    var addr = in_addr(host);
-    if addr == 0xffffffff {
-        var a: u32 = 0;
-        if hio_resolve4(host, a) != 0 { return hc_fail(n, str("host not found in auth_http \"", uu, "\"")); }
-        addr = a;
+    let port = if iu.no_port { 80 } else { iu.port };
+    var fam: i64 = 4;
+    var addr: u32 = 0;
+    var a6: u8[16] = [0; 16];
+    if iu.fam == 4 {
+        fam = 4;
+        addr = iu.v4;
+    } else if iu.fam == 6 {
+        fam = 6;
+        a6 = iu.v6;
+    } else {
+        var raw: u8[>..] = [];
+        let cnt = uio_resolve_all(host, raw) as i64;
+        if cnt <= 0 || raw.len < 24 { return hc_fail(n, str("host not found in auth_http \"", uu, "\"")); }
+        var ga = GAddr {};
+        if !in_addr_unpack(raw[..24], ga) || (ga.fam != 4 && ga.fam != 6) { return hc_fail(n, str("host not found in auth_http \"", uu, "\"")); }
+        fam = ga.fam;
+        addr = ga.v4;
+        a6 = ga.v6;
     }
     S.ah_set = true;
+    S.ah_fam = fam;
     S.ah_addr = addr;
+    S.ah_addr6 = a6;
     S.ah_port = port;
     S.ah_host = hs_add(host);
-    S.ah_uri = if he < uu.len { hs_add(uu[he..]) } else { hs_add("/") };
+    S.ah_uri = if iu.u_start < iu.u_end { hs_add(uu[iu.u_start..iu.u_end]) } else { hs_add("/") };
     var nm: u8[>..] = [];
-    in_ntop4(nm, addr);
-    format(nm, ":", port);
+    in_ntop_port(nm, fam, addr, a6, port);
     S.ah_name = hs_add(nm);
     return true;
 }
@@ -134,11 +142,11 @@ fn mc_proto_of_port(port: i64) -> i64 {
 fn mc_listen(n: i64, si: i64) -> bool {
     var v: u8[>..] = [];
     v.append(node_arg(n, 1));
-    var addr: u32 = 0;
+    var addrs: u32[..64] = [];
     var port: i64 = 0;
     var bad: u8[..40] = [];
     if hc_has_prefix(v, "unix:") {
-        if v.len == 5 { bad.append("no host"); } else { addr = hc_xaddr_unix(v[5..]); }
+        if v.len == 5 { bad.append("no host"); } else { addrs.push(hc_xaddr_unix(v[5..])); }
     } else if v.len > 0 && v[0] == '[' {
         let rb = position(v, ']');
         var a6: u8[16] = [0; 16];
@@ -146,7 +154,7 @@ fn mc_listen(n: i64, si: i64) -> bool {
         else {
             port = if rb + 1 < v.len && v[rb + 1] == ':' { ngx_atoi(v[rb + 2..]) } else { -1 };
             if port < 1 || port > 65535 { bad.clear(); bad.append("invalid port"); }
-            addr = hc_xaddr6(a6);
+            else { addrs.push(hc_xaddr6(a6)); }
         }
     } else {
         let colon = position(v, ':');
@@ -155,17 +163,34 @@ fn mc_listen(n: i64, si: i64) -> bool {
             if port < 1 || port > 65535 { bad.append("invalid port"); }
             let host = v[..colon];
             if host.len == 0 { bad.clear(); bad.append("no host"); }
-            else if !(host == "*") {
-                addr = in_addr(host);
-                if addr == 0xffffffff {
-                    var a: u32 = 0;
-                    if hio_resolve4(host, a) != 0 { bad.clear(); bad.append("host not found"); }
-                    addr = a;
+            else if host == "*" { addrs.push(0); }
+            else {
+                let a = in_addr(host);
+                if a != 0xffffffff {
+                    addrs.push(a);
+                } else {
+                    var raw: u8[>..] = [];
+                    let cnt = uio_resolve_all(host, raw) as i64;
+                    if cnt > 0 && raw.len >= cnt * 24 {
+                        for k in cnt {
+                            var ga = GAddr {};
+                            if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+                            var ra: u32 = 0;
+                            if ga.fam == 4 { ra = ga.v4; }
+                            else if ga.fam == 6 { ra = hc_xaddr6(ga.v6); }
+                            else { continue; }
+                            var seen_a = false;
+                            for ea in addrs { if ea == ra { seen_a = true; break; } }
+                            if !seen_a && addrs.len < 64 { addrs.push(ra); }
+                        }
+                    }
+                    if addrs.len == 0 { bad.clear(); bad.append("host not found"); }
                 }
             }
         } else {
             port = ngx_atoi(v);
             if port < 1 || port > 65535 { bad.append(if port == -1 { "no port" } else { "invalid port" }); }
+            else { addrs.push(0); }
         }
     }
     if bad.len > 0 { return hc_fail(n, str(bad, " in \"", v, "\" of the \"listen\" directive")); }
@@ -175,6 +200,7 @@ fn mc_listen(n: i64, si: i64) -> bool {
     var backlog: i64 = 511;
     var pp = false;
     var ssl = false;
+    var v6only = true;
     for i in 2..node_nargs(n) + 1 {
         var a: u8[>..] = [];
         a.append(node_arg(n, i));
@@ -192,9 +218,11 @@ fn mc_listen(n: i64, si: i64) -> bool {
             if ngx_parse_size(a[7..]) == -1 { return hc_fail(n, str("invalid sndbuf \"", a, "\"")); }
             continue;
         }
-        if hc_has_prefix(a, "ipv6only=o") {
-            if a[10..] == "n" || a[10..] == "ff" { continue; }
-            return hc_fail(n, str("invalid ipv6only flags \"", a[9..], "\""));
+        if hc_has_prefix(a, "ipv6only=") {
+            let iv = a[9..];
+            if iv == "on" { v6only = true; continue; }
+            if iv == "off" { v6only = false; continue; }
+            return hc_fail(n, str("invalid ipv6only flags \"", iv, "\""));
         }
         if a[..] == "ssl" { ssl = true; continue; }
         if hc_has_prefix(a, "so_keepalive=") { continue; }
@@ -202,13 +230,16 @@ fn mc_listen(n: i64, si: i64) -> bool {
         return hc_fail(n, str("invalid parameter \"", a, "\""));
     }
     var text: u8[>..] = [];
-    hc_addr_text(text, addr, port);
-    for &l in ml_listens {
-        if l.addr == addr && l.port == port { return hc_fail(n, str("duplicate \"", text, "\" address and port pair")); }
+    for addr in addrs {
+        text.clear();
+        hc_addr_text(text, addr, port);
+        for &l in ml_listens {
+            if l.addr == addr && l.port == port { return hc_fail(n, str("duplicate \"", text, "\" address and port pair")); }
+        }
+        ml_listens.push(MListen { srv: si, pp: pp, text: hs_add(text), addr: addr, port: port, ssl: ssl, v6only: v6only });
+        hc_socks.push(HSock { addr: addr, port: port, fd: -1, backlog: backlog, n_addrs: 0, first_addr: 0, mail: ml_listens.len - 1, v6only: v6only });
     }
-    ml_listens.push(MListen { srv: si, pp: pp, text: hs_add(text), addr: addr, port: port, ssl: ssl });
     if ssl { ml_srvs[si].ssl_listen = n; }
-    hc_socks.push(HSock { addr: addr, port: port, fd: -1, backlog: backlog, n_addrs: 0, first_addr: 0, mail: ml_listens.len - 1 });
     return true;
 }
 
@@ -222,9 +253,27 @@ fn mc_realip(n: i64, S: MSrv&, fresh: bool) -> bool {
     else {
         let rc = in_ptocidr(v, c);
         if rc == -1 {
-            var a: u32 = 0;
-            if hio_resolve4(v, a) != 0 { return hc_fail(n, str("host not found in set_real_ip_from \"", v, "\"")); }
-            c = Cidr { fam: 4, addr: a, mask: 0xffffffff };
+            var raw: u8[>..] = [];
+            let cnt = uio_resolve_all(v, raw) as i64;
+            if cnt <= 0 || raw.len < cnt * 24 { return hc_fail(n, str("host not found in set_real_ip_from \"", v, "\"")); }
+            var added = 0;
+            for k in cnt {
+                var ga = GAddr {};
+                if !in_addr_unpack(raw[k * 24..(k + 1) * 24], ga) { continue; }
+                if ga.fam == 4 {
+                    ml_cidrs.push(Cidr { fam: 4, addr: ga.v4, mask: 0xffffffff });
+                    S.rip_n++;
+                    added++;
+                } else if ga.fam == 6 {
+                    var c6 = Cidr { fam: 6, a6: ga.v6 };
+                    for b in 16 { c6.m6[b] = 0xff; }
+                    ml_cidrs.push(c6);
+                    S.rip_n++;
+                    added++;
+                }
+            }
+            if added == 0 { return hc_fail(n, str("host not found in set_real_ip_from \"", v, "\"")); }
+            return true;
         } else if rc == 1 { hc_warn(n, str("low address bits of ", v, " are meaningless")); }
     }
     ml_cidrs.push(c);

@@ -30,6 +30,15 @@ fn hi_errno_text(out: u8[>..]&, e: i64) {
     out.push(')');
 }
 
+// Stable listener reuse key across SIGHUP reloads (includes udp and IPv6 ipv6only since IPV6_V6ONLY is immutable once bound).
+fn hi_sock_key(out: u8[>..]&, s: HSock&) {
+    if s.udp { out.append("udp:"); }
+    if hc_is_v6(s.addr) {
+        out.append(if s.v6only { "v6o1:" } else { "v6o0:" });
+    }
+    hc_addr_text(out, s.addr, s.port);
+}
+
 // Opens (or reuses) every listening socket of hc_socks. Returns false with hc_err set.
 fn hi_open_listeners() -> bool {
     var tries = 5;
@@ -39,8 +48,7 @@ fn hi_open_listeners() -> bool {
             if s.fd >= 0 { continue; }
             var reused = -1;
             var skey: u8[>..] = [];
-            if s.udp { skey.append("udp:"); }
-            hc_addr_text(skey, s.addr, s.port);
+            hi_sock_key(skey, s);
             for &o, k in hi_old { if o.fd >= 0 && o.key[..] == skey[..] { reused = k; } }
             if reused >= 0 && !(s.reuseport && (s.quic || !s.udp)) {
                 s.fd = hi_old[reused].fd;
@@ -50,14 +58,16 @@ fn hi_open_listeners() -> bool {
             var stage: i32 = 0;
             var fd: i32 = -1;
             let xi = hc_xa(s.addr);
-            if s.reuseport && (s.quic || !s.udp) && xi < 0 {
+            let is_v6 = xi >= 0 && hc_xaddrs[xi].fam == 6;
+            if s.reuseport && (s.quic || !s.udp) && (xi < 0 || is_v6) {
                 // one socket per worker, reused from the running configuration where it is still configured
                 if !hi_open_reuseport(s, skey) { return false; }
                 continue;
             }
             if s.udp && xi < 0 { fd = sio_udp_listen4(s.addr, s.port as i32, if s.reuseport { 1 } else { 0 }, stage); }
+            else if s.udp && is_v6 { fd = sio_udp_listen6(hc_xaddrs[xi].a6, s.port as i32, if s.reuseport { 1 } else { 0 }, if s.v6only { 1 } else { 0 }, stage); }
             else if xi < 0 { fd = hio_listen4(s.addr, s.port as i32, s.backlog as i32, stage); }
-            else if hc_xaddrs[xi].fam == 6 { fd = hio_listen6(hc_xaddrs[xi].a6, s.port as i32, s.backlog as i32, stage); }
+            else if is_v6 { fd = hio_listen6_ex(hc_xaddrs[xi].a6, s.port as i32, s.backlog as i32, 0, if s.v6only { 1 } else { 0 }, stage); }
             else {
                 var up: u8[>..] = [];
                 let pth = hs(hc_xaddrs[xi].path);
@@ -98,12 +108,25 @@ fn hi_open_listeners() -> bool {
 // "listen ... rcvbuf= sndbuf=" (ngx_configure_listening_sockets): on every listening socket, each start and reload
 fn hi_sockopts() {
     for &s in hc_socks {
-        if s.sndbuf == -1 && s.rcvbuf == -1 && !s.quic { continue; }
+        let is_v6 = hc_is_v6(s.addr);
+        let need_pkt = s.udp && (s.wildcard || hc_is_wild(s.addr));
+        if s.sndbuf == -1 && s.rcvbuf == -1 && !s.quic && !need_pkt { continue; }
         let n = if s.rp_n > 0 { s.rp_n } else { 1 };
         for k in n {
             let fd = (if s.rp_n > 0 { hc_rpfds[s.rp_start + k] } else { s.fd }) as i32;
             if fd < 0 { continue; }
-            if s.quic { let _ = sio_udp_df(fd); }
+            if s.quic {
+                if is_v6 {
+                    let _ = sio_udp_df6(fd);
+                    if !s.v6only { let _ = sio_udp_df(fd); }
+                } else {
+                    let _ = sio_udp_df(fd);
+                }
+            }
+            if need_pkt {
+                let _ = sio_udp_pktinfo(fd, if is_v6 { 1 } else { 0 });
+                if is_v6 && !s.v6only { let _ = sio_udp_pktinfo(fd, 0); }
+            }
             if s.rcvbuf != -1 && hio_rcvbuf(fd, s.rcvbuf as i32) < 0 { hi_sockopt_alert("SO_RCVBUF", s, s.rcvbuf); }
             if s.sndbuf != -1 && hio_sndbuf(fd, s.sndbuf as i32) < 0 { hi_sockopt_alert("SO_SNDBUF", s, s.sndbuf); }
         }
@@ -128,7 +151,16 @@ fn hi_open_reuseport(s: HSock&, skey: const u8[:]) -> bool {
         for &o in hi_old { if o.fd >= 0 && o.key[..] == key[..] { fd = o.fd; o.fd = -1; break; } }
         if fd < 0 {
             var stage: i32 = 0;
-            let f = if s.udp { sio_udp_listen4(s.addr, s.port as i32, 1, stage) } else { hio_listen4_rp(s.addr, s.port as i32, s.backlog as i32, stage) };
+            let xi = hc_xa(s.addr);
+            let is_v6 = xi >= 0 && hc_xaddrs[xi].fam == 6;
+            var f: i32 = -1;
+            if s.udp {
+                if is_v6 { f = sio_udp_listen6(hc_xaddrs[xi].a6, s.port as i32, 1, if s.v6only { 1 } else { 0 }, stage); }
+                else { f = sio_udp_listen4(s.addr, s.port as i32, 1, stage); }
+            } else {
+                if is_v6 { f = hio_listen6_ex(hc_xaddrs[xi].a6, s.port as i32, s.backlog as i32, 1, if s.v6only { 1 } else { 0 }, stage); }
+                else { f = hio_listen4_rp(s.addr, s.port as i32, s.backlog as i32, stage); }
+            }
             if f < 0 {
                 var t: u8[>..] = [];
                 hc_addr_text(t, s.addr, s.port);
@@ -158,8 +190,7 @@ fn hi_close_new() {
             if s.rp_start + k >= hc_rpfds.len { break; }
             let fd = hc_rpfds[s.rp_start + k];
             var key: u8[>..] = [];
-            if s.udp { key.append("udp:"); }
-            hc_addr_text(key, s.addr, s.port);
+            hi_sock_key(key, s);
             var full: u8[>..] = [];
             format(full, "rp", k, ":", key);
             var mine = true;
@@ -173,8 +204,7 @@ fn hi_close_new() {
         if s.fd < 0 { continue; }
         var mine = true;
         var skey: u8[>..] = [];
-        if s.udp { skey.append("udp:"); }
-        hc_addr_text(skey, s.addr, s.port);
+        hi_sock_key(skey, s);
         for &o in hi_old { if o.key[..] == skey[..] && o.fd == -1 { o.fd = s.fd; mine = false; break; } }
         if mine { io_close(s.fd as i32); }
         s.fd = -1;
@@ -224,8 +254,7 @@ fn hi_save_old() {
             var o = HiOld { key: [], fd: hc_rpfds[s.rp_start + k] };
             var t: u8[>..] = [];
             format(t, "rp", k, ":");
-            if s.udp { t.append("udp:"); }
-            hc_addr_text(t, s.addr, s.port);
+            hi_sock_key(t, s);
             o.key.append(t[..if t.len > 300 { 300 } else { t.len }]);
             hi_old.push(o);
         }
@@ -233,8 +262,7 @@ fn hi_save_old() {
         if s.fd < 0 { continue; }
         var o = HiOld { key: [], fd: s.fd };
         var t: u8[>..] = [];
-        if s.udp { t.append("udp:"); }
-        hc_addr_text(t, s.addr, s.port);
+        hi_sock_key(t, s);
         o.key.append(t[..if t.len > 300 { 300 } else { t.len }]);
         hi_old.push(o);
     }

@@ -16,6 +16,7 @@ import core.proc;
 import http.hsys;
 import http.htime;
 import http.hlog;
+import conf.inet;
 import conf.http_conf;
 import conf.http_limit;
 import conf.http_upstream;
@@ -30,7 +31,7 @@ import tls.tls;
 import tls.tocsp;
 
 
-let UZ_ENT = 120;                 // bytes per peer entry: 15 i64 fields
+let UZ_ENT = 120;                 // bytes per peer entry: packed addr/meta (24B) + 11 i64 fields + 8B reserved
 let UZ_OWNER = -2;                // resolver waits of the zone: owner UZ_OWNER - host, owner_gen the kind
 
 var uz_buf: u8[>..<] = [];
@@ -47,6 +48,17 @@ fn uz_put(b: u8[>..<]&, at: i64, v: i64) {
     let u = v as! u64;
     for k in 8 { b[at + k] = ((u >> (8 * k)) & 255) as u8; }
 }
+fn uz_get32(b: const u8[:], at: i64) -> i64 {
+    let u: u32 = (b[at] as u32) | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24);
+    return (u as! i32) as i64;
+}
+fn uz_put32(b: u8[>..<]&, at: i64, v: i64) {
+    let u = v as! u32;
+    b[at] = (u & 255) as u8;
+    b[at + 1] = ((u >> 8) & 255) as u8;
+    b[at + 2] = ((u >> 16) & 255) as u8;
+    b[at + 3] = ((u >> 24) & 255) as u8;
+}
 
 fn uz_payload(b: UpBlock&) -> i64 { return 16 + 8 * b.host_n + UZ_ENT * (b.p_cap + b.b_cap); }
 
@@ -61,27 +73,55 @@ fn uz_ready() {
     }
 }
 
-// ---- entries ----
+// ---- entries (120B: [0..16] addr4/a6, [16..18] port u16, [18] fam, [19] flags, [20..24] host i32, [24..112] 11xi64) ----
 fn uz_enc_peer(buf: u8[>..<]&, at: i64, p: UpPeer&) {
-    uz_put(buf, at, p.addr as i64); uz_put(buf, at + 8, p.port); uz_put(buf, at + 16, p.host);
+    for k in 16 { buf[at + k] = 0; }
+    if p.fam == 6 {
+        for k in 16 { buf[at + k] = p.a6[k]; }
+    } else if p.fam == 4 {
+        buf[at] = (p.addr & 255) as u8;
+        buf[at + 1] = ((p.addr >> 8) & 255) as u8;
+        buf[at + 2] = ((p.addr >> 16) & 255) as u8;
+        buf[at + 3] = ((p.addr >> 24) & 255) as u8;
+    }
+    buf[at + 16] = (p.port & 255) as u8;
+    buf[at + 17] = ((p.port >> 8) & 255) as u8;
+    buf[at + 18] = (p.fam & 255) as u8;
+    buf[at + 19] = (if p.down { 1 } else { 0 }) as u8;
+    uz_put32(buf, at + 20, p.host);
     uz_put(buf, at + 24, p.weight); uz_put(buf, at + 32, p.max_conns); uz_put(buf, at + 40, p.max_fails);
-    uz_put(buf, at + 48, p.fail_timeout); uz_put(buf, at + 56, if p.down { 1 } else { 0 }); uz_put(buf, at + 64, p.srvh);
-    uz_put(buf, at + 72, p.cur_weight); uz_put(buf, at + 80, p.eff_weight); uz_put(buf, at + 88, p.conns);
-    uz_put(buf, at + 96, p.fails); uz_put(buf, at + 104, p.accessed); uz_put(buf, at + 112, p.checked);
+    uz_put(buf, at + 48, p.fail_timeout); uz_put(buf, at + 56, p.srvh);
+    uz_put(buf, at + 64, p.cur_weight); uz_put(buf, at + 72, p.eff_weight); uz_put(buf, at + 80, p.conns);
+    uz_put(buf, at + 88, p.fails); uz_put(buf, at + 96, p.accessed); uz_put(buf, at + 104, p.checked);
+    uz_put(buf, at + 112, 0);
+}
+
+fn uz_dec_addr(buf: const u8[:], at: i64, p: UpPeer&) {
+    p.fam = buf[at + 18] as i64;
+    p.addr = 0;
+    p.a6 = [0; 16];
+    if p.fam == 6 {
+        for k in 16 { p.a6[k] = buf[at + k]; }
+    } else if p.fam == 4 {
+        p.addr = (buf[at] as u32) | ((buf[at + 1] as u32) << 8) | ((buf[at + 2] as u32) << 16) | ((buf[at + 3] as u32) << 24);
+    }
+    p.port = (buf[at + 16] as i64) | ((buf[at + 17] as i64) << 8);
 }
 
 // stat: a configured peer (its address, name and settings stay those of the configuration)
 fn uz_dec_peer(buf: const u8[:], at: i64, p: UpPeer&, stat: bool) {
     if !stat {
-        p.addr = uz_get(buf, at) as u32; p.port = uz_get(buf, at + 8); p.host = uz_get(buf, at + 16);
+        uz_dec_addr(buf, at, p);
+        p.down = (buf[at + 19] & 1) != 0;
+        p.host = uz_get32(buf, at + 20);
         p.weight = uz_get(buf, at + 24); p.max_conns = uz_get(buf, at + 32); p.max_fails = uz_get(buf, at + 40);
-        p.fail_timeout = uz_get(buf, at + 48); p.down = uz_get(buf, at + 56) != 0; p.srvh = uz_get(buf, at + 64);
+        p.fail_timeout = uz_get(buf, at + 48); p.srvh = uz_get(buf, at + 56);
         p.name = HStr {}; p.unix = HStr {};
         p.server = if p.host >= 0 && p.host < up_hosts.len { up_hosts[p.host].server } else { HStr {} };
         uz_ident(p);
     }
-    p.cur_weight = uz_get(buf, at + 72); p.eff_weight = uz_get(buf, at + 80); p.conns = uz_get(buf, at + 88);
-    p.fails = uz_get(buf, at + 96); p.accessed = uz_get(buf, at + 104); p.checked = uz_get(buf, at + 112);
+    p.cur_weight = uz_get(buf, at + 64); p.eff_weight = uz_get(buf, at + 72); p.conns = uz_get(buf, at + 80);
+    p.fails = uz_get(buf, at + 88); p.accessed = uz_get(buf, at + 96); p.checked = uz_get(buf, at + 104);
 }
 
 // The block's totals after its lists changed (peers->number, total_weight, tries, weighted)
@@ -263,12 +303,12 @@ fn uz_preresolve(bi: i64) {
             let on = if from_backup { onb } else { onp };
             for i in on {
                 let at = obase + (if from_backup { o.p_cap + i } else { i }) * UZ_ENT;
-                if uz_get(obuf, at + 16) != oh { continue; }
+                if uz_get32(obuf, at + 20) != oh { continue; }
                 var p = UpPeer {};
-                p.addr = uz_get(obuf, at) as u32;
-                p.port = if t.service.len == 0 { t.port } else { uz_get(obuf, at + 8) };
+                uz_dec_addr(obuf, at, p);
+                if t.service.len == 0 { p.port = t.port; }
                 p.host = b.host_start + h;
-                p.srvh = uz_get(obuf, at + 64);
+                p.srvh = uz_get(obuf, at + 56);
                 p.server = t.server;
                 let ow = uz_get(obuf, at + 24);
                 p.weight = if t.service.len == 0 { t.weight } else if t.weight != 1 { t.weight } else { ow };
@@ -295,7 +335,8 @@ fn uz_preresolve(bi: i64) {
 struct UzHost { when: i64 = 0, ci: i64 = -1, busy: bool = false, valid: i64 = 0, state: i64 = 0, pend: i64 = 0 }
 struct UzSub { host: i64 = -1, ci: i64 = -1, prio: i64 = 0, weight: i64 = 0, port: i64 = 0, srvh: i64 = 0, state: i64 = 0, done: bool = true,
                name: u8[..256] = [] }
-struct UzAddr { host: i64 = -1, sub: i64 = -1, addr: u32 = 0, port: i64 = 0, prio: i64 = 0, weight: i64 = 0, srvh: i64 = 0 }
+struct UzAddr { host: i64 = -1, sub: i64 = -1, fam: i64 = 4, addr: u32 = 0, a6: u8[16] = [0; 16],
+                port: i64 = 0, prio: i64 = 0, weight: i64 = 0, srvh: i64 = 0 }
 var uz_hs: UzHost[>..<] = [];
 var uz_subs: UzSub[>..<] = [];
 var uz_addrs: UzAddr[>..<] = [];
@@ -396,8 +437,13 @@ fn uz_rs_done(ci: i64) {
         uz_addrs_drop(h);
         for i in n {
             let a = rs_res_get(off + i);
-            if a.is6 { continue; }    // no IPv6 upstream connections in this build
-            uz_addrs.push(UzAddr { host: h, addr: a.a4 });
+            if a.is6 {
+                var a6: u8[16] = [0; 16];
+                rs_addr_v6(a, a6);
+                uz_addrs.push(UzAddr { host: h, fam: 6, a6: a6 });
+            } else {
+                uz_addrs.push(UzAddr { host: h, fam: 4, addr: a.a4 });
+            }
         }
         rs_free_results(off, n);
         uz_apply(h, st, valid);
@@ -455,9 +501,15 @@ fn uz_rs_done(ci: i64) {
     var got = 0;
     for i in n {
         let a = rs_res_get(off + i);
-        if a.is6 { continue; }
-        uz_addrs.push(UzAddr { host: h, sub: si, addr: a.a4, port: uz_subs[si].port, prio: uz_subs[si].prio,
-                               weight: uz_subs[si].weight, srvh: uz_subs[si].srvh });
+        if a.is6 {
+            var a6: u8[16] = [0; 16];
+            rs_addr_v6(a, a6);
+            uz_addrs.push(UzAddr { host: h, sub: si, fam: 6, a6: a6, port: uz_subs[si].port, prio: uz_subs[si].prio,
+                                   weight: uz_subs[si].weight, srvh: uz_subs[si].srvh });
+        } else {
+            uz_addrs.push(UzAddr { host: h, sub: si, fam: 4, addr: a.a4, port: uz_subs[si].port, prio: uz_subs[si].prio,
+                                   weight: uz_subs[si].weight, srvh: uz_subs[si].srvh });
+        }
         got++;
     }
     rs_free_results(off, n);
@@ -610,7 +662,8 @@ fn uz_update_list(h: i64, backup: bool, minp: i64) -> bool {
         var found = false;
         for &a, j in uz_addrs {
             if a.host != h || marked[j] || (a.prio != minp) != backup { continue; }
-            if a.addr != p.addr || (service && a.port != p.port) { continue; }
+            if a.fam != p.fam || (a.fam == 6 && !(a.a6 == p.a6)) || (a.fam != 6 && a.addr != p.addr) { continue; }
+            if service && a.port != p.port { continue; }
             if service && (a.srvh != p.srvh || (t.weight == 1 && a.weight != p.weight)) { continue; }
             marked[j] = true;
             found = true;
@@ -630,7 +683,9 @@ fn uz_update_list(h: i64, backup: bool, minp: i64) -> bool {
             break;
         }
         var p = UpPeer {};
+        p.fam = a.fam;
         p.addr = a.addr;
+        p.a6 = a.a6;
         p.port = if service { a.port } else { t.port };
         p.host = h;
         p.srvh = a.srvh;
@@ -650,7 +705,7 @@ fn uz_update_list(h: i64, backup: bool, minp: i64) -> bool {
 fn uz_ident(p: UpPeer&) {
     p.drain = p.host >= 0 && p.host < up_hosts.len && up_hosts[p.host].drain;
     var nm: u8[>..] = [];
-    format(nm, (p.addr >> 24) & 255, ".", (p.addr >> 16) & 255, ".", (p.addr >> 8) & 255, ".", p.addr & 255, ":", p.port);
+    in_ntop_port(nm, p.fam, p.addr, p.a6, p.port);
     up_sid(p, nm, if p.host >= 0 && p.host < up_hosts.len { hs(up_hosts[p.host].route) } else { hc_text[0..0] });
 }
 

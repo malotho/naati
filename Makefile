@@ -77,7 +77,7 @@ unit: src/core/build_conf.goose $(RUNTIME_C)
 	  echo "$$out" | grep -q FAIL && fail=1; echo "$$out" | grep -qE "PASS|FAIL" || { echo "$$t: no result"; echo "$$out" | tail -5; fail=1; }; \
 	done; exit $$fail
 
-.PHONY: cloc check-license
+.PHONY: cloc check-license test-ipv6
 cloc:
 	@printf 'Goose: '; cat $$(find src -name '*.goose') | wc -l; printf 'C:     '; cat native/*.h | wc -l
 
@@ -89,6 +89,9 @@ test-shm: $(RUNTIME_C)
 	$(GOOSE) --include $(CURDIR)/native/native.h -o build/obj/shm_test.c tests/native/shm_test.goose
 	$(CC) $(CFLAGS_HARD) -DGS_DEBUG=1 -Ibuild/runtime build/obj/shm_test.c $(RUNTIME_C) -o build/tests/shm_test $(LIBS) $(NLIBS)
 	build/tests/shm_test
+
+test-ipv6: build/sbin/nginx
+	tests/ipv6/run.sh build/sbin/nginx
 
 # Debug build (-DGS_DEBUG=1): build/sbin/nginx-debug
 debug: build/sbin/nginx-debug

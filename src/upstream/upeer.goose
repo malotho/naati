@@ -4,6 +4,7 @@
 // (ngx_http_upstream_round_robin.c) and the hash, ip_hash, least_conn and random balancers, dispatched by
 // the upstream block's kind with match (no function pointers). State per request lives in UpSel.
 import std;
+import conf.inet;
 import conf.http_conf;
 import conf.http_upstream;
 import http.htime;
@@ -17,7 +18,7 @@ struct UpSel {
     tries: i64 = 0,                // pc->tries
     // hash / ip_hash state
     hkey: u8[..256] = [], hash: u64 = 0, rehash: i64 = 0, htries: i64 = 0,
-    paddr: u32 = 0, pport: i64 = 0, phost: i64 = -1,   // the chosen peer's address (it may move in a zone's list)
+    pfam: i64 = 0, paddr: u32 = 0, pa6: u8[16] = [0; 16], pport: i64 = 0, phost: i64 = -1,   // the chosen peer's address (it may move in a zone's list)
     psid: u8[..32] = [],           // pc->sid of the chosen peer
     hint: u8[..64] = [], has_hint: bool = false,   // pc->hint: the server ID a sticky request asks for
 }
@@ -203,16 +204,25 @@ fn us_get_chash(s: UpSel&) -> i64 {
     return -1;
 }
 
-fn us_get_ip_hash(s: UpSel&, client: u32) -> i64 {
+fn us_get_ip_hash(s: UpSel&, client: GAddr) -> i64 {
     let b .= up_blocks[s.ub];
     if s.htries > 20 || b.p_n < 2 { return us_get_rr(s); }
     let now = ht_sec;
     let st = us_by_sid(s);
     if st >= 0 { return us_got(s, b.p_start + st, st); }
     var hash = s.hash;
-    let a: u64[3] = [(client >> 24) & 255, (client >> 16) & 255, (client >> 8) & 255];
+    var a: u8[16] = [0; 16];
+    var alen: i64 = 3;
+    if client.fam == 6 {
+        a = client.v6;
+        alen = 16;
+    } else if client.fam == 4 {
+        a[0] = ((client.v4 >> 24) & 255) as u8;
+        a[1] = ((client.v4 >> 16) & 255) as u8;
+        a[2] = ((client.v4 >> 8) & 255) as u8;
+    }
     loop {
-        for i in 3 { hash = (hash * 113 + a[i]) % 6271; }
+        for i in alen { hash = (hash * 113 + (a[i] as u64)) % 6271; }
         var w = (hash % (b.p_weight as u64)) as i64;
         var p = 0;
         while w >= up_peers[b.p_start + p].weight { w -= up_peers[b.p_start + p].weight; p++; }
@@ -317,7 +327,7 @@ fn us_get_random(s: UpSel&) -> i64 {
     return -1;
 }
 
-fn us_get_local(s: UpSel&, client: u32) -> i64 {
+fn us_get_local(s: UpSel&, client: GAddr) -> i64 {
     let b .= up_blocks[s.ub];
     return match b.kind {
         UB_HASH => if b.consistent { us_get_chash(s) } else { us_get_hash(s) },
@@ -371,7 +381,7 @@ fn us_free_local(s: UpSel&, failed: bool) -> bool {
 }
 
 // peer.get: 0 with s.peer chosen, -1 busy (no live upstreams). A block in a zone works on the shared record.
-fn us_get(s: UpSel&, client: u32) -> i64 {
+fn us_get_addr(s: UpSel&, client: GAddr) -> i64 {
     if up_blocks[s.ub].zone < 0 {
         let rc = us_get_local(s, client);
         if rc == 0 { us_note(s); }
@@ -388,13 +398,25 @@ fn us_get(s: UpSel&, client: u32) -> i64 {
     return -1;
 }
 
+fn us_get(s: UpSel&, client: u32) -> i64 {
+    return us_get_addr(s, GAddr { fam: 4, v4: client });
+}
+
 fn us_note(s: UpSel&) {
     let p .= up_peers[s.peer];
     s.psid.clear();
     s.psid.append(p.sid[..]);
+    s.pfam = p.fam;
     s.paddr = p.addr;
+    s.pa6 = p.a6;
     s.pport = p.port;
     s.phost = p.host;
+}
+
+fn us_match_peer(s: UpSel&, p: UpPeer&) -> bool {
+    if p.host != s.phost || p.fam != s.pfam || p.port != s.pport { return false; }
+    if p.fam == 6 { return p.a6 == s.pa6; }
+    return p.addr == s.paddr;
 }
 
 // The chosen peer in the (re-read) list: -1 when it left the list
@@ -405,12 +427,10 @@ fn us_find(s: UpSel&) -> i64 {
     let nstat = if s.backup { b.b_static } else { b.p_static };
     if s.peer >= start && s.peer < start + nstat { return s.peer; }
     if s.peer >= start && s.peer < start + n {
-        let p .= up_peers[s.peer];
-        if p.host == s.phost && p.addr == s.paddr && p.port == s.pport { return s.peer; }
+        if us_match_peer(s, up_peers[s.peer]) { return s.peer; }
     }
     for i in nstat..n {
-        let p .= up_peers[start + i];
-        if p.host == s.phost && p.addr == s.paddr && p.port == s.pport { return start + i; }
+        if us_match_peer(s, up_peers[start + i]) { return start + i; }
     }
     return -1;
 }
@@ -451,8 +471,8 @@ fn us_by_sid(s: UpSel&) -> i64 {
     return -1;
 }
 
-// pc->name: the configured text, or "addr:port" of a resolved peer
+// pc->name: the configured text, or "addr:port" / "[addr]:port" of a resolved peer
 fn us_peer_name(p: UpPeer&, out: u8[>..<]&) {
     if p.name.len > 0 { out.append(hs(p.name)); return; }
-    format(out, (p.addr >> 24) & 255, ".", (p.addr >> 16) & 255, ".", (p.addr >> 8) & 255, ".", p.addr & 255, ":", p.port);
+    in_ntop_port(out, p.fam, p.addr, p.a6, p.port);
 }
