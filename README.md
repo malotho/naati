@@ -31,6 +31,9 @@
 
 </div>
 
+> [!WARNING]
+> **Experimental software:** `naati` is experimental (`v0.1.x`) and is **not ready for production use yet**. Use it for testing, staging, benchmarks, and shadow-traffic evaluation, and please report any issues you hit on GitHub.
+
 **naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged, in **69,226 lines** (vs **226,994 lines** in NGINX 1.30.8, 70% fewer lines), continuously verified against the upstream NGINX test suite.
 
 ## Why naati
