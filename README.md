@@ -31,7 +31,7 @@
 
 </div>
 
-**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged, in **68,864 lines** (vs **226,994 lines** in NGINX 1.30.8, 70% fewer lines), continuously verified against the upstream NGINX test suite.
+**naati** runs your existing NGINX 1.x `nginx.conf`, CLI flags, reload signals, and container layouts unchanged, in **69,226 lines** (vs **226,994 lines** in NGINX 1.30.8, 70% fewer lines), continuously verified against the upstream NGINX test suite.
 
 ## Why naati
 
@@ -96,7 +96,7 @@ Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/na
 
 ## Drop-In Quickstart
 
-Swap a single line in your `Dockerfile` — mirrors the official `nginx` layout (`/etc/nginx/nginx.conf`, `/etc/nginx/mime.types`, `fastcgi_params` / `fastcgi.conf` / `uwsgi_params` / `scgi_params`, `/etc/nginx/conf.d/`, `/etc/nginx/templates/*.template`, cgroup worker auto-tuning, `SIGQUIT`, and `/usr/sbin/nginx -> /usr/sbin/naati`):
+Swap a single line in your `Dockerfile`: mirrors the official `nginx` layout (`/etc/nginx/nginx.conf`, `/etc/nginx/mime.types`, `fastcgi_params` / `fastcgi.conf` / `uwsgi_params` / `scgi_params`, `/etc/nginx/conf.d/`, `/etc/nginx/templates/*.template`, cgroup worker auto-tuning, `SIGQUIT`, and `/usr/sbin/nginx -> /usr/sbin/naati`):
 
 ```diff
 - FROM nginx:1.26
@@ -113,7 +113,7 @@ docker run --rm -p 8080:80 \
 See [**malotho/naati-examples**](https://github.com/malotho/naati-examples) for runnable real-world 1-line migrations (WordPress + PHP-FPM + MariaDB, Node.js + Redis load balancer, and React SPA) with unmodified upstream `nginx.conf` files.
 
 > [!TIP]
-> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.11`, `:0.1.11-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
+> **Production & Linux Packages:** Pin versioned tags (e.g. `:0.1.12`, `:0.1.12-unprivileged`) or use `ghcr.io/malotho/naati:unprivileged` (UID `101`, port `8080`) for non-root Kubernetes / OpenShift pods. Native `.deb`, `.rpm`, and tarballs with `SHA256SUMS` (plus optional `naati-nginx-compat` shim) are on [GitHub Releases](https://github.com/malotho/naati/releases).
 
 ## Supported Features
 
@@ -140,11 +140,11 @@ No Python is used anywhere. C lives only in `native/` as thin OS/library binding
 
 ## Documentation
 
-Full documentation is live at **[malotho.github.io/naati](https://malotho.github.io/naati/)** — plus in-repo [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (system overview), [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) (improvements & roadmap), [`PERF.md`](PERF.md) (benchmarks & local harness), [`SECURITY.md`](SECURITY.md) (security policy & reporting), and [`CONTRIBUTING.md`](CONTRIBUTING.md) (contribution guidelines).
+Full documentation is live at **[malotho.github.io/naati](https://malotho.github.io/naati/)**, plus in-repo [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (system overview), [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) (improvements & roadmap), [`PERF.md`](PERF.md) (benchmarks & local harness), [`SECURITY.md`](SECURITY.md) (security policy & reporting), and [`CONTRIBUTING.md`](CONTRIBUTING.md) (contribution guidelines).
 
 ## License
 
-**naati** is open source under the [**Apache License 2.0**](LICENSE) — free for commercial and enterprise use, with an explicit patent grant and no separate CLA required. See [`NOTICE`](NOTICE) for attribution notices, [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) for bundled/linked components and trademark guidelines, and [`CITATION.cff`](CITATION.cff) for citations.
+**naati** is open source under the [**Apache License 2.0**](LICENSE), free for commercial and enterprise use, with an explicit patent grant and no separate CLA required. See [`NOTICE`](NOTICE) for attribution notices, [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) for bundled/linked components and trademark guidelines, and [`CITATION.cff`](CITATION.cff) for citations.
 
 <p align="center">
   <strong>Copyright &copy; 2026 The naati Authors</strong><br />
