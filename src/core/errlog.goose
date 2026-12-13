@@ -9,24 +9,31 @@ import core.syslog;
 
 var errlog_fd: i32 = 2;
 
+fn errlog_chown_fd(fd: i32) {
+    if hio_geteuid() != 0 || !ccf.user_set || fd <= 2 { return; }
+    let _ = io_fchown_reg(fd, ccf.uid, -1);
+}
+
 fn errlog_open() -> bool {
     if ccf.errlog_stderr { errlog_fd = 2; return true; }
     let fd = io_open_append(ccf.errlog);
     if fd < 0 { return false; }
+    errlog_chown_fd(fd);
     errlog_fd = fd;
     return true;
 }
 
-// USR1: reopen the log file in place.
+// USR1: reopen the log file in place (master also chowns newly created regular files to the worker user).
 fn errlog_reopen() {
     if ccf.errlog_stderr { return; }
     let fd = io_open_append(ccf.errlog);
     if fd < 0 { return; }
+    errlog_chown_fd(fd);
     if errlog_fd > 2 { proc_dup2(fd, errlog_fd); io_close(fd); } else { errlog_fd = fd; }
     for &x in core_xlogs {
         if x.fd <= 2 { continue; }
         let n = io_open_append(x.path);
-        if n >= 0 { proc_dup2(n, x.fd); io_close(n); }
+        if n >= 0 { errlog_chown_fd(n); proc_dup2(n, x.fd); io_close(n); }
     }
 }
 
@@ -42,7 +49,10 @@ fn elog(level: i64, msg: const u8[:]) {
     l.push(10);
     for &x in core_xlogs {
         if level < x.level { continue; }
-        if x.fd < 0 { x.fd = io_open_append(x.path); }
+        if x.fd < 0 {
+            x.fd = io_open_append(x.path);
+            if x.fd >= 0 { errlog_chown_fd(x.fd); }
+        }
         if x.fd >= 0 { io_write(x.fd, l); }
     }
     if level < ccf.errlog_level { return; }

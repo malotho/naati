@@ -8,6 +8,7 @@
 import std;
 import slot_pool;
 import core.sys;
+import core.build_conf;
 import tls.tio;
 import http.hsys;
 import http.hreq;
@@ -42,7 +43,6 @@ extern fn uio_so_keepalive(fd: i32) -> i32;
 extern fn uio_so_error(fd: i32) -> i32;
 extern fn uio_peek(fd: i32) -> i64;
 extern fn uio_open_temp(path: const u8[:], mode: i32) -> i32;
-extern fn uio_mkdir(path: const u8[:], mode: i32) -> i32;
 extern fn uio_unlink(path: const u8[:]) -> i32;
 extern fn uio_pwrite(fd: i32, a: const u8[:], off: i64) -> i64;
 extern fn uio_writev4(fd: i32, a: const u8[:], b: const u8[:], c: const u8[:], d: const u8[:]) -> i64;
@@ -501,7 +501,7 @@ fn up_init_request(idx: i64, ui: i64) {
         if crc == UCR_BUSY { u.phase = UP_CACHE_WAIT; up_timer(u, ui, uc_lock_delay(u)); return; }
         if crc == UCR_ERROR { up_client_finalize(idx, 500); return; }
         if crc == UCR_OK {
-            if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
+            if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
             let bg = u.cc.bg_pending;
             let src = uc_send(idx, ui);
             if src == 0 {
@@ -951,6 +951,44 @@ fn up_timeout(ui: i64) {
     }
 }
 
+// Checks if the upstream already sent an early response (e.g. Go net/http or auth 401/413 closing while a large
+// request body is still being sent). Returns true if response bytes were read and handled via UP_HEAD.
+fn up_try_early_head(idx: i64, ui: i64) -> bool {
+    var c .= hn_conns.items[idx];
+    var r .= cq(c);
+    var u .= up_pool.items[ui];
+    if up_more_mode || u.p2.on || u.rq_pos != u.rq_len || !u.request_sent { return false; }
+    let C .= um_conf(u);
+    if u.b_cap == 0 { hn_grow(u.b_off, u.b_cap, C.buffer_size); }
+    let hcap = if C.buffer_size < u.b_cap { C.buffer_size } else { u.b_cap };
+    if u.b_last >= hcap { return false; }
+    let room = hcap - u.b_last;
+    let got = up_read(u, hn_mem.items[u.b_off + u.b_last..u.b_off + hcap]);
+    if got <= 0 { return false; }
+    u.st[u.cur].bytes_received += got;
+    u.b_last += got;
+    u.response_received = true;
+    // Keep u.request_body_sent false: the upstream answered before receiving the full body, so the socket must not be reused in keepalive.
+    u.keepalive = false;
+    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 {
+        r.keepalive = false;
+        r.lingering_close = true;
+        r.body_aborted = true;
+    }
+    u.phase = UP_HEAD;
+    u.rready = got == room || u.pending_eof;
+    up_timer(u, ui, C.read_timeout);
+    let rc = um_parse_head(r, u);
+    if rc == -3 { up_next(idx, ui, FT_INVALID_HEADER); return true; }
+    if rc == UC_AGAIN {
+        if u.rready { up_read_head(idx, ui); }
+        return true;
+    }
+    up_untimer(u);
+    if up_head_done(idx, ui) { up_read_head(idx, ui); }
+    return true;
+}
+
 // ---- sending the request ----
 fn up_send(idx: i64, ui: i64) {
     var c .= hn_conns.items[idx];
@@ -965,6 +1003,7 @@ fn up_send(idx: i64, ui: i64) {
         up_read_head(idx, ui);
         return;
     }
+    if u.rready && !u.wready && up_try_early_head(idx, ui) { return; }
     if !u.wready { return; }
     loop {
         if u.p2.on && u.p2.out_len > 0 && !px2_mid_frame(u) {
@@ -1056,11 +1095,17 @@ fn up_send(idx: i64, ui: i64) {
         if u.cb_spill { boff = u.cb_off - u.sb_from; }
         let bto = if u.cb_spill { if bend < u.sb_to { bend } else { u.sb_to } } else { bend };
         let body = if u.send_body && u.body_pos < bto { hn_mem.items[boff + u.body_pos..boff + bto] } else { hn_mem.items[0..0] };
-        let tr = if u.sfc { u.trl[u.st_pos..u.st_len] } else { "\r\n0\r\n\r\n"[u.st_pos..u.st_len] };
+        let tr = if bto < bend { hn_mem.items[0..0] } else if u.sfc { u.trl[u.st_pos..u.st_len] } else { "\r\n0\r\n\r\n"[u.st_pos..u.st_len] };
         if head.len + fr.len + body.len + tr.len == 0 { break; }
         let n = up_writev4(u, head, fr, body, tr);
         if n < 0 {
-            if -n == E_AGAIN { u.wready = false; if !up_more_mode { up_timer(u, ui, um_conf(u).send_timeout); } return; }
+            if -n == E_AGAIN {
+                if u.rready && up_try_early_head(idx, ui) { return; }
+                u.wready = false;
+                if !up_more_mode { up_timer(u, ui, um_conf(u).send_timeout); }
+                return;
+            }
+            if (-n == 32 || -n == 104) && up_try_early_head(idx, ui) { return; }
             let level = if -n == 32 || -n == 104 { 4 } else { 3 };
             up_log(r, level, -n, "writev() failed", "sending request to upstream");
             u.request_sent = true;
@@ -1089,6 +1134,7 @@ fn up_send(idx: i64, ui: i64) {
     u.request_sent = true;
     if !up_more_mode { up_untimer(u); }
     if u.send_body && u.nobuf && (!u.cb_done || ((u.sch || u.sfc || u.sh2) && !u.s_last)) {
+        if u.rready && up_try_early_head(idx, ui) { return; }
         // the rest of the body is still to come from the client
         if !u.cb_done {
             hn_timer(c, idx, L.client_body_timeout);
@@ -1367,7 +1413,7 @@ fn up_finalize(idx: i64, ui: i64, rc: i64) {
     }
     let prev = u.phase;
     u.phase = UP_DONE;
-    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
+    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     if !u.header_sent || rc == 408 || rc == 499 {
         up_client_finalize(idx, if rc == -1 { 500 } else { rc });
         return;
@@ -1385,6 +1431,7 @@ fn up_client_finalize(idx: i64, status: i64) {
         if up_pool.items[c.up].has_body && !up_pool.items[c.up].cb_done && c.h2s < 0 && c.h3s < 0 {
             r.keepalive = false;
             r.lingering_close = true;
+            r.body_aborted = true;
         }
         up_pool.items[c.up].phase = UP_DONE;
     }
@@ -1432,7 +1479,7 @@ fn up_send_response(idx: i64, ui: i64) {
     var u .= up_pool.items[ui];
     let C .= um_conf(u);   // resolved once: u.module and u.loc do not change here
     let L .= hc_locs[u.loc];
-    if u.has_body && !u.cb_done && !u.p2.more && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
+    if u.has_body && !u.cb_done && !u.p2.more && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     if u.p2.on && !u.p2.end_stream && um_conf(u).pass_trailers {
         r.expect_trailers = true;
     }
@@ -2008,7 +2055,7 @@ fn up_body_start(idx: i64, ui: i64) -> i64 {
     var u .= up_pool.items[ui];
     if r.sr >= 0 { return sr_up_body(idx, ui); }
     let L .= hc_locs[u.loc];
-    if r.discard_body {
+    if r.discard_body || r.body_aborted {
         u.cb_done = true;
         u.has_body = false;
         return 0;
@@ -2195,6 +2242,10 @@ fn up_body_complete(idx: i64, ui: i64) -> i64 {
     return 0;
 }
 
+fn up_resolve_temp(out: u8[>..]&, p: const u8[:]) {
+    if p.len > 0 && p[0] == '/' { out.append(p); } else { format(out, hc_prefix, p); }
+}
+
 // Opens the temporary body file (client_body_temp_path): its descriptor stays open for sending.
 var up_temp_seq: i64 = 0;
 fn up_body_open(r: Req&, u: UpCtx&) -> bool {
@@ -2202,7 +2253,7 @@ fn up_body_open(r: Req&, u: UpCtx&) -> bool {
     let L .= hc_locs[u.loc];
     let B = if L.px_body >= 0 { up_bodylocs[L.px_body] } else { BodyLoc {} };
     var dir: u8[>..] = [];
-    if B.temp_path.len > 0 { dir.append(hs(B.temp_path)); } else { format(dir, hc_prefix, "client_body_temp"); }
+    if B.temp_path.len > 0 { dir.append(hs(B.temp_path)); } else { up_resolve_temp(dir, NGX_CLIENT_BODY_TEMP_PATH); }
     if dir.len + 12 > 256 {
         hl_req_error(r, 3, -1, str("client_body_temp_path too long: \"", dir, "\""));
         return false;
@@ -2625,7 +2676,7 @@ fn up_xa_redirect(idx: i64, ui: i64) {
     uc_release(u);
     u.cc = UpCache {};
     u.phase = UP_DONE;
-    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
+    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     var uri: u8[>..<] = [];
     uri.append(rq_s(r, u.xa_uri));
     ho_reset();
@@ -2710,13 +2761,13 @@ fn us_free_learn(u: UpCtx&) -> bool {
 var up_store_seq: i64 = 0;
 // The default <prefix>_temp_path the store file is created in (the module's ngx_path_init_t)
 fn um_temp_dir(u: UpCtx&) -> u8[:] {
-    return match u.module { UM_FASTCGI => "fastcgi_temp", UM_UWSGI => "uwsgi_temp", UM_SCGI => "scgi_temp", _ => "proxy_temp" };
+    return match u.module { UM_FASTCGI => NGX_FASTCGI_TEMP_PATH, UM_UWSGI => NGX_UWSGI_TEMP_PATH, UM_SCGI => NGX_SCGI_TEMP_PATH, _ => NGX_PROXY_TEMP_PATH };
 }
 
 fn up_store_open(r: Req&, u: UpCtx&) {
     if um_conf(u).store == 0 || u.status_n != 200 || r.header_only || !u.buffering { return; }
     var dir: u8[>..] = [];
-    format(dir, hc_prefix, um_temp_dir(u));
+    up_resolve_temp(dir, um_temp_dir(u));
     if dir.len + 12 > 256 {
         hl_req_error(r, 3, -1, str("proxy_temp_path too long: \"", dir, "\""));
         return;
@@ -2822,7 +2873,7 @@ fn up_cache_stale(idx: i64, ui: i64) {
     var c .= hn_conns.items[idx];
     var r .= cq(c);
     var u .= up_pool.items[ui];
-    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
+    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     up_cache_drop_peer(u);
     u.cc.status = CS_STALE;
     var rc: i64 = 500;
@@ -2838,7 +2889,7 @@ fn up_cache_revalidated(idx: i64, ui: i64) {
     var c .= hn_conns.items[idx];
     var r .= cq(c);
     var u .= up_pool.items[ui];
-    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; }
+    if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     let reval_nocache = !u.cc.cacheable || u.cc.no_cache || u.cc.expired;
     var valid = if reval_nocache { 0 } else { u.cc.valid_sec };
     var upd = u.cc.updating_sec;

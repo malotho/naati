@@ -574,7 +574,7 @@ var hc_socks: HSock[>..<] = [];
 // ---- logs ----
 struct HFmt { name: HStr, cv: CVal, escape: i64 }      // escape: 0 default, 1 json, 2 none
 var hc_fmts: HFmt[>..<] = [];
-struct HLogFile { path: HStr, fd: i64, gz: i64 = 0 }    // gz: access_log ... gzip[=level]
+struct HLogFile { path: HStr, fd: i64, gz: i64 = 0, buf_size: i64 = 0, flush_ms: i64 = 0 }    // gz: gzip[=level], buf_size: buffer=, flush_ms: flush=
 var hc_logfiles: HLogFile[>..<] = [];
 
 // error logs: chains of (file, level); a location refers to the first entry of its chain.

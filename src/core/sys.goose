@@ -24,6 +24,8 @@ extern fn io_close(fd: i32);
 extern fn io_shutdown_wr(fd: i32);
 extern fn io_open_append(path: const u8[:]) -> i32;
 extern fn io_open_trunc(path: const u8[:]) -> i32;
+extern fn io_fchown_reg(fd: i32, uid: i32, gid: i32) -> i32;
+extern fn io_chown_dir(path: const u8[:], uid: i32, gid: i32) -> i32;
 extern fn io_stat(path: const u8[:], out: FileStat&) -> i32;
 extern fn io_read_file(path: const u8[:], dst: u8[:]) -> i64;
 extern fn io_time_ns() -> i64;
@@ -209,6 +211,7 @@ extern fn uio_bind6(fd: i32, addr16: const u8[:], port: i32) -> i32;
 extern fn uio_transparent6(fd: i32) -> i32;
 extern fn uio_udp_connect6(addr16: const u8[:], port: i32) -> i32;
 extern fn uio_resolve_all(host: const u8[:], out: u8[>..]&) -> i32;
+extern fn uio_mkdir(path: const u8[:], mode: i32) -> i32;
 
 // uring.h
 extern fn ur_setup(rx_arena: u8[:]) -> i32;

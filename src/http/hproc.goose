@@ -904,7 +904,7 @@ fn hx_index(r: Req&) -> i64 {
                 let de = hf_test(dpath, isd);
                 if de != 0 {
                     if de == E_MLINK || de == E_LOOP { return 403; }
-                    if de == E_NOENT { return hx_index_error(r, L, dpath, E_NOENT); }
+                    if de == E_NOENT { return hx_index_error(r, L, path, E_NOENT); }
                     if de != E_ACCES {
                         hl_req_error(r, 3, de, str("stat() \"", dpath, "\" failed"));
                         return 500;

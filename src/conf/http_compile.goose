@@ -115,10 +115,16 @@ fn hc_error_log(n: i64, head: i64&, first: bool) -> bool {
     return true;
 }
 
-fn hc_logfile(path: HStr) -> i64 {
-    for &f, i in hc_logfiles { if hs(f.path) == hs(path) { return i; } }
-    hc_logfiles.push(HLogFile { path: path, fd: -1 });
+fn hc_logfile_ex(path: HStr, gz: i64, buf_size: i64, flush_ms: i64) -> i64 {
+    for &f, i in hc_logfiles {
+        if hs(f.path) == hs(path) && f.gz == gz && f.buf_size == buf_size && f.flush_ms == flush_ms { return i; }
+    }
+    hc_logfiles.push(HLogFile { path: path, fd: -1, gz: gz, buf_size: buf_size, flush_ms: flush_ms });
     return (hc_logfiles.len - 1);
+}
+
+fn hc_logfile(path: HStr) -> i64 {
+    return hc_logfile_ex(path, 0, 0, 0);
 }
 
 fn hc_find_fmt(name: const u8[:]) -> i64 {
@@ -225,15 +231,25 @@ fn hc_access_log(n: i64, L: HLoc&, seen: BlkSeen&) -> bool {
         let full = if v.len > 0 && v[0] == '/' { str(v) } else { str(hc_prefix, v) };
         if !hc_compile_cv(full, a.pcv, m) { return hc_fail(n, m); }
         a.vpath = true;
-    } else if sidx < 0 { a.file = hc_logfile(hc_full_name(v)); }
+    }
+    var gz: i64 = 0;
+    var buf_size: i64 = 0;
+    var flush_ms: i64 = 0;
     var i = 3;
     while i <= node_nargs(n) {
         let p = node_arg(n, i);
         if hc_has_prefix(p, "buffer=") {
             if a.vpath { return hc_fail(n, "buffered logs cannot have variables in name"); }
-            if ngx_parse_size(p[7..]) <= 0 { return hc_fail(n, str("invalid buffer size \"", p[7..], "\"")); }
+            if sidx >= 0 { return hc_fail(n, "logs to syslog cannot be buffered"); }
+            let sz = ngx_parse_size(p[7..]);
+            if sz <= 0 { return hc_fail(n, str("invalid buffer size \"", p[7..], "\"")); }
+            buf_size = sz;
         } else if hc_has_prefix(p, "flush=") {
-            if ngx_parse_time(p[6..], false) <= 0 { return hc_fail(n, str("invalid flush time \"", p[6..], "\"")); }
+            if a.vpath { return hc_fail(n, "buffered logs cannot have variables in name"); }
+            if sidx >= 0 { return hc_fail(n, "logs to syslog cannot be buffered"); }
+            let fm = ngx_parse_time(p[6..], false);
+            if fm <= 0 { return hc_fail(n, str("invalid flush time \"", p[6..], "\"")); }
+            flush_ms = fm;
         } else if hc_has_prefix(p, "if=") {
             var m: u8[>..] = [];
             if !hc_compile_cv(p[3..], a.cond, m) { return hc_fail(n, m); }
@@ -244,12 +260,16 @@ fn hc_access_log(n: i64, L: HLoc&, seen: BlkSeen&) -> bool {
                 lv = ngx_atoi(p[5..]);
                 if lv < 1 || lv > 9 { return hc_fail(n, str("invalid compression level \"", p[5..], "\"")); }
             }
-            if a.file >= 0 { hc_logfiles[a.file].gz = lv; }
+            if a.vpath { return hc_fail(n, "buffered logs cannot have variables in name"); }
+            if sidx >= 0 { return hc_fail(n, "logs to syslog cannot be buffered"); }
+            gz = lv;
         } else {
             return hc_fail(n, str("invalid parameter \"", p, "\""));
         }
         i++;
     }
+    if (flush_ms > 0 || gz > 0) && buf_size == 0 { buf_size = 65536; }
+    if sidx < 0 && !a.vpath { a.file = hc_logfile_ex(hc_full_name(v), gz, buf_size, flush_ms); }
     hc_alogs.push(a);
     L.alog_n++;
     return true;
@@ -426,9 +446,17 @@ fn hc_expires(n: i64, L: HLoc&, seen: BlkSeen&) -> bool {
     return true;
 }
 
-fn hc_types_block(n: i64, L: HLoc&) -> bool {
-    L.types_start = hc_types.len;
-    L.types_n = 0;
+fn hc_types_block(n: i64, L: HLoc&, seen: BlkSeen&) -> bool {
+    if !seen.types {
+        L.types_start = hc_types.len;
+        L.types_n = 0;
+        seen.types = true;
+    } else if L.types_start + L.types_n != hc_types.len {
+        let old_start = L.types_start;
+        let old_n = L.types_n;
+        L.types_start = hc_types.len;
+        for j in old_n { hc_types.push(hc_types[old_start + j]); }
+    }
     var i = n + 1;
     while i < nodes.len && nodes[i].parent >= n {
         if nodes[i].parent == n {
@@ -437,9 +465,17 @@ fn hc_types_block(n: i64, L: HLoc&) -> bool {
             for k in 1..node_nargs(i) + 1 {
                 var low: u8[>..] = [];
                 for ch in node_arg(i, k) { low.push(if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }); }
-                var dup = false;
-                for j in L.types_n { if hs(hc_types[L.types_start + j].ext) == low[..] { dup = true; } }
-                if dup { continue; }
+                var found = -1;
+                for j in L.types_n { if hs(hc_types[L.types_start + j].ext) == low[..] { found = j; break; } }
+                if found >= 0 {
+                    let prev = hs(hc_types[L.types_start + found].mime);
+                    let cur = hs(mime);
+                    if prev != cur {
+                        format(hc_warns, "duplicate extension \"", low, "\", content type: \"", cur, "\", previous content type: \"", prev, "\" in ", conf_files[nodes[i].file][..], ":", nodes[i].line, "\n");
+                    }
+                    hc_types[L.types_start + found].mime = mime;
+                    continue;
+                }
                 hc_types.push(HType { ext: hs_add(low), mime: mime });
                 L.types_n++;
             }
@@ -706,7 +742,7 @@ fn hc_apply(n: i64, level: i64, li: i64, si: i64, seen: BlkSeen&) -> bool {
     if nodes[n].is_block {
         if name == "server" || name == "location" { return true; }
         if name == "upstream" { return up_block(n); }
-        if name == "types" { return hc_types_block(n, L); }
+        if name == "types" { return hc_types_block(n, L, seen); }
         return hc_unsupported(n);
     }
     if hc_is_noop(name) { return true; }
@@ -1052,7 +1088,10 @@ fn http_compile(prefix: const u8[:]) -> bool {
             hc_pid_path.append(hs(p));
         } else if nm == "http" { hc_http_node = i; }
     }
-    if hc_pid_path.len == 0 { hc_pid_path.append(hc_prefix); hc_pid_path.append(NGX_PID_PATH); }
+    if hc_pid_path.len == 0 {
+        let pp = hc_full_name(NGX_PID_PATH);
+        hc_pid_path.append(hs(pp));
+    }
     if main_log < 0 {
         let p = if hc_errlog_default.len > 0 { hc_errlog_default[..] } else { NGX_ERROR_LOG_PATH };
         hc_errlogs.push(HErrLog { path: hc_full_name(p), level: 4, fd: -1, next: -1 });
@@ -1122,7 +1161,7 @@ fn http_compile(prefix: const u8[:]) -> bool {
     var need_def = false;
     for &l in hc_locs { if !l.alog_set { need_def = true; } }
     if need_def {
-        hc_alogs.push(ALog { file: hc_logfile(hc_full_name("logs/access.log")), fmt: 0, cond: CVal {}, has_cond: false });
+        hc_alogs.push(ALog { file: hc_logfile(hc_full_name(NGX_HTTP_LOG_PATH)), fmt: 0, cond: CVal {}, has_cond: false });
         for &l in hc_locs { if !l.alog_set { l.alog_start = def_log; l.alog_n = 1; } }
     }
     if !hm_finish() { return false; }
@@ -1249,7 +1288,8 @@ fn hc_finalize_fast() {
         let srv_verify = L.srv >= 0 && hc_srvs[L.srv].tls >= 0 && tl_confs[hc_srvs[L.srv].tls].verify > 0;
         let simple_log = L.alog_off || (L.alog_n == 1 && !hc_alogs[L.alog_start].has_cond
             && hc_alogs[L.alog_start].fmt == 0 && hc_alogs[L.alog_start].syslog < 0
-            && !hc_alogs[L.alog_start].vpath && hc_logfiles[hc_alogs[L.alog_start].file].gz == 0);
+            && !hc_alogs[L.alog_start].vpath && hc_logfiles[hc_alogs[L.alog_start].file].gz == 0
+            && hc_logfiles[hc_alogs[L.alog_start].file].buf_size == 0);
         L.fast_cacheable = L.fast_hdr && !hc_has_sent_http && !srv_rw && !srv_verify
             && L.uid_enable == 0 && L.ka_timeout > 0 && L.ka_header == 0 && L.ka_requests > 1
             && L.lr.n == 0 && L.lra.n == 0 && L.post_action.len == 0

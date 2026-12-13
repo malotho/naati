@@ -137,16 +137,25 @@ fn sm_access_log(n: i64, S: SSrv&) -> bool {
         let full = if v.len > 0 && v[0] == '/' { str(v) } else { str(hc_prefix, v) };
         if !sm_cv(n, full, a.pcv) { return false; }
         a.vpath = true;
-    } else if sidx < 0 { a.file = hc_logfile(hc_full_name(v)); }
+    }
+    var gz: i64 = 0;
+    var buf_size: i64 = 0;
+    var flush_ms: i64 = 0;
     var i = 3;
     while i <= node_nargs(n) {
         let p = node_arg(n, i);
         if hc_has_prefix(p, "buffer=") {
             if a.vpath { return hc_fail(n, "buffered logs cannot have variables in name"); }
             if sidx >= 0 { return hc_fail(n, "logs to syslog cannot be buffered"); }
-            if ngx_parse_size(p[7..]) <= 0 { return hc_fail(n, str("invalid buffer size \"", p[7..], "\"")); }
+            let sz = ngx_parse_size(p[7..]);
+            if sz <= 0 { return hc_fail(n, str("invalid buffer size \"", p[7..], "\"")); }
+            buf_size = sz;
         } else if hc_has_prefix(p, "flush=") {
-            if ngx_parse_time(p[6..], false) <= 0 { return hc_fail(n, str("invalid flush time \"", p[6..], "\"")); }
+            if a.vpath { return hc_fail(n, "buffered logs cannot have variables in name"); }
+            if sidx >= 0 { return hc_fail(n, "logs to syslog cannot be buffered"); }
+            let fm = ngx_parse_time(p[6..], false);
+            if fm <= 0 { return hc_fail(n, str("invalid flush time \"", p[6..], "\"")); }
+            flush_ms = fm;
         } else if hc_has_prefix(p, "if=") {
             if !sm_cv(n, p[3..], a.cond) { return false; }
             a.has_cond = true;
@@ -157,12 +166,15 @@ fn sm_access_log(n: i64, S: SSrv&) -> bool {
                 if lv < 1 || lv > 9 { return hc_fail(n, str("invalid compression level \"", p[5..], "\"")); }
             }
             if a.vpath { return hc_fail(n, "buffered logs cannot have variables in name"); }
-            if a.file >= 0 { hc_logfiles[a.file].gz = lv; }
+            if sidx >= 0 { return hc_fail(n, "logs to syslog cannot be buffered"); }
+            gz = lv;
         } else {
             return hc_fail(n, str("invalid parameter \"", p, "\""));
         }
         i++;
     }
+    if (flush_ms > 0 || gz > 0) && buf_size == 0 { buf_size = 65536; }
+    if sidx < 0 && !a.vpath { a.file = hc_logfile_ex(hc_full_name(v), gz, buf_size, flush_ms); }
     hc_alogs.push(a);
     L.alog_n++;
     return true;

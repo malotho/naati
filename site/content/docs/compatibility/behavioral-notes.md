@@ -30,13 +30,18 @@ weight: 4
 - HTTP/1.1 pipelined responses are coalesced when buffered. If a client aborts mid-pipeline, already-generated responses may be logged with their full body byte count.
 - Reused HTTP/2 upstream keepalive connections handle late `RST_STREAM` frames for completed streams cleanly instead of returning spurious `502` responses.
 - QUIC v1 / HTTP/3 server transport parameters advertise `max_udp_payload_size = 16200` (RFC 9000 §18.2, matching the 4×16,200 B UDP GSO train ceiling) rather than NGINX's `65527`, and incoming UDP datagrams above 16,384 bytes are discarded.
+- Over HTTP/3 (QUIC), `$http_host` is populated from the `:authority` pseudo-header (consistent with HTTP/2), whereas NGINX 1.30 populates only `$host` and leaves `$http_host` empty when no literal `Host` header field is sent.
 - **naati** includes built-in `brotli_static on|off|always;` support across HTTP/1.1, HTTP/2, and HTTP/3 without requiring an external C module.
+- `open_file_cache` caches file metadata and lookup errors in a 128-slot per-worker table revalidated after `open_file_cache_valid`, without holding open file descriptors; replaced files are therefore served with current content immediately rather than continuing to serve the old inode until revalidation.
 
 ## Security, Directives & Signals
 - `worker_processes auto;` and `worker_cpu_affinity auto;` read the process CPU affinity mask (`sched_getaffinity`) so containerized and cpuset-pinned deployments spawn and pin workers strictly to the allowed CPUs rather than all host cores.
 - `disable_symlinks off;` is accepted; enabling `disable_symlinks` (`on`, `if_not_owner`) fails closed at `-t` and startup. Write-side log and temporary opens avoid following symlinks.
 - `ssl_ech_file` and OpenSSL `engine:` private keys are not supported and are rejected at `-t`. Non-default values of `aio` (`off`), `directio` (`off`), `keepalive_min_timeout` (`0`), `add_header_inherit` (`on`), and `add_trailer_inherit` (`on`) are rejected at `-t`; `ssl_early_data` and `ssl_certificate_compression` are accepted with a startup warning.
 - `SIGHUP` (reload), `SIGUSR1` (log reopen), `SIGQUIT` (graceful drain), and `SIGTERM`/`SIGINT` are implemented; `SIGUSR2`/`SIGWINCH` live binary upgrade is on the roadmap.
+- Error log lines format process/thread IDs as `<pid>#0:` (matching NGINX built without `--with-threads`).
+- When no `user` directive is configured and running as root, workers drop privileges to the compiled-in default user (`--user`), falling back to `nobody` if that user does not exist on the host.
+- Buffered `access_log` (`buffer=` and `flush=`) holds lines in a per-file buffer (capped at 16 MiB per log file) and flushes when full, on the `flush=` timer, on `SIGUSR1`, or on worker exit. Multiple `access_log` directives referencing the same path with different buffering options open independent file descriptors/buffers rather than failing at `-t`.
 
 ## Platform Support
 - **Linux only (`io_uring` with automatic `epoll` fallback)** on `amd64` and `arm64`. macOS / BSD `kqueue` and Windows builds are not supported (run inside a Linux container or VM on macOS).

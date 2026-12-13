@@ -141,6 +141,23 @@ gs_i32 io_open_trunc(sl_u8 path) {
     int fd = open(p, O_WRONLY | O_TRUNC | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
     return fd < 0 ? -errno : fd;
 }
+/* fchown() for an opened regular log file (skips /dev/stdout, /dev/stderr, pipes, char devices): 0 or -errno. */
+gs_i32 io_fchown_reg(gs_i32 fd, gs_i32 uid, gs_i32 gid) {
+    struct stat st;
+    if (fstat(fd, &st) < 0) return -errno;
+    if (!S_ISREG(st.st_mode)) return 0;
+    return fchown(fd, (uid_t)uid, (gid_t)gid) < 0 ? -errno : 0;
+}
+/* fchown() on a non-symlink directory (O_DIRECTORY | O_NOFOLLOW) to avoid TOCTOU/symlink following: 0 or -errno. */
+gs_i32 io_chown_dir(sl_u8 path, gs_i32 uid, gs_i32 gid) {
+    char p[4096];
+    if (gs_cpath(path, p, sizeof p)) return -ENAMETOOLONG;
+    int fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    int r = fchown(fd, (uid_t)uid, (gid_t)gid) < 0 ? -errno : 0;
+    close(fd);
+    return r;
+}
 #include <signal.h>
 /* NGINX ignores SIGPIPE; a write to a peer-closed socket must return EPIPE, not kill the worker. */
 void io_ignore_sigpipe(void) { signal(SIGPIPE, SIG_IGN); }

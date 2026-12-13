@@ -11,6 +11,7 @@
 #include <grp.h>
 #include <sys/prctl.h>
 extern char *program_invocation_name;
+extern char **environ;
 static sigset_t gs_sigs(void) {
     sigset_t s; sigemptyset(&s);
     int l[] = { SIGHUP, SIGQUIT, SIGTERM, SIGINT, SIGCHLD, SIGUSR1, SIGUSR2, SIGWINCH };
@@ -39,11 +40,37 @@ gs_i32 proc_reap(ChildExit_g *out) {
     else { out->kind_g = 2; out->code_g = WTERMSIG(st); }
     return p;
 }
-/* Overwrites the argv area so ps shows the title (like ngx_setproctitle, without moving environ). */
+/* Relocates environ once (like ngx_init_setproctitle) and overwrites the contiguous argv+environ area. */
 void proc_set_title(sl_u8 t) {
     static size_t cap = 0;
     char *p = program_invocation_name;
-    if (!cap) { char b[4096]; int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC); ssize_t n = fd >= 0 ? read(fd, b, sizeof b) : 0; if (fd >= 0) close(fd); cap = n > 0 ? (size_t)n : strlen(p) + 1; }
+    if (!p) return;
+    if (!cap) {
+        char b[4096];
+        int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+        ssize_t n = fd >= 0 ? read(fd, b, sizeof b) : 0;
+        if (fd >= 0) close(fd);
+        char *last = p + (n > 0 ? (size_t)n : strlen(p) + 1);
+        if (environ) {
+            size_t esize = 0;
+            for (int i = 0; environ[i]; i++) esize += strlen(environ[i]) + 1;
+            if (esize > 0) {
+                char *copy = (char *)malloc(esize);
+                if (copy) {
+                    char *dst = copy;
+                    for (int i = 0; environ[i]; i++) {
+                        size_t elen = strlen(environ[i]) + 1;
+                        if (last == environ[i]) last = environ[i] + elen;
+                        memcpy(dst, environ[i], elen);
+                        environ[i] = dst;
+                        dst += elen;
+                    }
+                }
+            }
+        }
+        cap = (size_t)(last - p);
+        if (cap < 2) cap = strlen(p) + 1;
+    }
     size_t n = (size_t)t.len < cap - 1 ? (size_t)t.len : cap - 1;
     memset(p, 0, cap);
     memcpy(p, t.data, n);

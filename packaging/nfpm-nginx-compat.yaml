@@ -52,6 +52,10 @@ overrides:
       - nginx-core
       - nginx-filesystem
 
+rpm:
+  scripts:
+    posttrans: packaging/postinstall-nginx-compat.sh
+
 scripts:
   postinstall: packaging/postinstall-nginx-compat.sh
 
@@ -64,38 +68,35 @@ contents:
     file_info:
       mode: 0644
   - src: docker/nginx.conf
-    dst: /etc/nginx/nginx.conf
-    type: config|noreplace
+    dst: /usr/share/naati/nginx-compat/etc/nginx.conf
     file_info:
       mode: 0644
   - src: docker/mime.types
-    dst: /etc/nginx/mime.types
-    type: config|noreplace
+    dst: /usr/share/naati/nginx-compat/etc/mime.types
     file_info:
       mode: 0644
   - src: docker/fastcgi_params
-    dst: /etc/nginx/fastcgi_params
-    type: config|noreplace
+    dst: /usr/share/naati/nginx-compat/etc/fastcgi_params
     file_info:
       mode: 0644
   - src: docker/fastcgi.conf
-    dst: /etc/nginx/fastcgi.conf
-    type: config|noreplace
+    dst: /usr/share/naati/nginx-compat/etc/fastcgi.conf
     file_info:
       mode: 0644
   - src: docker/uwsgi_params
-    dst: /etc/nginx/uwsgi_params
-    type: config|noreplace
+    dst: /usr/share/naati/nginx-compat/etc/uwsgi_params
     file_info:
       mode: 0644
   - src: docker/scgi_params
-    dst: /etc/nginx/scgi_params
-    type: config|noreplace
+    dst: /usr/share/naati/nginx-compat/etc/scgi_params
     file_info:
       mode: 0644
   - src: docker/default.conf
-    dst: /etc/nginx/conf.d/default.conf
-    type: config|noreplace
+    dst: /usr/share/naati/nginx-compat/etc/conf.d/default.conf
+    file_info:
+      mode: 0644
+  - src: packaging/nginx-compat.logrotate
+    dst: /usr/share/naati/nginx-compat/nginx.logrotate
     file_info:
       mode: 0644
   - src: docker/index.html
@@ -114,11 +115,3 @@ contents:
     dst: /usr/share/licenses/naati-nginx-compat/THIRD_PARTY_LICENSES.md
     file_info:
       mode: 0644
-  - dst: /var/log/nginx
-    type: dir
-    file_info:
-      mode: 0755
-  - dst: /var/cache/nginx
-    type: dir
-    file_info:
-      mode: 0755
