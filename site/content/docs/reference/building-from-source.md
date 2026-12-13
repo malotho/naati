@@ -41,7 +41,15 @@ make naati \
   PREFIX=/etc/nginx \
   CONF_PATH=/etc/nginx/nginx.conf \
   ERROR_LOG_PATH=/var/log/nginx/error.log \
-  PID_PATH=/run/nginx.pid
+  HTTP_LOG_PATH=/var/log/nginx/access.log \
+  PID_PATH=/run/nginx.pid \
+  CLIENT_BODY_TEMP_PATH=/var/cache/nginx/client_temp \
+  PROXY_TEMP_PATH=/var/cache/nginx/proxy_temp \
+  FASTCGI_TEMP_PATH=/var/cache/nginx/fastcgi_temp \
+  UWSGI_TEMP_PATH=/var/cache/nginx/uwsgi_temp \
+  SCGI_TEMP_PATH=/var/cache/nginx/scgi_temp \
+  NGX_USER=nginx \
+  NGX_GROUP=nginx
 
 # Install /usr/sbin/naati (NGINX_COMPAT=1 also symlinks /usr/sbin/nginx)
 sudo make install NGINX_COMPAT=1
@@ -52,7 +60,15 @@ sudo make install NGINX_COMPAT=1
 | `PREFIX` | `/usr/local/nginx` | Default runtime prefix directory |
 | `CONF_PATH` | `conf/nginx.conf` | Default config file path (relative to `PREFIX` or absolute) |
 | `ERROR_LOG_PATH` | `logs/error.log` | Default error log path |
+| `HTTP_LOG_PATH` | `logs/access.log` | Default HTTP access log path |
 | `PID_PATH` | `logs/nginx.pid` | Default master PID file path |
+| `CLIENT_BODY_TEMP_PATH` | `client_body_temp` | Default client request body temporary directory |
+| `PROXY_TEMP_PATH` | `proxy_temp` | Default proxy temporary directory |
+| `FASTCGI_TEMP_PATH` | `fastcgi_temp` | Default FastCGI temporary directory |
+| `UWSGI_TEMP_PATH` | `uwsgi_temp` | Default uwsgi temporary directory |
+| `SCGI_TEMP_PATH` | `scgi_temp` | Default SCGI temporary directory |
+| `NGX_USER` | `nobody` | Default worker user when `user` is omitted from config |
+| `NGX_GROUP` | *(empty)* | Default worker group when `user` is omitted from config |
 | `SBINDIR` | `/usr/sbin` | Install destination for `make install` |
 | `LICENSEDIR` | `/usr/share/licenses/naati` | Install destination for `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.md` |
 | `DESTDIR` | *(empty)* | Staging prefix for distro packaging |

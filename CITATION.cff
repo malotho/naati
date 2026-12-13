@@ -1,5 +1,6 @@
 cff-version: 1.2.0
 title: "naati"
+version: "0.1.12"
 message: "If you use, benchmark, or reference naati in your work, please cite it using the metadata below."
 type: software
 authors:

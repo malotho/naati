@@ -34,7 +34,7 @@ server {
 
 ## Kubernetes Deployment (Unprivileged Pod)
 
-Pin a versioned tag such as `ghcr.io/malotho/naati:0.1.11-unprivileged` in production (or `:unprivileged` to track the latest stable release):
+Pin a versioned tag such as `ghcr.io/malotho/naati:0.1.12-unprivileged` in production (or `:unprivileged` to track the latest stable release):
 
 ```yaml
 apiVersion: apps/v1
@@ -72,7 +72,7 @@ spec:
           lifecycle:
             preStop:
               exec:
-                command: ["/usr/sbin/naati", "-s", "quit"]
+                command: ["/bin/sh", "-c", "sleep 5 && /usr/sbin/nginx -s quit"]
 ```
 
 *(Set `worker_processes` explicitly in your ConfigMap for unprivileged pods with CPU limits; `NAATI_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE=1` edits `/etc/nginx/nginx.conf` in place and requires write access to that file.)*

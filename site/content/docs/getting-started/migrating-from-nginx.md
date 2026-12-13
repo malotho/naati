@@ -34,7 +34,7 @@ Full dual-stack IPv4/IPv6 works out of the box across HTTP/1.1, HTTP/2, HTTP/3 (
 ### Clear On-Disk HTTP Cache Directories
 
 {{< callout type="warning" >}}
-**naati** uses its own crash-safe on-disk format for `proxy_cache_path`, `fastcgi_cache_path`, `uwsgi_cache_path`, and `scgi_cache_path`. Do **not** point **naati** at a populated NGINX cache directory during a live cutover — start with an empty cache directory (or let naati warm a fresh directory).
+**naati** uses its own crash-safe on-disk format for `proxy_cache_path`, `fastcgi_cache_path`, `uwsgi_cache_path`, and `scgi_cache_path`. Do **not** point **naati** at a populated NGINX cache directory during a live cutover: start with an empty cache directory (or let naati warm a fresh directory).
 {{< /callout >}}
 
 ### Canary / Staging Swap
@@ -42,7 +42,7 @@ Full dual-stack IPv4/IPv6 works out of the box across HTTP/1.1, HTTP/2, HTTP/3 (
 Swap a single staging container or canary node first:
 
 - **Docker / K8s:** Change `FROM nginx:...` → `FROM ghcr.io/malotho/naati:latest` (or `unprivileged`).
-- **Bare metal / VM:** Install `naati` + `naati-nginx-compat` (which preserves your existing `/etc/nginx/nginx.conf` via `noreplace`) and restart `nginx.service`.
+- **Bare metal / VM:** Install `naati` + `naati-nginx-compat` and restart `nginx.service`. `naati-nginx-compat` preserves existing `/etc/nginx/` configurations across `.deb` and `.rpm` installs (seeding default templates only when absent in `postinstall` or RPM `%posttrans`), while `naati` marks `/etc/naati/*` with `noreplace`.
 
 Verify:
 - Status codes, response headers, and `Server:` / `Strict-Transport-Security` headers match expectations.

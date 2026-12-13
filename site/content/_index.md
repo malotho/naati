@@ -1,5 +1,5 @@
 ---
-title: naati — A faster, more secure drop-in replacement for NGINX
+title: "naati: A faster, more secure drop-in replacement for NGINX"
 description: "A faster, more secure drop-in replacement for NGINX 1.x with HTTP/2, HTTP/3, TLS 1.3, and gRPC."
 layout: hextra-home
 ---
@@ -49,7 +49,7 @@ layout: hextra-home
   {{< hextra/feature-card
     title="Built for Speed"
     icon="lightning-bolt"
-    subtitle="Official HttpArena Infrastructure #2 Overall, #2 HTTP/1.1, #2 HTTP/3, #1 HTTP/3 Static across all 43 entries (12 medals), in 68,864 lines vs 226,994 in NGINX 1.30.8 (70% smaller)."
+    subtitle="Official HttpArena Infrastructure #2 Overall, #2 HTTP/1.1, #2 HTTP/3, #1 HTTP/3 Static across all 43 entries (12 medals), in 69,226 lines vs 226,994 in NGINX 1.30.8 (70% smaller)."
     link="docs/perf"
   >}}
   {{< hextra/feature-card
