@@ -50,4 +50,4 @@ server {
 
 ## Log Rotation
 
-The Linux packages install `/etc/logrotate.d/naati`, which rotates logs daily and sends `SIGUSR1` to `/run/naati.pid` and `/run/nginx.pid` so workers seamlessly reopen log file descriptors without restarting.
+The `naati` package installs `/etc/logrotate.d/naati`, which rotates `/var/log/naati/*.log` daily under `su naati naati` and sends `SIGUSR1` to `/run/naati.pid` (falling back to `/usr/sbin/naati -s reopen`) so workers seamlessly reopen log file descriptors without restarting. When `naati-nginx-compat` is installed, it installs `/etc/logrotate.d/nginx` to rotate `/var/log/nginx/*.log` (signaling `/run/nginx.pid` or `/usr/sbin/nginx -s reopen`) if absent, and repairs leftover disabled `invoke-rc.d nginx rotate` postrotate hooks on Ubuntu/Debian.

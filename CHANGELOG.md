@@ -24,7 +24,7 @@ All notable changes to **naati** are documented in this file.
 
 ### Documentation & Release Metadata
 - Added `CHANGELOG.md` and `version: "0.1.12"` in `CITATION.cff`.
-- Updated installation, container, Kubernetes `preStop` drain (`sleep 5 && /usr/sbin/nginx -s quit`), migration packaging notes, `Makefile` FHS/user reference, behavioral notes, and codebase line counts (`69,226` lines: `65,470` Goose + `3,756` C).
+- Updated installation, container, Kubernetes `preStop` drain (`sleep 5 && /usr/sbin/nginx -s quit`), migration packaging notes, `Makefile` FHS/user reference, behavioral notes (`open_file_cache` freshness `#20`, HTTP/3 `$http_host` from `:authority` `#25`, `<pid>#0:` log format `#19`, `NGX_USER` fallback, and 16 MiB `access_log` buffer cap), and codebase line counts (`69,226` lines: `65,470` Goose + `3,756` C).
 
 ## [0.1.11] - 2026-12-10
 - Added full dual-stack IPv6 support across HTTP/1.1, HTTP/2, HTTP/3 (QUIC), upstreams, DNS `resolver`, upstream `zone` resolution, `stream` TCP/UDP, `mail`, OCSP failover, UDP `syslog`, and `listen` port ranges (`#12`), plus updated HttpArena and v0.1.11 bare-metal benchmarks (`#13`).
