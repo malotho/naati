@@ -34,7 +34,8 @@ fn bf_type_ok(r: Req&, set: bool, start: i64, n: i64, dflt: const u8[:]) -> bool
     var e = 0;
     while e < ct0.len && ct0[e] != ';' && ct0[e] != ' ' { e++; }
     let ct = ct0[..e];
-    if !set { return hp_ieq(ct, dflt); }
+    if hp_ieq(ct, dflt) { return true; }
+    if !set { return false; }
     for k in n {
         let t = hs(bf_types[start + k]);
         if t == "*" { return true; }

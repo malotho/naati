@@ -73,7 +73,7 @@ struct Req {
     content_length_n: i64 = -1, chunked: bool = false,
     // ---- processing ----
     srv: i64 = 0, loc: i64 = 0,
-    keepalive: bool = false, lingering_close: bool = false, internal: bool = false,
+    keepalive: bool = false, lingering_close: bool = false, body_aborted: bool = false, internal: bool = false,
     uri_changes: i64 = 11, err_status: i64 = 0, error_page: bool = false,
     header_only: bool = false, method_get_forced: bool = false,
     add_uri_to_alias: bool = false,

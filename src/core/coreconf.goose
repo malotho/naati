@@ -4,6 +4,7 @@
 // parsed tree after conf_read. Defaults follow ngx_core_module_init_conf.
 import std;
 import core.sys;
+import core.build_conf;
 import conf.parse;
 import conf.values;
 import core.syslog;
@@ -49,10 +50,10 @@ fn level_of(name: const u8[:]) -> i64 {
 // Returns false with err set (message without location; the caller adds NGINX's wording).
 fn core_compile(prefix: const u8[:], cli_errlog: const u8[:], has_cli_errlog: bool, err: u8[>..]&) -> bool {
     ccf = CoreConf {};
-    full_path(ccf.pid, prefix, "logs/nginx.pid");
+    full_path(ccf.pid, prefix, NGX_PID_PATH);
     if has_cli_errlog {
         if cli_errlog.len == 0 { ccf.errlog_stderr = true; } else { full_path(ccf.errlog, prefix, cli_errlog); }
-    } else { full_path(ccf.errlog, prefix, "logs/error.log"); }
+    } else { full_path(ccf.errlog, prefix, NGX_ERROR_LOG_PATH); }
     var errlog_set = false;
     sl_reset();
     core_sl.clear();
@@ -134,7 +135,15 @@ fn core_compile(prefix: const u8[:], cli_errlog: const u8[:], has_cli_errlog: bo
     if hio_geteuid() == 0 && !ccf.user_set {
         var uid: i32 = -1;
         var gid: i32 = -1;
-        if proc_lookup_user("nobody", uid, gid) == 0 {
+        let def_u = if NGX_USER.len > 0 { NGX_USER } else { "nobody" };
+        if proc_lookup_user(def_u, uid, gid) == 0 {
+            if NGX_GROUP.len > 0 { let _ = proc_lookup_group(NGX_GROUP, gid); }
+            ccf.user.clear();
+            ccf.user.append(def_u);
+            ccf.uid = uid;
+            ccf.gid = gid;
+            ccf.user_set = true;
+        } else if def_u != "nobody" && proc_lookup_user("nobody", uid, gid) == 0 {
             ccf.user.clear();
             ccf.user.append("nobody");
             ccf.uid = uid;

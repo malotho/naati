@@ -161,6 +161,7 @@ fn master_cycle<RELOAD>(cmdline: const u8[:]) {
                 elog(L_NOTICE, str("signal 10 (SIGUSR1) received from ", si.pid, ", reopening logs"));
                 elog(L_NOTICE, "reopening logs");
                 errlog_reopen();
+                http_reopen_logs();
                 signal_workers(gen_now, 10, true);
             } else if s == 3 && !quitting && !terminating {
                 elog(L_NOTICE, str("signal 3 (SIGQUIT) received from ", si.pid, ", shutting down"));
@@ -215,6 +216,10 @@ fn single_cycle() {
 
 // -s stop|quit|reopen|reload: signal the master named by the pid file (ngx_signal_process).
 fn signal_process(sig_name_arg: const u8[:]) -> i64 {
+    var notice: u8[>..] = [];
+    proc_log_time(io_time_ns() / 1000000000, notice);
+    format(notice, " [notice] ", proc_getpid(), "#0: signal process started\n");
+    write_stderr(notice);
     var buf: u8[64] = [0; 64];
     var st = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 };
     let r = io_stat(ccf.pid, st);

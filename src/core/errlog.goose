@@ -9,24 +9,32 @@ import core.syslog;
 
 var errlog_fd: i32 = 2;
 
+fn errlog_chown(path: const u8[:]) {
+    if hio_geteuid() != 0 || !ccf.user_set { return; }
+    if path.len >= 5 && path[..5] == "/dev/" { return; }
+    let _ = io_chown(path, ccf.uid, -1);
+}
+
 fn errlog_open() -> bool {
     if ccf.errlog_stderr { errlog_fd = 2; return true; }
     let fd = io_open_append(ccf.errlog);
     if fd < 0 { return false; }
+    errlog_chown(ccf.errlog);
     errlog_fd = fd;
     return true;
 }
 
-// USR1: reopen the log file in place.
+// USR1: reopen the log file in place (master also chowns newly created files to the worker user).
 fn errlog_reopen() {
     if ccf.errlog_stderr { return; }
     let fd = io_open_append(ccf.errlog);
     if fd < 0 { return; }
+    errlog_chown(ccf.errlog);
     if errlog_fd > 2 { proc_dup2(fd, errlog_fd); io_close(fd); } else { errlog_fd = fd; }
     for &x in core_xlogs {
         if x.fd <= 2 { continue; }
         let n = io_open_append(x.path);
-        if n >= 0 { proc_dup2(n, x.fd); io_close(n); }
+        if n >= 0 { errlog_chown(x.path); proc_dup2(n, x.fd); io_close(n); }
     }
 }
 

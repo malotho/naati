@@ -24,17 +24,25 @@ clean:
 	rm -rf build/runtime build/obj build/sbin
 
 # ---- product ----
-PREFIX         ?= /usr/local/nginx
-CONF_PATH      ?= conf/nginx.conf
-ERROR_LOG_PATH ?= logs/error.log
-PID_PATH       ?= logs/nginx.pid
-NGINX_VER      ?= nginx/1.30.8
-SBINDIR        ?= /usr/sbin
-LICENSEDIR     ?= /usr/share/licenses/naati
-DESTDIR        ?=
-NGINX_COMPAT   ?= 0
-STACK          ?= 256M
-NLIBS           = -lpcre2-8 -lssl -lcrypto -lz -lcrypt
+PREFIX                ?= /usr/local/nginx
+CONF_PATH             ?= conf/nginx.conf
+ERROR_LOG_PATH        ?= logs/error.log
+HTTP_LOG_PATH         ?= logs/access.log
+PID_PATH              ?= logs/nginx.pid
+CLIENT_BODY_TEMP_PATH ?= client_body_temp
+PROXY_TEMP_PATH       ?= proxy_temp
+FASTCGI_TEMP_PATH     ?= fastcgi_temp
+UWSGI_TEMP_PATH       ?= uwsgi_temp
+SCGI_TEMP_PATH        ?= scgi_temp
+NGX_USER              ?= nobody
+NGX_GROUP             ?=
+NGINX_VER             ?= nginx/1.30.8
+SBINDIR               ?= /usr/sbin
+LICENSEDIR            ?= /usr/share/licenses/naati
+DESTDIR               ?=
+NGINX_COMPAT          ?= 0
+STACK                 ?= 256M
+NLIBS                  = -lpcre2-8 -lssl -lcrypto -lz -lcrypt
 # Compiler identity as NGINX's auto/cc/name computes it (shown by -V).
 NGX_COMPILER := gcc $(shell $(CC) -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")
 SRC        := $(shell find src -name '*.goose') native/native.h native/io.h native/re.h native/proc.h native/tls.h native/shm.h native/http.h native/rewrite.h native/mods.h native/upstream.h native/gz.h native/stream.h native/cache.h native/uring.h
@@ -47,8 +55,18 @@ src/core/build_conf.goose: tools/modules.conf Makefile
 	  echo 'let NGX_PREFIX = "$(PREFIX)/";'; \
 	  echo 'let NGX_CONF_PATH = "$(CONF_PATH)";'; \
 	  echo 'let NGX_ERROR_LOG_PATH = "$(ERROR_LOG_PATH)";'; \
+	  echo 'let NGX_HTTP_LOG_PATH = "$(HTTP_LOG_PATH)";'; \
 	  echo 'let NGX_PID_PATH = "$(PID_PATH)";'; \
-	  printf 'let NGX_CONFIGURE = "--prefix=$(PREFIX)'; \
+	  echo 'let NGX_CLIENT_BODY_TEMP_PATH = "$(CLIENT_BODY_TEMP_PATH)";'; \
+	  echo 'let NGX_PROXY_TEMP_PATH = "$(PROXY_TEMP_PATH)";'; \
+	  echo 'let NGX_FASTCGI_TEMP_PATH = "$(FASTCGI_TEMP_PATH)";'; \
+	  echo 'let NGX_UWSGI_TEMP_PATH = "$(UWSGI_TEMP_PATH)";'; \
+	  echo 'let NGX_SCGI_TEMP_PATH = "$(SCGI_TEMP_PATH)";'; \
+	  echo 'let NGX_USER = "$(NGX_USER)";'; \
+	  echo 'let NGX_GROUP = "$(NGX_GROUP)";'; \
+	  printf 'let NGX_CONFIGURE = "--prefix=$(PREFIX) --conf-path=$(CONF_PATH) --error-log-path=$(ERROR_LOG_PATH) --http-log-path=$(HTTP_LOG_PATH) --pid-path=$(PID_PATH) --http-client-body-temp-path=$(CLIENT_BODY_TEMP_PATH) --http-proxy-temp-path=$(PROXY_TEMP_PATH) --http-fastcgi-temp-path=$(FASTCGI_TEMP_PATH) --http-uwsgi-temp-path=$(UWSGI_TEMP_PATH) --http-scgi-temp-path=$(SCGI_TEMP_PATH)'; \
+	  if [ -n "$(NGX_USER)" ]; then printf ' --user=$(NGX_USER)'; fi; \
+	  if [ -n "$(NGX_GROUP)" ]; then printf ' --group=$(NGX_GROUP)'; fi; \
 	  awk '$$1=="without"{printf " --without-%s", $$2} $$1=="with"{printf " --with-%s", $$2}' tools/modules.conf; \
 	  echo '";'; } > $@
 

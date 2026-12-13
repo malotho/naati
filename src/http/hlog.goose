@@ -155,6 +155,105 @@ var hl_gzbuf: u8[>..<] = [];
 var hl_val: u8[>..<] = [];
 var hl_lbuf: u8[>..<] = [];
 
+// Per-file buffered access logs (access_log ... buffer=size [flush=time]).
+struct HlBufSlot { off: i64 = 0, cap: i64 = 0, len: i64 = 0, deadline: i64 = 0 }
+var hl_bbuf: u8[>..<] = [];
+var hl_bslots: HlBufSlot[>..<] = [];
+
+fn hl_buf_reset() {
+    hl_bslots.clear();
+    hl_bbuf.clear();
+}
+
+fn hl_buf_init() {
+    hl_bslots.clear();
+    var total: i64 = 0;
+    for &f in hc_logfiles {
+        if f.buf_size > 0 {
+            let cap = if f.buf_size > 16777216 { 16777216 } else { f.buf_size };
+            hl_bslots.push(HlBufSlot { off: total, cap: cap, len: 0, deadline: 0 });
+            total += cap;
+        } else {
+            hl_bslots.push(HlBufSlot {});
+        }
+    }
+    hl_bbuf.clear();
+    if total > 0 { hl_bbuf.resize(total, 0); }
+}
+
+fn hl_buf_write_raw(fd: i64, gz: i64, data: const u8[:]) {
+    if fd < 0 || data.len == 0 { return; }
+    if gz > 0 {
+        hl_gzbuf.clear();
+        if gz_member(gz, data, hl_gzbuf) { io_write(fd as i32, hl_gzbuf); }
+    } else {
+        io_write(fd as i32, data);
+    }
+}
+
+fn hl_buf_flush_one(file: i64) {
+    if file < 0 || file >= hl_bslots.len { return; }
+    let len = hl_bslots[file].len;
+    if len == 0 { hl_bslots[file].deadline = 0; return; }
+    let off = hl_bslots[file].off;
+    hl_bslots[file].len = 0;
+    hl_bslots[file].deadline = 0;
+    let f .= hc_logfiles[file];
+    hl_buf_write_raw(f.fd, f.gz, hl_bbuf[off..off + len]);
+}
+
+fn hl_buf_flush_all() {
+    for i in hl_bslots.len {
+        if hl_bslots[i].len > 0 { hl_buf_flush_one(i); }
+    }
+}
+
+fn hl_buf_write(file: i64, line: const u8[:]) {
+    if line.len == 0 { return; }
+    if hl_bslots.len != hc_logfiles.len { hl_buf_init(); }
+    let cap = hl_bslots[file].cap;
+    if cap <= 0 {
+        let f .= hc_logfiles[file];
+        hl_buf_write_raw(f.fd, f.gz, line);
+        return;
+    }
+    if hl_bslots[file].len + line.len > cap && hl_bslots[file].len > 0 {
+        hl_buf_flush_one(file);
+    }
+    if line.len >= cap {
+        let f .= hc_logfiles[file];
+        hl_buf_write_raw(f.fd, f.gz, line);
+        return;
+    }
+    let cur = hl_bslots[file].len;
+    if cur == 0 && hc_logfiles[file].flush_ms > 0 { hl_bslots[file].deadline = ht_mono + hc_logfiles[file].flush_ms; }
+    let dst = hl_bslots[file].off + cur;
+    hl_bbuf[dst..dst + line.len].move_from(line);
+    hl_bslots[file].len = cur + line.len;
+    if cur + line.len >= cap { hl_buf_flush_one(file); }
+}
+
+fn hl_timer_wait(cur_ms: i32) -> i32 {
+    var best = cur_ms;
+    for &s in hl_bslots {
+        if s.len == 0 || s.deadline <= 0 { continue; }
+        var rem = s.deadline - ht_mono;
+        if rem < 0 { rem = 0; }
+        if rem > 60000 { rem = 60000; }
+        let r32 = rem as i32;
+        if best < 0 || r32 < best { best = r32; }
+    }
+    return best;
+}
+
+fn hl_run_timers() {
+    for i in hl_bslots.len {
+        if hl_bslots[i].len > 0 && hl_bslots[i].deadline > 0 && ht_mono >= hl_bslots[i].deadline {
+            hl_buf_flush_one(i);
+        }
+    }
+}
+
 fn hl_flush() {
     if ur_log_busy { ur_log_drain(); }
     if hl_batch.len > 0 && hl_batch_fd >= 0 {
@@ -322,7 +421,7 @@ fn hl_access(r: Req&) {
             if hl_val.len == 0 || (hl_val.len == 1 && hl_val[0] == '0') { continue; }
         }
         // Fast path for the built-in immutable "combined" format (hc_fmts[0]) directly into hl_batch
-        if a.fmt == 0 && a.syslog < 0 && !a.vpath && (r.hdup & 3) == 0 && r.h_auth.off < 0 && r.has_line {
+        if a.fmt == 0 && a.syslog < 0 && !a.vpath && (r.hdup & 3) == 0 && r.h_auth.off < 0 && r.has_line && hc_logfiles[a.file].buf_size == 0 {
             let fd = hc_logfiles[a.file].fd;
             if fd != hl_batch_fd { hl_flush(); hl_batch_fd = fd; hl_batch_gz = hc_logfiles[a.file].gz; }
             pf_addr_text(hl_batch, r);
@@ -378,6 +477,7 @@ fn hl_access(r: Req&) {
         if a.syslog >= 0 { sl_send(a.syslog, -1, hl_lbuf); continue; }
         if a.vpath { hl_lbuf.push(10); hl_vpath_write(r, a, hl_lbuf); continue; }
         hl_lbuf.push(10);
+        if hc_logfiles[a.file].buf_size > 0 { hl_buf_write(a.file, hl_lbuf); continue; }
         let fd = hc_logfiles[a.file].fd;
         if fd != hl_batch_fd { hl_flush(); hl_batch_fd = fd; hl_batch_gz = hc_logfiles[a.file].gz; }
         hl_batch.append(hl_lbuf);

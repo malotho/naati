@@ -1203,7 +1203,7 @@ fn hn_set_lingering(idx: i64) {
 // ngx_http_discard_request_body: 0, or the status of a failure (400 bad chunked body, 500). Reads what is already buffered and what the socket has.
 fn hn_discard_body(r: Req&) -> i64 {
     var c .= rc_of(r);
-    if r.discard_body { return 0; }
+    if r.discard_body || r.body_aborted { return 0; }
     if r.sr >= 0 { return 0; }
     if c.h2s >= 0 { h2_discard(c); return 0; }
     if c.h3s >= 0 { h3_discard(c); return 0; }
@@ -2320,6 +2320,7 @@ fn hn_exit() {
     if !ccf.master { http_unlink_unix(); }
     up_ka_close_all();
     hl_flush();
+    hl_buf_flush_all();
     if ur_active { ur_submit_now(); ur_deinit(); }
     elog(L_NOTICE, "exit");
     exit(0);
@@ -2346,11 +2347,13 @@ fn hn_signals(sfd: i32) {
             }
         } else if si.signo == 15 || si.signo == 2 {
             hl_flush();
+            hl_buf_flush_all();
             elog(L_NOTICE, "exiting");
             hn_exit();
         } else if si.signo == 10 {
             elog(L_NOTICE, "reopening logs");
             hl_flush();
+            hl_buf_flush_all();
             errlog_reopen();
             http_reopen_logs();
         }
@@ -2674,6 +2677,7 @@ fn http_worker_loop(sfd: i32) {
     ht_tick();
     // logs opened by the master before a USR1 rotation would otherwise be inherited by respawned workers
     http_reopen_logs();
+    hl_buf_reset();
     // "listen ... reuseport": keep only this worker's own socket and close the other N-1 inherited fds
     // so reducing worker_processes on SIGHUP never leaves dead SO_REUSEPORT sockets open in draining workers.
     for &s in hc_socks {
@@ -2715,7 +2719,7 @@ fn http_worker_loop(sfd: i32) {
         let ur_more = ur_active && (ur_deferred_cqes.len > 0 || ur_wake_q.len > 0 || ur_rearm_q.len > 0 || ur_listen_retry
             || (ur_tx_waiters.len > 0 && ur_tx_free.len > 0)
             || (hn_exiting && (ur_closeq.len > 0 || ur_tx_dirty.len > 0 || ur_log_busy)));
-        let wait_ms = if h3_pending() || ur_more || hn_yield_q.len > 0 { 0 } else { q_timer_wait(to_timer_wait(ss_timer_wait(sr_timer_wait(ml_timer_wait(up_timer_wait(hn_timer_wait())))))) };
+        let wait_ms = if h3_pending() || ur_more || hn_yield_q.len > 0 { 0 } else { hl_timer_wait(q_timer_wait(to_timer_wait(ss_timer_wait(sr_timer_wait(ml_timer_wait(up_timer_wait(hn_timer_wait()))))))) };
         if ur_active {
             if ur_deferred_cqes.len > 0 {
                 var ntake: i64 = ur_deferred_cqes.len;
@@ -2760,6 +2764,7 @@ fn http_worker_loop(sfd: i32) {
         sr_run_timers();
         to_run_timers();
         q_run_timers();
+        hl_run_timers();
         if to_ready.len > 0 { to_drain(); }
         if up_rs_mail.len > 0 { ml_rs_drain(); }
         if up_rs_ocsp.len > 0 { to_rs_drain(); }
@@ -2802,6 +2807,7 @@ fn http_worker_loop(sfd: i32) {
                 ss_close_all();
                 q_close_all();
                 hl_flush();
+                hl_buf_flush_all();
                 pf_close_queued();
                 if ur_active { ur_abort_all(); }
                 hn_force_exit = true;

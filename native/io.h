@@ -141,6 +141,12 @@ gs_i32 io_open_trunc(sl_u8 path) {
     int fd = open(p, O_WRONLY | O_TRUNC | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
     return fd < 0 ? -errno : fd;
 }
+/* chown() for master-created logs and temp/cache directories: 0 or -errno (-1 leaves uid or gid unchanged). */
+gs_i32 io_chown(sl_u8 path, gs_i32 uid, gs_i32 gid) {
+    char p[4096];
+    if (gs_cpath(path, p, sizeof p)) return -ENAMETOOLONG;
+    return chown(p, (uid_t)uid, (gid_t)gid) < 0 ? -errno : 0;
+}
 #include <signal.h>
 /* NGINX ignores SIGPIPE; a write to a peer-closed socket must return EPIPE, not kill the worker. */
 void io_ignore_sigpipe(void) { signal(SIGPIPE, SIG_IGN); }

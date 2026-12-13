@@ -7,12 +7,15 @@ import upstream.ucache;
 import std;
 import os;
 import core.sys;
+import core.build_conf;
 import tls.tconf;
 import core.coreconf;
 import core.errlog;
 import http.hsys;
 import conf.parse;
 import conf.http_conf;
+import conf.http_upstream;
+import conf.http_cache;
 import conf.http_limit;
 import http.hmods;
 import conf.http_compile;
@@ -211,6 +214,42 @@ fn hi_close_new() {
     }
 }
 
+fn hi_chown_log(path: const u8[:]) {
+    if hio_geteuid() != 0 || !ccf.user_set { return; }
+    if path.len >= 5 && path[..5] == "/dev/" { return; }
+    let _ = io_chown(path, ccf.uid, -1);
+}
+
+fn hi_ensure_dir(path: const u8[:]) {
+    if path.len == 0 { return; }
+    var cur: u8[>..] = [];
+    for ch, i in path {
+        if ch == '/' && cur.len > 0 { let _ = uio_mkdir(cur, 493); }
+        cur.push(ch);
+    }
+    let _ = uio_mkdir(cur, 448);
+    if hio_geteuid() == 0 && ccf.user_set {
+        let _ = io_chown(cur, ccf.uid, ccf.gid);
+    }
+}
+
+fn hi_create_temp_paths() {
+    var def_cb: u8[>..] = [];
+    if NGX_CLIENT_BODY_TEMP_PATH.len > 0 && NGX_CLIENT_BODY_TEMP_PATH[0] == '/' {
+        def_cb.append(NGX_CLIENT_BODY_TEMP_PATH);
+    } else {
+        def_cb.append(hc_prefix);
+        def_cb.append(NGX_CLIENT_BODY_TEMP_PATH);
+    }
+    hi_ensure_dir(def_cb);
+    for &b in up_bodylocs {
+        if b.temp_path.len > 0 { hi_ensure_dir(hs(b.temp_path)); }
+    }
+    for &p in cc_paths {
+        if p.path.len > 0 { hi_ensure_dir(hs(p.path)); }
+    }
+}
+
 fn hi_open_file(path: const u8[:], fd: i64&) -> bool {
     let f = io_open_append(path);
     if f < 0 {
@@ -219,6 +258,7 @@ fn hi_open_file(path: const u8[:], fd: i64&) -> bool {
         hi_errno_text(hc_err, -f);
         return false;
     }
+    hi_chown_log(path);
     fd = f;
     return true;
 }
@@ -302,6 +342,7 @@ fn http_init(prefix: const u8[:]) -> bool {
     if !lz_finish() { tl_pw_settle(false); return false; }
     if !lz_create() { tl_pw_settle(false); return false; }
     cc_create_paths();
+    hi_create_temp_paths();
     if !uz_create() { tl_pw_settle(false); return false; }
     st_init();
     if !hi_open_logs() { hi_close_new_logs(oldfds); tl_pw_settle(false); return false; }
@@ -349,6 +390,7 @@ fn hi_reopen_fd(path: const u8[:], fd: i64) {
     if fd <= 2 { return; }
     let n = io_open_append(path);
     if n < 0 { return; }
+    hi_chown_log(path);
     proc_dup2(n, fd as i32);
     io_close(n);
 }

@@ -563,6 +563,7 @@ fn ss_access_log(s: SSess&) {
             io_close(fd);
             continue;
         }
+        if hc_logfiles[a.file].buf_size > 0 { hl_buf_write(a.file, hl_lbuf); continue; }
         let fd = hc_logfiles[a.file].fd;
         if fd != hl_batch_fd { hl_flush(); hl_batch_fd = fd; hl_batch_gz = hc_logfiles[a.file].gz; }
         hl_batch.append(hl_lbuf);
