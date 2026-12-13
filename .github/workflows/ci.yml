@@ -237,7 +237,15 @@ jobs:
             PREFIX=/etc/nginx \
             CONF_PATH=/etc/nginx/nginx.conf \
             ERROR_LOG_PATH=/var/log/nginx/error.log \
-            PID_PATH=/run/nginx.pid
+            HTTP_LOG_PATH=/var/log/nginx/access.log \
+            PID_PATH=/run/nginx.pid \
+            CLIENT_BODY_TEMP_PATH=/var/cache/nginx/client_temp \
+            PROXY_TEMP_PATH=/var/cache/nginx/proxy_temp \
+            FASTCGI_TEMP_PATH=/var/cache/nginx/fastcgi_temp \
+            UWSGI_TEMP_PATH=/var/cache/nginx/uwsgi_temp \
+            SCGI_TEMP_PATH=/var/cache/nginx/scgi_temp \
+            NGX_USER=nginx \
+            NGX_GROUP=nginx
           mkdir -p build/obj build/sbin
           build/toolchain/goose --stack-reserve 256M --include "$PWD/native/native.h" \
             -o build/obj/nginx.c src/main.goose

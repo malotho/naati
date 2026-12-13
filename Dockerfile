@@ -35,7 +35,15 @@ RUN rm -f src/core/build_conf.goose && \
       PREFIX=/etc/nginx \
       CONF_PATH=/etc/nginx/nginx.conf \
       ERROR_LOG_PATH=/var/log/nginx/error.log \
-      PID_PATH=/run/nginx.pid
+      HTTP_LOG_PATH=/var/log/nginx/access.log \
+      PID_PATH=/run/nginx.pid \
+      CLIENT_BODY_TEMP_PATH=/var/cache/nginx/client_temp \
+      PROXY_TEMP_PATH=/var/cache/nginx/proxy_temp \
+      FASTCGI_TEMP_PATH=/var/cache/nginx/fastcgi_temp \
+      UWSGI_TEMP_PATH=/var/cache/nginx/uwsgi_temp \
+      SCGI_TEMP_PATH=/var/cache/nginx/scgi_temp \
+      NGX_USER=nginx \
+      NGX_GROUP=nginx
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
