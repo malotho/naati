@@ -37,9 +37,9 @@ if [ ! -e /etc/nginx/nginx.conf ]; then
         cp -p /etc/nginx/nginx.conf.rpmsave /etc/nginx/nginx.conf
     elif [ -e "$TPL/nginx.conf" ]; then
         cp -p "$TPL/nginx.conf" /etc/nginx/nginx.conf
-        # Seed default.conf only on a clean install with no pre-existing virtual hosts
+        # Seed default.conf only when no included conf.d/*.conf virtual host exists
         has_vhosts=0
-        for v in /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
+        for v in /etc/nginx/conf.d/*.conf; do
             if [ -e "$v" ] || [ -L "$v" ]; then
                 has_vhosts=1
                 break
