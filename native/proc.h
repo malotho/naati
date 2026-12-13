@@ -44,6 +44,7 @@ gs_i32 proc_reap(ChildExit_g *out) {
 void proc_set_title(sl_u8 t) {
     static size_t cap = 0;
     char *p = program_invocation_name;
+    if (!p) return;
     if (!cap) {
         char b[4096];
         int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);

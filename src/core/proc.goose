@@ -219,7 +219,18 @@ fn signal_process(sig_name_arg: const u8[:]) -> i64 {
     var notice: u8[>..] = [];
     proc_log_time(io_time_ns() / 1000000000, notice);
     format(notice, " [notice] ", proc_getpid(), "#0: signal process started\n");
-    write_stderr(notice);
+    if ccf.errlog_stderr {
+        write_stderr(notice);
+    } else {
+        let efd = io_open_append(ccf.errlog);
+        if efd >= 0 {
+            errlog_chown_fd(efd);
+            let _ = io_write(efd, notice);
+            io_close(efd);
+        } else {
+            write_stderr(notice);
+        }
+    }
     var buf: u8[64] = [0; 64];
     var st = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 };
     let r = io_stat(ccf.pid, st);
@@ -307,6 +318,7 @@ fn cache_proc_run(sfd: i32, kind: i64) {
             let si = proc_read_siginfo(sfd);
             if si.signo == 0 { break; }
             if si.signo == 3 || si.signo == 15 || si.signo == 2 { exit(0); }
+            if si.signo == 10 { errlog_reopen(); }
         }
     }
 }

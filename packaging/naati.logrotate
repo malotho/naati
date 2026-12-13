@@ -1,6 +1,7 @@
 # Copyright 2026 The naati Authors
 # SPDX-License-Identifier: Apache-2.0
 /var/log/naati/*.log {
+    su naati naati
     daily
     missingok
     rotate 14
@@ -10,6 +11,6 @@
     create 0640 naati naati
     sharedscripts
     postrotate
-        [ -f /run/naati.pid ] && kill -USR1 "$(cat /run/naati.pid)" 2>/dev/null || true
+        [ -s /run/naati.pid ] && kill -USR1 "$(cat /run/naati.pid)" 2>/dev/null || /usr/sbin/naati -s reopen 2>/dev/null || true
     endscript
 }

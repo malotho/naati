@@ -214,34 +214,42 @@ fn hi_close_new() {
     }
 }
 
-fn hi_chown_log(path: const u8[:]) {
-    if hio_geteuid() != 0 || !ccf.user_set { return; }
-    if path.len >= 5 && path[..5] == "/dev/" { return; }
-    let _ = io_chown(path, ccf.uid, -1);
+fn hi_chown_log_fd(fd: i32) {
+    if hio_geteuid() != 0 || !ccf.user_set || fd <= 2 { return; }
+    let _ = io_fchown_reg(fd, ccf.uid, -1);
 }
 
 fn hi_ensure_dir(path: const u8[:]) {
-    if path.len == 0 { return; }
+    var end = path.len;
+    while end > 1 && path[end - 1] == '/' { end--; }
+    if end == 0 { return; }
     var cur: u8[>..] = [];
-    for ch, i in path {
+    for i in end {
+        let ch = path[i];
         if ch == '/' && cur.len > 0 { let _ = uio_mkdir(cur, 493); }
         cur.push(ch);
     }
     let _ = uio_mkdir(cur, 448);
     if hio_geteuid() == 0 && ccf.user_set {
-        let _ = io_chown(cur, ccf.uid, ccf.gid);
+        let _ = io_chown_dir(cur, ccf.uid, -1);
     }
 }
 
+fn hi_ensure_rel_dir(p: const u8[:]) {
+    if p.len == 0 { return; }
+    if p[0] == '/' { hi_ensure_dir(p); return; }
+    var full: u8[>..] = [];
+    full.append(hc_prefix);
+    full.append(p);
+    hi_ensure_dir(full);
+}
+
 fn hi_create_temp_paths() {
-    var def_cb: u8[>..] = [];
-    if NGX_CLIENT_BODY_TEMP_PATH.len > 0 && NGX_CLIENT_BODY_TEMP_PATH[0] == '/' {
-        def_cb.append(NGX_CLIENT_BODY_TEMP_PATH);
-    } else {
-        def_cb.append(hc_prefix);
-        def_cb.append(NGX_CLIENT_BODY_TEMP_PATH);
-    }
-    hi_ensure_dir(def_cb);
+    hi_ensure_rel_dir(NGX_CLIENT_BODY_TEMP_PATH);
+    hi_ensure_rel_dir(NGX_PROXY_TEMP_PATH);
+    hi_ensure_rel_dir(NGX_FASTCGI_TEMP_PATH);
+    hi_ensure_rel_dir(NGX_UWSGI_TEMP_PATH);
+    hi_ensure_rel_dir(NGX_SCGI_TEMP_PATH);
     for &b in up_bodylocs {
         if b.temp_path.len > 0 { hi_ensure_dir(hs(b.temp_path)); }
     }
@@ -258,7 +266,7 @@ fn hi_open_file(path: const u8[:], fd: i64&) -> bool {
         hi_errno_text(hc_err, -f);
         return false;
     }
-    hi_chown_log(path);
+    hi_chown_log_fd(f);
     fd = f;
     return true;
 }
@@ -390,7 +398,7 @@ fn hi_reopen_fd(path: const u8[:], fd: i64) {
     if fd <= 2 { return; }
     let n = io_open_append(path);
     if n < 0 { return; }
-    hi_chown_log(path);
+    hi_chown_log_fd(n);
     proc_dup2(n, fd as i32);
     io_close(n);
 }

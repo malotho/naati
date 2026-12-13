@@ -58,9 +58,9 @@ if [ -d /etc/logrotate.d ]; then
         elif [ -e /usr/share/naati/nginx-compat/nginx.logrotate ]; then
             cp -p /usr/share/naati/nginx-compat/nginx.logrotate /etc/logrotate.d/nginx
         fi
-    elif [ ! -x /etc/init.d/nginx ] && grep -q 'invoke-rc\.d nginx rotate' /etc/logrotate.d/nginx 2>/dev/null; then
-        # Debian/Ubuntu nginx-common removal leaves /etc/logrotate.d/nginx calling a now-disabled
-        # /etc/init.d/nginx script; switch postrotate to send USR1 directly to naati.
+    elif grep -q 'invoke-rc\.d nginx rotate' /etc/logrotate.d/nginx 2>/dev/null; then
+        # Debian/Ubuntu nginx-common removal leaves /etc/logrotate.d/nginx calling an obsolete
+        # /etc/init.d/nginx hook; switch postrotate to send USR1 directly to naati.
         sed -i 's#invoke-rc\.d nginx rotate.*#[ -s /run/nginx.pid ] \&\& kill -USR1 "$(cat /run/nginx.pid)" 2>/dev/null || /usr/sbin/nginx -s reopen 2>/dev/null || true#' /etc/logrotate.d/nginx
     fi
 fi

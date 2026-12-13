@@ -40,6 +40,8 @@ weight: 4
 - `ssl_ech_file` and OpenSSL `engine:` private keys are not supported and are rejected at `-t`. Non-default values of `aio` (`off`), `directio` (`off`), `keepalive_min_timeout` (`0`), `add_header_inherit` (`on`), and `add_trailer_inherit` (`on`) are rejected at `-t`; `ssl_early_data` and `ssl_certificate_compression` are accepted with a startup warning.
 - `SIGHUP` (reload), `SIGUSR1` (log reopen), `SIGQUIT` (graceful drain), and `SIGTERM`/`SIGINT` are implemented; `SIGUSR2`/`SIGWINCH` live binary upgrade is on the roadmap.
 - Error log lines format process/thread IDs as `<pid>#0:` (matching NGINX built without `--with-threads`).
+- When no `user` directive is configured and running as root, workers drop privileges to the compiled-in default user (`--user`), falling back to `nobody` if that user does not exist on the host.
+- Buffered `access_log` (`buffer=` and `flush=`) holds lines in a per-file buffer (capped at 16 MiB per log file) and flushes when full, on the `flush=` timer, on `SIGUSR1`, or on worker exit. Multiple `access_log` directives referencing the same path with different buffering options open independent file descriptors/buffers rather than failing at `-t`.
 
 ## Platform Support
 - **Linux only (`io_uring` with automatic `epoll` fallback)** on `amd64` and `arm64`. macOS / BSD `kqueue` and Windows builds are not supported (run inside a Linux container or VM on macOS).

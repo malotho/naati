@@ -70,7 +70,7 @@ jobs:
 
       - name: Record compiler version for reference cache key
         id: cc-ver
-        run: echo "ver=$(dpkg-query -W -f='${Version}' "$CC" 2>/dev/null | tr ':~+' '---')" >> "$GITHUB_OUTPUT"
+        run: echo "ver=$(${CC} --version | head -1 | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
       - name: Cache reference NGINX builds
         id: cache-ref
@@ -98,8 +98,11 @@ jobs:
         if: steps.cache-tests.outputs.cache-hit != 'true'
         run: git clone https://github.com/nginx/nginx-tests build/nginx-tests
 
-      - name: Build naati
-        run: make nginx CC=gcc-14
+      - name: Build naati (standard, debug, and release)
+        run: |
+          make nginx CC=gcc-14
+          make debug CC=gcc-14
+          make release CC=gcc-14 REL_CC=gcc-14
 
       - name: Run unit, shared-memory, and standalone IPv6 suites
         run: |
@@ -202,6 +205,21 @@ jobs:
             sleep 0.5
           done
           curl -fsS http://127.0.0.1:18081/ | grep -q "naati" || { docker logs "$cid" >&2 || true; exit 1; }
+          docker rm -f "$cid" >/dev/null
+
+          # Verify OpenShift arbitrary UID (e.g. 1000650000:0) with template rendering
+          mkdir -p /tmp/naati-ocp-tpl
+          printf 'server {\n    listen 8080;\n    location /health { return 200 "ocp-${OCP_TAG}\\n"; }\n}\n' \
+            > /tmp/naati-ocp-tpl/default.conf.template
+          cid_ocp=$(docker run -d -p 18082:8080 --user 1000650000:0 -e OCP_TAG=ok \
+            -v /tmp/naati-ocp-tpl:/etc/nginx/templates:ro naati:ci-unpriv)
+          trap 'docker rm -f "$cid_ocp" >/dev/null 2>&1 || true' EXIT
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS http://127.0.0.1:18082/health && break
+            sleep 0.5
+          done
+          ocp_body=$(curl -fsS http://127.0.0.1:18082/health) || { docker logs "$cid_ocp" >&2 || true; exit 1; }
+          test "$ocp_body" = "ocp-ok"
 
   package-smoke:
     name: Linux Package (.deb / .rpm) Install Tests

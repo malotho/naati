@@ -181,13 +181,23 @@ fn hl_buf_init() {
     if total > 0 { hl_bbuf.resize(total, 0); }
 }
 
+fn hl_write_all(fd: i32, data: const u8[:]) {
+    var off: i64 = 0;
+    while off < data.len {
+        let n = io_write(fd, data[off..]);
+        if n > 0 { off += n; continue; }
+        if n == -4 { continue; }   // EINTR
+        break;
+    }
+}
+
 fn hl_buf_write_raw(fd: i64, gz: i64, data: const u8[:]) {
     if fd < 0 || data.len == 0 { return; }
     if gz > 0 {
         hl_gzbuf.clear();
-        if gz_member(gz, data, hl_gzbuf) { io_write(fd as i32, hl_gzbuf); }
+        if gz_member(gz, data, hl_gzbuf) { hl_write_all(fd as i32, hl_gzbuf); }
     } else {
-        io_write(fd as i32, data);
+        hl_write_all(fd as i32, data);
     }
 }
 

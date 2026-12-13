@@ -962,6 +962,7 @@ fn up_try_early_head(idx: i64, ui: i64) -> bool {
     if u.b_cap == 0 { hn_grow(u.b_off, u.b_cap, C.buffer_size); }
     let hcap = if C.buffer_size < u.b_cap { C.buffer_size } else { u.b_cap };
     if u.b_last >= hcap { return false; }
+    let room = hcap - u.b_last;
     let got = up_read(u, hn_mem.items[u.b_off + u.b_last..u.b_off + hcap]);
     if got <= 0 { return false; }
     u.st[u.cur].bytes_received += got;
@@ -975,7 +976,7 @@ fn up_try_early_head(idx: i64, ui: i64) -> bool {
         r.body_aborted = true;
     }
     u.phase = UP_HEAD;
-    u.rready = got == hcap - u.b_last || u.pending_eof;
+    u.rready = got == room || u.pending_eof;
     up_timer(u, ui, C.read_timeout);
     let rc = um_parse_head(r, u);
     if rc == -3 { up_next(idx, ui, FT_INVALID_HEADER); return true; }
@@ -2054,7 +2055,7 @@ fn up_body_start(idx: i64, ui: i64) -> i64 {
     var u .= up_pool.items[ui];
     if r.sr >= 0 { return sr_up_body(idx, ui); }
     let L .= hc_locs[u.loc];
-    if r.discard_body {
+    if r.discard_body || r.body_aborted {
         u.cb_done = true;
         u.has_body = false;
         return 0;
