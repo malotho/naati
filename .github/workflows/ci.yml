@@ -68,6 +68,10 @@ jobs:
         if: steps.cache-goose.outputs.cache-hit != 'true'
         run: tools/build-goose.sh
 
+      - name: Record compiler version for reference cache key
+        id: cc-ver
+        run: echo "ver=$(dpkg-query -W -f='${Version}' "$CC" 2>/dev/null | tr ':~+' '---')" >> "$GITHUB_OUTPUT"
+
       - name: Cache reference NGINX builds
         id: cache-ref
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -75,7 +79,7 @@ jobs:
           path: |
             build/ref
             build/ref-min
-          key: ref-nginx-gcc14-${{ matrix.arch }}-${{ hashFiles('tools/modules.conf', 'tools/build-nginx.sh', 'tools/build-nginx-min.sh') }}
+          key: ref-nginx-gcc14-${{ matrix.arch }}-${{ steps.cc-ver.outputs.ver }}-${{ hashFiles('tools/modules.conf', 'tools/build-nginx.sh', 'tools/build-nginx-min.sh') }}
 
       - name: Build reference NGINX (full and like-for-like)
         if: steps.cache-ref.outputs.cache-hit != 'true'
