@@ -260,6 +260,10 @@ fn handle(s: Src&, rc: Tok) -> bool {
         }
         if !slot_check(s, d, name) { return false; }
         if name == "include" { return include(s, word(1)); }
+        if name == "load_module" {
+            set_error(s, "\"load_module\" is not supported on this platform");
+            return false;
+        }
         let node = record(i, blockdir, s);
         if blockdir { ctx.push(enter_block(name, cur, node)); }
         return true;
