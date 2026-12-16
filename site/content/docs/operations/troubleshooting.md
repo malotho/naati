@@ -12,7 +12,7 @@ Dump the full expanded configuration across all `include`d files to spot misplac
 naati -T -c /etc/nginx/nginx.conf
 ```
 
-- **`unknown directive "..."`:** Check the [Directives Index]({{< relref "/docs/compatibility/directives-index" >}}) and [Modules Matrix]({{< relref "/docs/compatibility/modules" >}}) — typically indicates a third-party/Lua module or `load_module`.
+- **`unknown directive "..."` or `"load_module" is not supported on this platform`:** Check the [Directives Index]({{< relref "/docs/compatibility/directives-index" >}}) and [Modules Matrix]({{< relref "/docs/compatibility/modules" >}}): this typically indicates a third-party/Lua module or a dynamic `load_module` directive (all supported **naati** modules are compiled in statically).
 
 ## Permission Denied on Port 80 / 443 or PID File
 

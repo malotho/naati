@@ -76,6 +76,32 @@ case_ msec_units "${E}http { send_timeout 1y; }\n"
 case_ bufs_bad "${E}http { large_client_header_buffers 0 8k; }\n"
 case_ bufs_bad2 "${E}http { large_client_header_buffers 4 8x; }\n"
 case_ str_dup "${E}http { default_type a/b; default_type c/d; }\n"
+case_ load_module_ctx "${E}http { load_module modules/foo.so; }\n"
+case_ load_module_args "load_module;\n${E}"
+case_ load_module_args2 "load_module a.so b.so;\n${E}"
+case_ load_module_block "load_module modules/foo.so {}\n${E}"
+case_ load_module_map "${E}http { map \$uri \$x { load_module ok; } server { listen 18999; } }\n"
+# load_module is statically unsupported in naati and must fail closed at -t, -g, and include
+for lm_case in top include cmdline; do
+  d=$W/load_module_$lm_case; mkdir -p $d/conf $d/logs
+  case $lm_case in
+    top)
+      printf "load_module modules/ngx_http_foo_module.so;\nevents {}\n" > $d/conf/nginx.conf
+      out=$($OURS -p $d/ -t 2>&1); rc=$?; exp="nginx: [emerg] \"load_module\" is not supported on this platform in ${d}/conf/nginx.conf:1"
+      ;;
+    include)
+      printf "include mod.conf;\nevents {}\n" > $d/conf/nginx.conf
+      printf "load_module modules/ngx_http_foo_module.so;\n" > $d/conf/mod.conf
+      out=$($OURS -p $d/ -t 2>&1); rc=$?; exp="nginx: [emerg] \"load_module\" is not supported on this platform in ${d}/conf/mod.conf:1"
+      ;;
+    cmdline)
+      printf "events {}\n" > $d/conf/nginx.conf
+      out=$($OURS -p $d/ -g "load_module modules/ngx_http_foo_module.so;" -t 2>&1); rc=$?; exp="nginx: [emerg] \"load_module\" is not supported on this platform in command line"
+      ;;
+  esac
+  n=$((n+1))
+  if [ "$rc" -eq 1 ] && printf "%s\n" "$out" | grep -Fq -- "$exp"; then echo "PASS load_module_$lm_case"; else echo "FAIL load_module_$lm_case (rc=$rc)"; echo "$out"; fail=1; fi
+done
 # -T: dump must be byte-identical
 d=$W/dump; mkdir -p $d/conf/sites $d/logs; printf "events {}\nhttp {\n    include sites/*.conf;\n}\n" > $d/conf/nginx.conf; printf "server { listen 127.0.0.1:18555; }" > $d/conf/sites/a.conf
 if [ "$($REF -p $d/ -T 2>&1)" == "$($OURS -p $d/ -T 2>&1)" ]; then echo "PASS dump -T"; else echo "FAIL dump -T"; fail=1; fi
