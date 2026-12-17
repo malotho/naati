@@ -127,7 +127,7 @@ See [**malotho/naati-examples**](https://github.com/malotho/naati-examples) for 
 | **Upstreams & Cache** | `proxy` · `fastcgi` · `grpc` · `memcached` · `uwsgi` · `scgi` · keepalive · dynamic DNS `resolve`/SRV · zones · sticky · consistent hash · trailers · `proxy_cache` / `fastcgi_cache` / `uwsgi_cache` / `scgi_cache` |
 | **HTTP Modules** | Static files · built-in **`brotli_static`** · `gzip` / `gunzip` / `gzip_static` · `open_file_cache` · `rewrite` · `map` / `geo` · `access` · `limit_req` / `limit_conn` · `realip` · `sub_filter` · `addition` · `ssi` · `subrequests` · `auth_request` · `mirror` · `slice` · `dav` · `mp4` · `flv` |
 
-*(Out of scope: OpenResty/Lua modules and dynamic `load_module`. See [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) for the roadmap and [Behavioral Notes](https://malotho.github.io/naati/docs/compatibility/behavioral-notes/) for operational details.)*
+*(Out of scope: dynamic `load_module` and third-party C/Lua modules such as OpenResty/Lua, `headers-more`, ModSecurity, and njs. See [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) for the roadmap and [Behavioral Notes](https://malotho.github.io/naati/docs/compatibility/behavioral-notes/) for operational details.)*
 
 ## Build from Source (Linux)
 
@@ -144,6 +144,13 @@ No Python is used anywhere. C lives only in `native/` as thin OS/library binding
 ## Documentation
 
 Full documentation is live at **[malotho.github.io/naati](https://malotho.github.io/naati/)**, plus in-repo [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (system overview), [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) (improvements & roadmap), [`PERF.md`](PERF.md) (benchmarks & local harness), [`SECURITY.md`](SECURITY.md) (security policy & reporting), and [`CONTRIBUTING.md`](CONTRIBUTING.md) (contribution guidelines).
+
+## Contributing
+
+Contributions, bug reports, and real-world `nginx.conf` compatibility reports are welcome. Good areas to jump in right now include remaining NGINX parity gaps (`disable_symlinks`, `syslog:server=unix:`, `SIGUSR2` live binary upgrade, `fastcgi_merge_params`), protocol edge cases, benchmarks, and packaging.
+
+- Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for build setup and the test gate.
+- Browse or open [GitHub Issues](https://github.com/malotho/naati/issues), or chat in the [naati Discord](https://discord.gg/NRCjycufmC).
 
 ## License
 
