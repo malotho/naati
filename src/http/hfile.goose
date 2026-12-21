@@ -23,7 +23,7 @@ struct FcEnt { h: u64 = 0, plen: i64 = 0, st: FileStat = FileStat { dev: 0, ino:
 
 let FC_N = 16384;
 var fc_clock: i64 = 0;
-let FC_MAX_FILE = 262144;
+let FC_MAX_FILE = 1048576;
 let FC_BUDGET = 67108864;
 
 // Compact 2-way index table (64 KiB) backed by lazily grown fc_ents (1 slot per cached file instead of 10.6 MiB eager).
@@ -232,47 +232,76 @@ fn hf_open(path: const u8[:], f: HFile&) {
     hf_open_ofc(path, 0, false, f);
 }
 
-// Per-path positive and negative stat() cache (128 lazy slots = ~40 KiB only when static files are served).
+// Per-path positive and negative stat() cache (512 lazy 2-way slots: 256 sets x 2 ways, allocated on first static stat).
 // Without open_file_cache, entries never outlive ht_ticks; with open_file_cache, entries stay valid for ofc_valid ms
 // (and negative ENOENT entries stay valid when open_file_cache_errors is on). Any WebDAV/proxy_store mutation bumps pf_stat_gen.
-let PF_ST_N: i64 = 128;
+let PF_ST_N: i64 = 512;
+let PF_ST_SET_MASK: u64 = 255;
 struct PfSt {
     tick: i64 = -1,
     at_ms: i64 = -1,
     gen: i64 = -1,
+    used: i64 = 0,
     err: i32 = 0,
     path: u8[..256] = [],
     st: FileStat = FileStat { dev: 0, ino: 0, size: 0, mtime_ns: 0, ctime_ns: 0, mode: 0, rsv: 0 },
 }
 var pf_sts: PfSt[>..<] = [];
+var pf_st_clock: i64 = 0;
 
 inline fn pf_sts_ensure() {
     if pf_sts.len == 0 { for i in PF_ST_N { pf_sts.push(PfSt {}); } }
 }
 
+inline fn pf_stat_pick(path: const u8[:]) -> i64 {
+    let base = ((hash_fast(path) & PF_ST_SET_MASK) << 1) as! i64;
+    let m0 .= pf_sts[base];
+    if m0.path[..] == path { return base; }
+    let m1 .= pf_sts[base + 1];
+    if m1.path[..] == path { return base + 1; }
+    if m0.tick < 0 || m0.gen != pf_stat_gen { return base; }
+    if m1.tick < 0 || m1.gen != pf_stat_gen { return base + 1; }
+    return if m0.used <= m1.used { base } else { base + 1 };
+}
+
 inline fn pf_stat_get(path: const u8[:], st: FileStat&) -> bool {
     if pf_sts.len == 0 || path.len > 256 { return false; }
-    let m .= pf_sts[(hash_fast(path) & 127) as i64];
-    if m.tick != ht_ticks || m.gen != pf_stat_gen || m.err != 0 || m.path[..] != path { return false; }
-    st = m.st;
-    return true;
+    let base = ((hash_fast(path) & PF_ST_SET_MASK) << 1) as! i64;
+    for w in 2 {
+        let s = base + w;
+        let m .= pf_sts[s];
+        if m.tick == ht_ticks && m.gen == pf_stat_gen && m.err == 0 && m.path[..] == path {
+            pf_st_clock++;
+            pf_sts[s].used = pf_st_clock;
+            st = m.st;
+            return true;
+        }
+    }
+    return false;
 }
 
 fn pf_stat_get_ofc(path: const u8[:], valid_ms: i64, cache_err: bool, st: FileStat&, out_err: i32&) -> bool {
     if pf_sts.len == 0 || path.len > 256 { return false; }
-    let m .= pf_sts[(hash_fast(path) & 127) as i64];
-    if m.gen != pf_stat_gen || m.path[..] != path { return false; }
-    let same_tick = m.tick == ht_ticks;
-    let within_ofc = valid_ms > 0 && m.at_ms >= 0 && ht_mono - m.at_ms < valid_ms;
-    if !same_tick && !within_ofc { return false; }
-    if m.err == 0 {
-        st = m.st;
-        out_err = 0;
-        return true;
-    }
-    if same_tick || cache_err {
-        out_err = m.err;
-        return true;
+    let base = ((hash_fast(path) & PF_ST_SET_MASK) << 1) as! i64;
+    for w in 2 {
+        let s = base + w;
+        let m .= pf_sts[s];
+        if m.gen != pf_stat_gen || m.path[..] != path { continue; }
+        let same_tick = m.tick == ht_ticks;
+        let within_ofc = valid_ms > 0 && m.at_ms >= 0 && ht_mono - m.at_ms < valid_ms;
+        if !same_tick && !within_ofc { return false; }
+        pf_st_clock++;
+        pf_sts[s].used = pf_st_clock;
+        if m.err == 0 {
+            st = m.st;
+            out_err = 0;
+            return true;
+        }
+        if same_tick || cache_err {
+            out_err = m.err;
+            return true;
+        }
+        return false;
     }
     return false;
 }
@@ -280,10 +309,13 @@ fn pf_stat_get_ofc(path: const u8[:], valid_ms: i64, cache_err: bool, st: FileSt
 fn pf_stat_put(path: const u8[:], st: FileStat) {
     if path.len > 256 { return; }
     pf_sts_ensure();
-    var m .= pf_sts[(hash_fast(path) & 127) as i64];
+    let s = pf_stat_pick(path);
+    pf_st_clock++;
+    var m .= pf_sts[s];
     m.tick = ht_ticks;
     m.at_ms = ht_mono;
     m.gen = pf_stat_gen;
+    m.used = pf_st_clock;
     m.err = 0;
     m.path.clear();
     m.path.append(path);
@@ -295,10 +327,13 @@ fn pf_stat_put_err(path: const u8[:], err: i32) {
     // Cache only NGINX's permanent lookup errors (ENOENT=2, EACCES=13, ENOTDIR=20, ENAMETOOLONG=36); never transient EIO/ENOMEM.
     if err != 2 && err != 13 && err != 20 && err != 36 { return; }
     pf_sts_ensure();
-    var m .= pf_sts[(hash_fast(path) & 127) as i64];
+    let s = pf_stat_pick(path);
+    pf_st_clock++;
+    var m .= pf_sts[s];
     m.tick = ht_ticks;
     m.at_ms = ht_mono;
     m.gen = pf_stat_gen;
+    m.used = pf_st_clock;
     m.err = err;
     m.path.clear();
     m.path.append(path);

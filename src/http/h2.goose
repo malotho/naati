@@ -1986,7 +1986,7 @@ fn h2_fast_headers(h: i64, pos0: i64, end: i64) -> i64 {
         -1
     };
     if slot < 0 { return -1; }
-    let fr_slot = slot & 255;
+    let fr_slot = slot & PF_FR_MASK;
     let m .= pf_fr_meta[fr_slot];
     if !m.h2_allowed || !m.h2_ok || reg_hdrs > m.max_headers { return -1; }
     if m.ka_timeout == 0 || tcp0.requests + 1 >= m.ka_requests || ht_mono - tcp0.start_ms > m.ka_time { return -1; }

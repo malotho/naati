@@ -16,10 +16,13 @@ import http.hfile;
 import http.h2hpack;
 import http.h3qpack;
 
-let PF_FR_N: i64 = 256;
-let PF_FR_MASK: u64 = 255;
+let PF_FR_N: i64 = 512;
+let PF_FR_SETS: i64 = 128;
+let PF_FR_WAYS: i64 = 4;
+let PF_FR_SET_MASK: u64 = 127;
+let PF_FR_MASK: i64 = 511;
 let PF_FR_INLINE_MAX: i64 = 1536;
-let PF_FR_STATIC_MAX: i64 = 262144;
+let PF_FR_STATIC_MAX: i64 = 1048576;
 
 // Exact 256-byte (1 << 8) hot metadata slot: all fields naturally aligned under Goose's packed struct layout.
 struct PfFastMeta {
@@ -66,7 +69,7 @@ struct PfFastMeta {
     ofc_valid_ms: i64 = 0,     // 0 when open_file_cache off, else L.ofc_valid
     ofc_errors: u8 = 0,        // 1 when open_file_cache + open_file_cache_errors on
     rsv_tail1: u8[7] = [0; 7],
-    rsv_tail2: u64 = 0,
+    used: i64 = 0,
 }
 
 // Exact 512-byte (1 << 9) key verification slot (129 + 258 + 125 = 512).
@@ -97,20 +100,35 @@ struct PfFastH2 {
     rsv_h2: u8[63] = [0; 63],
 }
 
-var pf_fr_meta: PfFastMeta[256] = [PfFastMeta {}; 256];
-var pf_fr_key: PfFastKey[256] = [PfFastKey {}; 256];
-var pf_fr_h1: PfFastH1[256] = [PfFastH1 {}; 256];
-var pf_fr_h2: PfFastH2[256] = [PfFastH2 {}; 256];
+// Lazily allocated 4-way associative tables (128 sets x 4 ways = 512 slots); zero startup RSS until first insert.
+var pf_fr_meta: PfFastMeta[>..<] = [];
+var pf_fr_key: PfFastKey[>..<] = [];
+var pf_fr_h1: PfFastH1[>..<] = [];
+var pf_fr_h2: PfFastH2[>..<] = [];
 var pf_fr_count: i64 = 0;
 var pf_fr_br_count: i64 = 0;
 var pf_fr_gz_count: i64 = 0;
+var pf_fr_clock: i64 = 0;
 var pf_fr_gen: u64 = 1;
 
 var pf_chk_path: u8[>..<] = [];
 
+inline fn pf_fr_ensure() {
+    if pf_fr_meta.len == 0 {
+        for i in PF_FR_N {
+            pf_fr_meta.push(PfFastMeta {});
+            pf_fr_key.push(PfFastKey {});
+            pf_fr_h1.push(PfFastH1 {});
+            pf_fr_h2.push(PfFastH2 {});
+        }
+    }
+}
+
 fn pf_fr_clear() {
     if pf_fr_count == 0 && pf_fr_br_count == 0 && pf_fr_gz_count == 0 { return; }
-    for i in PF_FR_N { pf_fr_meta[i].valid = false; }
+    if pf_fr_meta.len > 0 {
+        for i in PF_FR_N { pf_fr_meta[i].valid = false; }
+    }
     pf_fr_count = 0;
     pf_fr_br_count = 0;
     pf_fr_gz_count = 0;
@@ -147,13 +165,41 @@ checkfree fn pf_fr_clean_key(host: const u8[:], uri: const u8[:]) -> bool {
     return true;
 }
 
+// Picks an exact-matching way in the 4-way set, else the first empty way, else the least-recently-used way.
+fn pf_fr_pick_slot(h: u64, addr: i64, ssl_srv: i64, enc: u8, host: const u8[:], uri: const u8[:]) -> i64 {
+    pf_fr_ensure();
+    let base = ((h & PF_FR_SET_MASK) << 2) as! i64;
+    var empty: i64 = -1;
+    var lru: i64 = base;
+    var lru_used: i64 = pf_fr_meta[base].used;
+    for w in 4 {
+        let s = base + w;
+        let m .= pf_fr_meta[s];
+        if !m.valid {
+            if empty < 0 { empty = s; }
+            continue;
+        }
+        if m.h == h && m.addr == addr && m.ssl_srv == ssl_srv && m.enc == enc {
+            let k .= pf_fr_key[s];
+            if k.uri[..] == uri && k.host[..] == host { return s; }
+        }
+        if m.used < lru_used {
+            lru_used = m.used;
+            lru = s;
+        }
+    }
+    return if empty >= 0 { empty } else { lru };
+}
+
 fn pf_fr_fill_common(slot: i64, h: u64, addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, host: const u8[:], uri: const u8[:]) {
     pf_fr_gen++;
-    let s = slot & 255;
+    pf_fr_clock++;
+    let s = slot & PF_FR_MASK;
     let L .= hc_locs[loc];
     let S .= hc_srvs[srv];
     var m .= pf_fr_meta[s];
     m.h = h;
+    m.used = pf_fr_clock;
     m.addr = addr;
     m.ssl_srv = ssl_srv;
     m.enc = enc;
@@ -201,7 +247,7 @@ fn pf_fr_put_ret(addr: i64, ssl_srv: i64, srv: i64, loc: i64, host: const u8[:],
     let L .= hc_locs[loc];
     let body = hs(L.fast_ret_body);
     let h = pf_fr_hash(addr, ssl_srv, 0, host, uri);
-    let slot = (h & PF_FR_MASK) as! i64;
+    let slot = pf_fr_pick_slot(h, addr, ssl_srv, 0, host, uri);
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
     let was_enc = if m.valid { m.enc } else { 0 };
@@ -254,7 +300,7 @@ fn pf_fr_put_static(addr: i64, ssl_srv: i64, srv: i64, loc: i64, ent: i64, host:
     if !fe.live || fe.st.size > PF_FR_STATIC_MAX || fe.ct_loc != loc { return; }
     let L .= hc_locs[loc];
     let h = pf_fr_hash(addr, ssl_srv, 0, host, uri);
-    let slot = (h & PF_FR_MASK) as! i64;
+    let slot = pf_fr_pick_slot(h, addr, ssl_srv, 0, host, uri);
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
     let was_enc = if m.valid { m.enc } else { 0 };
@@ -328,7 +374,7 @@ fn pf_fr_put_static_enc(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, en
     if !fe.live || fe.st.size > PF_FR_STATIC_MAX { return; }
     let L .= hc_locs[loc];
     let h = pf_fr_hash(addr, ssl_srv, enc, host, uri);
-    let slot = (h & PF_FR_MASK) as! i64;
+    let slot = pf_fr_pick_slot(h, addr, ssl_srv, enc, host, uri);
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
     let was_enc = if m.valid { m.enc } else { 0 };
@@ -400,43 +446,41 @@ fn pf_fr_put_static_enc(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, en
     if !was_valid { pf_fr_count++; }
 }
 
-checkfree inline fn pf_fr_meta_match(h: u64, addr: i64, ssl_srv: i64, enc: u8) -> i64 {
-    let slot = (h & PF_FR_MASK) as! i64;
-    if slot < 0 || slot >= PF_FR_N { return -1; }
-    let m .= pf_fr_meta[slot];
-    if !m.valid || m.h != h || m.addr != addr || m.ssl_srv != ssl_srv || m.enc != enc { return -1; }
-    return slot;
+inline fn pf_fr_find_way(h: u64, addr: i64, ssl_srv: i64, enc: u8, host: const u8[:], uri: const u8[:]) -> i64 {
+    let base = ((h & PF_FR_SET_MASK) << 2) as! i64;
+    for w in 4 {
+        let s = base + w;
+        let m .= pf_fr_meta[s];
+        if !m.valid || m.h != h || m.addr != addr || m.ssl_srv != ssl_srv || m.enc != enc { continue; }
+        let k .= pf_fr_key[s];
+        if k.uri[..] == uri && k.host[..] == host {
+            pf_fr_clock++;
+            pf_fr_meta[s].used = pf_fr_clock;
+            return s;
+        }
+    }
+    return -1;
 }
 
-// Single-hash lookup for enc=1 (.br), enc=2 (.gz), then enc=0 (identity/always) — out-of-line to avoid I-cache bloat.
+// 4-way set-associative lookup for enc=1 (.br), enc=2 (.gz), then enc=0 (identity/always) - out-of-line to avoid I-cache bloat.
 fn pf_fr_lookup_enc(addr: i64, ssl_srv: i64, ae_br: bool, ae_gz: bool, host: const u8[:], uri: const u8[:]) -> i64 {
-    if pf_fr_count == 0 { return -1; }
+    if pf_fr_count == 0 || pf_fr_meta.len == 0 { return -1; }
     let base = pf_fr_base_hash(addr, ssl_srv, host, uri);
     if ae_br && pf_fr_br_count > 0 {
-        let h1 = hash_fast_mix(base, 1);
-        let s1 = pf_fr_meta_match(h1, addr, ssl_srv, 1);
-        if s1 >= 0 {
-            let k1 .= pf_fr_key[s1 & 255];
-            if k1.uri[..] == uri && k1.host[..] == host { return s1; }
-        }
+        let s1 = pf_fr_find_way(hash_fast_mix(base, 1), addr, ssl_srv, 1, host, uri);
+        if s1 >= 0 { return s1; }
     }
     if ae_gz && pf_fr_gz_count > 0 {
-        let h2 = hash_fast_mix(base, 2);
-        let s2 = pf_fr_meta_match(h2, addr, ssl_srv, 2);
+        let s2 = pf_fr_find_way(hash_fast_mix(base, 2), addr, ssl_srv, 2, host, uri);
         if s2 >= 0 {
-            let m2 .= pf_fr_meta[s2 & 255];
-            if !((m2.deny_ae & 1) != 0 && ae_br) {
-                let k2 .= pf_fr_key[s2 & 255];
-                if k2.uri[..] == uri && k2.host[..] == host { return s2; }
-            }
+            let m2 .= pf_fr_meta[s2];
+            if !((m2.deny_ae & 1) != 0 && ae_br) { return s2; }
         }
     }
-    let s0 = pf_fr_meta_match(base, addr, ssl_srv, 0);
+    let s0 = pf_fr_find_way(base, addr, ssl_srv, 0, host, uri);
     if s0 < 0 { return -1; }
-    let m0 .= pf_fr_meta[s0 & 255];
+    let m0 .= pf_fr_meta[s0];
     if ((m0.deny_ae & 1) != 0 && ae_br) || ((m0.deny_ae & 2) != 0 && ae_gz) { return -1; }
-    let k0 .= pf_fr_key[s0 & 255];
-    if k0.uri[..] != uri || k0.host[..] != host { return -1; }
     return s0;
 }
 
@@ -461,7 +505,9 @@ fn pf_fr_check_absent(base: const u8[:], suf: const u8[:], valid_ms: i64, cache_
 
 // Invalidates a cached slot while keeping pf_fr_count / pf_fr_br_count / pf_fr_gz_count exact.
 fn pf_fr_invalidate(s: i64) {
-    var m .= pf_fr_meta[s];
+    if pf_fr_meta.len == 0 { return; }
+    let slot = s & PF_FR_MASK;
+    var m .= pf_fr_meta[slot];
     if !m.valid { return; }
     m.valid = false;
     if pf_fr_count > 0 { pf_fr_count--; }
@@ -512,7 +558,7 @@ fn pf_fr_validate_static_slow(s: i64) -> bool {
 
 // Slow path for pf_fr_validate_h1: static stat check (at most 1/tick or 1/ofc_valid) and 1s H1 Date refresh.
 fn pf_fr_validate_h1_slow(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     var m .= pf_fr_meta[s];
     if m.kind == 2 && !pf_fr_validate_static_slow(s) { return false; }
     if m.h1_date_sec != ht_sec {
@@ -524,7 +570,7 @@ fn pf_fr_validate_h1_slow(slot: i64) -> bool {
 }
 
 inline fn pf_fr_validate_h1_ent(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     let m .= pf_fr_meta[s];
     if m.kind == 1 && m.h1_date_sec == ht_sec { return true; }
     var ok = false;
@@ -542,7 +588,7 @@ inline fn pf_fr_validate_h1_ent(slot: i64) -> bool {
 
 // Slow path for pf_fr_validate_h2: static stat check (Date is encoded per-connection via H2Enc).
 fn pf_fr_validate_h2_slow(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     let m .= pf_fr_meta[s];
     if !m.h2_ok { return false; }
     if m.kind == 2 && !pf_fr_validate_static_slow(s) { return false; }
@@ -550,7 +596,7 @@ fn pf_fr_validate_h2_slow(slot: i64) -> bool {
 }
 
 inline fn pf_fr_validate_h2_ent(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     let m .= pf_fr_meta[s];
     if !m.h2_ok { return false; }
     if m.kind == 1 { return true; }
@@ -569,7 +615,7 @@ inline fn pf_fr_validate_h2_ent(slot: i64) -> bool {
 
 // Static validation for H3 (Date and QPACK fields are encoded per-connection via QpEnc from pf_fr_h2).
 inline fn pf_fr_validate_h3_ent(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     if !pf_fr_meta[s].h3_ok { return false; }
     return pf_fr_validate_h2_ent(s);
 }

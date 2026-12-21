@@ -1282,7 +1282,7 @@ fn h3_proc_bidi_body(qi: i64, h: i64, qsi: i64, hs: i64, fin: bool) {
 
 // Encodes cached pf_fr_h2[slot] response headers into QPACK field section `out` using per-connection zero-blocking QpEnc.
 fn h3_qenc_emit_fr(h: i64, slot: i64, sid: u64, out: u8[>..<]&) {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     let m .= pf_fr_meta[s];
     let h2e .= pf_fr_h2[s];
     var hc .= h3_conns.items[h];
@@ -1611,7 +1611,7 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
     if !got_method || !got_scheme || !got_path || !got_host { return false; }
     let slot = pf_fr_lookup_enc(qc0.addr, qc0.ssl_srv, ae_br, ae_gz, h3f_host[..], h3f_uri[..]);
     if slot < 0 { return false; }
-    let fr_slot = slot & 255;
+    let fr_slot = slot & PF_FR_MASK;
     let m .= pf_fr_meta[fr_slot];
     if reg_hdrs > m.max_headers || !m.h3_allowed || !m.h3_ok { return false; }
     if m.ka_timeout == 0 || qc0.requests + 1 >= m.ka_requests || (m.ka_time > 0 && ht_mono - qc0.start_ms >= m.ka_time) {

@@ -1531,7 +1531,7 @@ fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
             slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, rx[host_s..host_e], rx[uri_s..uri_e]);
         }
         if slot < 0 { break; }
-        let s = slot & 255;
+        let s = slot & PF_FR_MASK;
         let m .= pf_fr_meta[s];
         let rlen = next_pos - pos;
         if rlen > m.chb_size || hdr_cnt > m.max_headers { break; }
@@ -1822,7 +1822,7 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
             slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, ib[host_s..host_e], ib[uri_s..uri_e]);
         }
         if slot < 0 { break; }
-        let s = slot & 255;
+        let s = slot & PF_FR_MASK;
         let m .= pf_fr_meta[s];
         let rlen = next_pos - pos;
         if rlen > m.chb_size || hdr_cnt > m.max_headers || m.ka_timeout == 0 { break; }
@@ -1833,7 +1833,7 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         let h1 .= pf_fr_h1[s];
         let hw = h1.wire.len;
         let wlen = if m.h1_has_body { hw } else { hw + m.body_len };
-        if wlen > 264192 { break; }
+        if wlen > 1052672 { break; }
         let body = if m.h1_has_body || m.body_len == 0 {
             h1.wire[..0]
         } else if m.kind == 1 {

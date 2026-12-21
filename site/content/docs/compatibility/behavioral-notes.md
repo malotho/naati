@@ -32,7 +32,7 @@ weight: 4
 - QUIC v1 / HTTP/3 server transport parameters advertise `max_udp_payload_size = 16200` (RFC 9000 §18.2, matching the 4×16,200 B UDP GSO train ceiling) rather than NGINX's `65527`, and incoming UDP datagrams above 16,384 bytes are discarded.
 - Over HTTP/3 (QUIC), `$http_host` is populated from the `:authority` pseudo-header (consistent with HTTP/2), whereas NGINX 1.30 populates only `$host` and leaves `$http_host` empty when no literal `Host` header field is sent.
 - **naati** includes built-in `brotli_static on|off|always;` support across HTTP/1.1, HTTP/2, and HTTP/3 without requiring an external C module.
-- `open_file_cache` caches file metadata and lookup errors in a 128-slot per-worker table revalidated after `open_file_cache_valid`, without holding open file descriptors; replaced files are therefore served with current content immediately rather than continuing to serve the old inode until revalidation.
+- `open_file_cache` caches file metadata and lookup errors in a 512-slot 2-way per-worker table revalidated after `open_file_cache_valid`, without holding open file descriptors; replaced files are therefore served with current content immediately rather than continuing to serve the old inode until revalidation.
 
 ## Security, Directives & Signals
 - `worker_processes auto;` and `worker_cpu_affinity auto;` read the process CPU affinity mask (`sched_getaffinity`) so containerized and cpuset-pinned deployments spawn and pin workers strictly to the allowed CPUs rather than all host cores.
