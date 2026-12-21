@@ -211,10 +211,10 @@ void io_malloc_trim(void) {
     malloc_trim(0);
 #endif
 }
-/* Keep large handshake-burst allocations (OpenSSL SSL* record buffers >= 16 KiB) off brk so SSL_free returns them immediately. */
+/* Keep large allocations (>= 128 KiB) off brk while serving OpenSSL record buffers and zlib streams from fast arena bins. */
 void io_malloc_tune(void) {
 #ifdef __GLIBC__
-    mallopt(M_MMAP_THRESHOLD, 16384);
-    mallopt(M_TRIM_THRESHOLD, 65536);
+    mallopt(M_MMAP_THRESHOLD, 131072);
+    mallopt(M_TRIM_THRESHOLD, 131072);
 #endif
 }

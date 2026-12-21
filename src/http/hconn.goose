@@ -1174,7 +1174,7 @@ fn hn_set_keepalive(idx: i64) {
     let tight = hn_live >= 1024;
     if c.ib_cap > 2048 || (tight && c.ib_cap > 0) { hn_free_run(c.ib_off, c.ib_cap); }
     if c.ab_cap > 2048 || (tight && c.ab_cap > 0) { hn_free_run(c.ab_off, c.ab_cap); c.ab_len = 0; }
-    if (c.ob_cap > 2048 || (tight && c.ob_cap > 0)) && c.held == 0 && c.ob_pos == c.ob_len { hn_free_run(c.ob_off, c.ob_cap); c.ob_pos = 0; c.ob_len = 0; }
+    if (c.ob_cap > 16384 || (tight && c.ob_cap > 0)) && c.held == 0 && c.ob_pos == c.ob_len { hn_free_run(c.ob_off, c.ob_cap); c.ob_pos = 0; c.ob_len = 0; }
     if c.oh_cap > 32 || (tight && c.oh_cap > 0) { oh_free(c); }
     c.has_req = false;
     hn_req_free(c);

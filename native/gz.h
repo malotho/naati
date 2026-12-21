@@ -7,46 +7,105 @@
 #include <zlib.h>
 
 #define GS_GZ_MAX 65536
-static z_stream **gs_gz;
-static int gs_gz_n;
+#define GS_GZ_POOL_MAX 16
 
-/* deflateInit2 for raw deflate (the gzip header and trailer are written by the caller): slot or -1. */
+typedef struct {
+    z_stream *z;
+    int level;
+    int wbits;
+    int memlevel;
+    int broken;
+} gs_gz_slot;
+
+static gs_gz_slot *gs_gz;
+static int gs_gz_n;
+static gs_gz_slot gs_gz_pool[GS_GZ_POOL_MAX];
+static int gs_gz_pool_n;
+
+/* deflateInit2 (or deflateReset from per-worker idle pool matching exact level/wbits/memlevel) for raw deflate: slot or -1. */
 gs_i32 gz_open(gs_i32 level, gs_i32 wbits, gs_i32 memlevel) {
     int i = 0;
-    while (i < gs_gz_n && gs_gz[i]) i++;
+    while (i < gs_gz_n && gs_gz[i].z) i++;
     if (i == gs_gz_n) {
         if (gs_gz_n >= GS_GZ_MAX) return -1;
         int n = gs_gz_n ? gs_gz_n * 2 : 64;
         if (n > GS_GZ_MAX) n = GS_GZ_MAX;
-        z_stream **t = realloc(gs_gz, (size_t)n * sizeof *t);
+        gs_gz_slot *t = realloc(gs_gz, (size_t)n * sizeof *t);
         if (!t) return -1;
-        for (int k = gs_gz_n; k < n; k++) t[k] = NULL;
+        for (int k = gs_gz_n; k < n; k++) {
+            t[k].z = NULL; t[k].level = 0; t[k].wbits = 0; t[k].memlevel = 0; t[k].broken = 0;
+        }
         gs_gz = t; gs_gz_n = n;
+    }
+    for (int k = gs_gz_pool_n - 1; k >= 0; k--) {
+        if (gs_gz_pool[k].level == level && gs_gz_pool[k].wbits == wbits && gs_gz_pool[k].memlevel == memlevel) {
+            z_stream *z = gs_gz_pool[k].z;
+            gs_gz_pool_n--;
+            gs_gz_pool[k] = gs_gz_pool[gs_gz_pool_n];
+            gs_gz_pool[gs_gz_pool_n].z = NULL;
+            if (deflateReset(z) == Z_OK) {
+                gs_gz[i].z = z;
+                gs_gz[i].level = level;
+                gs_gz[i].wbits = wbits;
+                gs_gz[i].memlevel = memlevel;
+                gs_gz[i].broken = 0;
+                return i;
+            }
+            deflateEnd(z);
+            free(z);
+            break;
+        }
     }
     z_stream *z = calloc(1, sizeof *z);
     if (!z) return -1;
     if (deflateInit2(z, level, Z_DEFLATED, -wbits, memlevel, Z_DEFAULT_STRATEGY) != Z_OK) { free(z); return -1; }
-    gs_gz[i] = z;
+    gs_gz[i].z = z;
+    gs_gz[i].level = level;
+    gs_gz[i].wbits = wbits;
+    gs_gz[i].memlevel = memlevel;
+    gs_gz[i].broken = 0;
     return i;
 }
 /* deflate(): consumes from in, writes to out; *consumed gets the input bytes taken. Returns the bytes
    produced, or -1 on a zlib error. flush: 0 Z_NO_FLUSH, 2 Z_SYNC_FLUSH, 4 Z_FINISH. */
 gs_i64 gz_deflate(gs_i32 s, sl_u8 in, sl_u8 out, gs_i32 flush, gs_i64 *consumed) {
-    if (s < 0 || s >= gs_gz_n || !gs_gz[s] || in.len < 0 || out.len < 0) return -1;
-    z_stream *z = gs_gz[s];
+    if (s < 0 || s >= gs_gz_n || !gs_gz[s].z || in.len < 0 || out.len < 0) return -1;
+    z_stream *z = gs_gz[s].z;
     uInt orig_in = in.len > 0x7fffffff ? 0x7fffffffU : (uInt)in.len;
     uInt orig_out = out.len > 0x7fffffff ? 0x7fffffffU : (uInt)out.len;
     z->next_in = in.data; z->avail_in = orig_in;
     z->next_out = out.data; z->avail_out = orig_out;
     int rc = deflate(z, flush);
-    if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) return -1;
+    if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
+        gs_gz[s].broken = 1;
+        return -1;
+    }
     *consumed = (gs_i64)(orig_in - z->avail_in);
     return (gs_i64)(orig_out - z->avail_out);
 }
 gs_i32 gz_close(gs_i32 s) {
-    if (s < 0 || s >= gs_gz_n || !gs_gz[s]) return -1;
-    deflateEnd(gs_gz[s]); free(gs_gz[s]); gs_gz[s] = NULL;
+    if (s < 0 || s >= gs_gz_n || !gs_gz[s].z) return -1;
+    gs_gz_slot slot = gs_gz[s];
+    gs_gz[s].z = NULL;
+    gs_gz[s].broken = 0;
+    if (!slot.broken && gs_gz_pool_n < GS_GZ_POOL_MAX) {
+        slot.z->next_in = NULL; slot.z->avail_in = 0;
+        slot.z->next_out = NULL; slot.z->avail_out = 0;
+        gs_gz_pool[gs_gz_pool_n++] = slot;
+    } else {
+        deflateEnd(slot.z);
+        free(slot.z);
+    }
     return 0;
+}
+/* Releases all idle pooled deflate z_streams back to the OS on worker idle. */
+void gz_trim(void) {
+    while (gs_gz_pool_n > 0) {
+        gs_gz_pool_n--;
+        deflateEnd(gs_gz_pool[gs_gz_pool_n].z);
+        free(gs_gz_pool[gs_gz_pool_n].z);
+        gs_gz_pool[gs_gz_pool_n].z = NULL;
+    }
 }
 gs_u32 gz_crc32(gs_u32 crc, sl_u8 in) {
     unsigned char *p = in.data;

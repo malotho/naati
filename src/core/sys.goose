@@ -233,6 +233,9 @@ extern fn ur_pbuf_recycle(bid: i32);
 extern fn ur_submit_wait(out: UrCqe[:], timeout_ms: i32) -> i32;
 extern fn ur_peer_any(fd: i32, out: u8[:]) -> i32;
 
+// gz.h
+extern fn gz_trim();
+
 // Read-only .rodata zero block for grow-only u8[>..] lazy slab growth without triggering shrink analysis.
 const ZERO_256: u8[256] = [0; 256];
 inline fn zero_grow(b: u8[>..]&, want: i64) {

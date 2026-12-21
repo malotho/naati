@@ -18,9 +18,9 @@ let UR_TAG_LOG: u64 = 6;
 let UR_CQE_BUFFER: u32 = 1;
 let UR_CQE_MORE: u32 = 2;
 
-let UR_PBUF_N_G: i64 = 128;
+let UR_PBUF_N_G: i64 = 256;
 let UR_PBUF_SZ_G: i64 = 4096;
-let UR_RX_ARENA_SZ: i64 = 524288;
+let UR_RX_ARENA_SZ: i64 = 1048576;
 let UR_FIXED_N_G: i64 = 4096;
 let UR_TX_N_G: i64 = 1536;
 let UR_TX_SZ_G: i64 = 16384;
