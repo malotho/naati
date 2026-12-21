@@ -239,6 +239,7 @@ fn q_compat_free(cm: QCompat&) {
 
 fn q_compat_set_secret(cm: QCompat&, cid: i32, sec: const u8[:]) -> bool {
     q_compat_free(cm);
+    if tls_quic_native() != 0 { cm.ready = true; return true; }
     let sha384 = cid == 2;
     let hlen = if sha384 { 48 } else { 32 };
     let klen = if cid == 1 { 16 } else { 32 };
@@ -266,6 +267,10 @@ var q_compat_buf: u8[1056] = [0; 1056];
 // Wraps plaintext TLS handshake bytes from a QUIC CRYPTO frame into synthetic TLS 1.3 record(s)
 // and feeds them into OpenSSL's rbio.
 fn q_compat_feed(ssl: u64, lvl: i64, cm: QCompat&, data: const u8[:]) -> bool {
+    if tls_quic_native() != 0 {
+        let elvl: i32 = if lvl == QL_INIT { 0 } else if lvl == QL_HS { 2 } else { 3 };
+        return tls_quic_provide(ssl, elvl, data) != 0;
+    }
     var off: i64 = 0;
     if lvl == QL_INIT {
         while off < data.len {

@@ -12,7 +12,12 @@
 ### OpenSSL 3 (`libssl`, `libcrypto`)
 - **Upstream:** https://www.openssl.org/
 - **License:** Apache License 2.0
-- **Usage:** Dynamically linked for TLS, SNI, ALPN, OCSP stapling, client certificates, AEAD record crypto, and kTLS support.
+- **Usage:** Default TLS backend dynamically linked for TLS, SNI, ALPN, OCSP stapling, client certificates, AEAD record crypto, and kTLS support.
+
+### AWS-LC (`libssl`, `libcrypto`, optional `TLS_BACKEND=awslc`)
+- **Upstream:** https://github.com/aws/aws-lc
+- **License:** Apache License 2.0 / ISC
+- **Usage:** Optional statically linked TLS and cryptography backend (TLS 1.2/1.3, QUIC `SSL_QUIC_METHOD`, `EVP_AEAD_CTX`, HKDF, ChaCha20).
 
 ### PCRE2 (`libpcre2-8`)
 - **Upstream:** https://github.com/PCRE2Project/pcre2

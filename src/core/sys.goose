@@ -143,6 +143,8 @@ extern fn tls_aead_free(h: u64);
 extern fn tls_aead_seal(h: u64, nonce: const u8[:], aad: const u8[:], pt: const u8[:], inner_ct: i32, out: u8[:]) -> i32;
 extern fn tls_aead_open(h: u64, nonce: const u8[:], aad: const u8[:], ct: const u8[:], out: u8[:]) -> i32;
 extern fn tls_conn_quic(x: u64, tp: const u8[:]) -> u64;
+extern fn tls_quic_native() -> i32;
+extern fn tls_quic_provide(c: u64, level: i32, data: const u8[:]) -> i32;
 extern fn tls_quic_feed(c: u64, rec: const u8[:]) -> i32;
 extern fn tls_quic_take(c: u64, level: i32&, out: u8[>..]&) -> i32;
 extern fn tls_quic_alert(c: u64, level: i32&) -> i32;
