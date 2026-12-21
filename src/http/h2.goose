@@ -4183,7 +4183,7 @@ fn h2_finalize(h: i64, status: i64) {
         }
         if !h2_conns.items[h].live { return; }
         h2_conns.items[h].blocked = false;
-        if h2_conns.items[h].processing > 0 { hn_conns.items[idx].err = true; return; }
+        if h2_conns.items[h].processing > 0 { hn_conns.items[idx].err = true; hn_tls_ep_sync(idx); return; }
     }
     if hn_conns.items[idx].err { h2_close(h); return; }
     h2_lingering_close(h);

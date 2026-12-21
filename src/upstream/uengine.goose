@@ -2324,6 +2324,10 @@ fn up_body_file(r: Req&, u: UpCtx&) -> bool {
 
 // Reads what the client has sent of the body: 1 complete, 0 wait (client timer armed), or a status.
 fn up_body_read(idx: i64, ui: i64) -> i64 {
+    {
+        var c0 .= hn_conns.items[idx];
+        if c0.h2s < 0 && c0.h3s < 0 && c0.ep_lt && !c0.rready && cn_has_pending(c0) { c0.rready = true; }
+    }
     loop {
         var c .= hn_conns.items[idx];
         if c.h2s >= 0 { return h2_body_read(idx, ui); }
@@ -2341,7 +2345,6 @@ fn up_body_read(idx: i64, ui: i64) -> i64 {
             var c3 .= hn_conns.items[idx];
             if c3.in_pos != p0 || u.cb_total != l0 || u.cb_done { continue; }
         }
-        if c.ep_lt && !c.rready && cn_has_pending(c) { c.rready = true; }
         if !c.rready {
             hn_timer(c, idx, L.client_body_timeout);
             return 0;

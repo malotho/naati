@@ -1965,7 +1965,7 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
 fn hn_tls_ep_sync(idx: i64) {
     if idx < 0 || idx >= hn_conns.items.len { return; }
     var c .= hn_conns.items[idx];
-    if !c.ep_lt || c.st == CS_FREE || c.fd < 0 { return; }
+    if !c.ep_lt || c.st == CS_FREE || c.fd < 0 || (c.ri >= 0 && cq(c).sr >= 0) { return; }
     let st = c.st;
     let rdhup: u32 = if !c.rdhup_seen { EPOLLRDHUP } else { 0 };
     var want: u32 = 0;
@@ -2001,10 +2001,10 @@ fn hn_tls_ep_sync(idx: i64) {
         want = rdhup | EPOLLIN;
         if c.h2 >= 0 && h2_conns.items[c.h2].live {
             let hx .= h2_conns.items[c.h2];
-            if hx.mode != M_LINGER && (hx.wblocked || hx.out >= 0 || tl_has_pending_write(c.ssl)) { want = want | EPOLLOUT; }
+            if hx.mode != M_LINGER && !c.err && (hx.wblocked || hx.out >= 0) { want = want | EPOLLOUT; }
         }
     } else if st == CS_UP {
-        if c.held > 0 || tl_has_pending_write(c.ssl) { want = want | EPOLLOUT; }
+        if c.held > 0 { want = want | EPOLLOUT; }
         if c.up >= 0 {
             let u .= up_pool.items[c.up];
             if u.phase == UP_BODY
@@ -2014,8 +2014,8 @@ fn hn_tls_ep_sync(idx: i64) {
             } else if c.ri >= 0 && cq(c).sr < 0 && !um_conf(u).ignore_client_abort && u.phase != UP_TUNNEL {
                 want = want | rdhup;
             }
-            if (u.phase == UP_PIPE && !c.delayed && u.c_wblk)
-                || (u.phase == UP_TUNNEL && u.c_wblk) {
+            if (u.phase == UP_PIPE && !c.delayed && (u.c_wblk || tl_has_pending_write(c.ssl)))
+                || (u.phase == UP_TUNNEL && (u.c_wblk || tl_has_pending_write(c.ssl))) {
                 want = want | EPOLLOUT;
             }
         }

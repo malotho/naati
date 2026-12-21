@@ -102,7 +102,7 @@ endif
 DEP_CFLAGS             = $(TLS_CFLAGS) $(ZLIB_CFLAGS) $(DEFLATE_CFLAGS)
 DEP_LIBS               = $(TLS_DEP_LIBS) $(ZLIB_DEP_LIBS) $(DEFLATE_DEP_LIBS)
 NLIBS                  = -lpcre2-8 $(TLS_LIBS) $(ZLIB_LIBS) $(DEFLATE_LIBS) -lcrypt
-_BE_WANT              := $(TLS_BACKEND)|$(AWSLC_DIR)|$(ZLIB_BACKEND)|$(ZLIB_NG_DIR)|$(USE_LIBDEFLATE)|$(LIBDEFLATE_DIR)
+_BE_WANT              := $(TLS_BACKEND)|$(AWSLC_DIR)|$(ZLIB_BACKEND)|$(ZLIB_NG_DIR)|$(USE_LIBDEFLATE)|$(LIBDEFLATE_DIR)|$(DEFLATE_LIBS)
 _BE_CUR               := $(shell cat build/obj/.backend 2>/dev/null)
 ifeq ($(_BE_WANT),$(_BE_CUR))
 _BE_NEED              :=
