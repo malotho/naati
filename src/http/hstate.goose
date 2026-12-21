@@ -68,7 +68,7 @@ struct Conn {
     tls_on: bool = false,                                    // true whenever this connection (or H2/H3 stream) runs over TLS
     ssl_hs: bool = false, ssl_hs_ww: bool = false, ssl_plain: bool = false, ssl_rejected: bool = false, ssl_quiet: bool = false,
     ssl_ocspw: bool = false,                                 // the handshake is done, the client certificate check (ssl_ocsp) runs
-    ep_lt: bool = false, ep_mask: u32 = 0,                   // level-triggered EPOLLIN + on-demand EPOLLOUT for HTTP TLS sockets
+    ep_lt: bool = false, ep_added: bool = false, rdhup_seen: bool = false, ep_mask: u32 = 0, // level-triggered EPOLLIN + on-demand EPOLLOUT for HTTP TLS sockets
     h2: i64 = -1,                                            // HTTP/2 connection record (h2_conns), -1 none
     h2s: i64 = -1,                                           // this connection is the stream h2_streams[h2s] of an HTTP/2 connection
     h3s: i64 = -1,                                           // this connection is the stream h3_streams[h3s] of an HTTP/3 connection

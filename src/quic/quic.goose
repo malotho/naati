@@ -1767,9 +1767,11 @@ fn q_drive_tls(qi: i64) {
                     qc.need_ncid = true;
                 }
                 if hc_srvs[qc.srv].q_retry { qc.need_new_token = true; }
-                // Trigger OpenSSL post-handshake NewSessionTicket emission into q_out (level 3)
-                var dummy: u8[1] = [0; 1];
-                let _ = tls_read(qc.ssl, dummy[..]);
+                if tls_quic_native() == 0 {
+                    // Trigger OpenSSL post-handshake NewSessionTicket emission into q_out (level 3)
+                    var dummy: u8[1] = [0; 1];
+                    let _ = tls_read(qc.ssl, dummy[..]);
+                }
                 tl_sync_sessions(qc.ssl, qc.ssl_t0);
                 q_drain_tls_out(qi);
                 // Open HTTP/3 session

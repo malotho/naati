@@ -63,6 +63,10 @@ typedef struct {
     int cert_pause;                                   /* variables in ssl_certificate */
     gs_tkey keys[GS_TLS_KEYS]; int nkeys;             /* ticket keys, [0] encrypts */
     X509 *st_cert[4]; unsigned char *st_der[4]; int st_len[4]; int nst;   /* OCSP staples per certificate */
+#ifdef OPENSSL_IS_AWSLC
+    char *curves;                                     /* explicit ssl_ecdh_curve / Curves / Groups for SNI switch */
+    X509 *certs[4]; STACK_OF(X509) *chains[4]; int ncerts; /* context certificates and chains (AWS-LC lacks SSL_CERT_SET_NEXT) */
+#endif
 } gs_tls_ctx;
 
 #ifdef SSL_OP_NO_TX_CERTIFICATE_COMPRESSION
@@ -110,6 +114,13 @@ static void gs_tls_ctx_free(void *p, void *ptr, CRYPTO_EX_DATA *ad, int idx, lon
     gs_tls_ctx *x = ptr;
     if (!x) return;
     for (int i = 0; i < x->nst; i++) { X509_free(x->st_cert[i]); free(x->st_der[i]); }
+#ifdef OPENSSL_IS_AWSLC
+    free(x->curves);
+    for (int i = 0; i < x->ncerts; i++) {
+        X509_free(x->certs[i]);
+        if (x->chains[i]) sk_X509_pop_free(x->chains[i], X509_free);
+    }
+#endif
     OPENSSL_cleanse(x->keys, sizeof x->keys);
     free(x);
 }
@@ -182,7 +193,7 @@ static enum ssl_select_cert_result_t gs_select_cert_cb(const SSL_CLIENT_HELLO *c
             }
         }
         free(st->ch_exts); st->ch_exts = NULL; st->ch_exts_len = 0;
-        if (ch->extensions && ch->extensions_len > 0 && ch->extensions_len <= 16384) {
+        if (ch->extensions && ch->extensions_len > 0 && ch->extensions_len <= 65535) {
             st->ch_exts = malloc(ch->extensions_len);
             if (st->ch_exts) {
                 memcpy(st->ch_exts, ch->extensions, ch->extensions_len);
@@ -344,15 +355,17 @@ static int gs_pass_cb(char *buf, int size, int rwflag, void *u) {
 }
 
 #ifdef OPENSSL_IS_AWSLC
-static void gs_q_push_out(gs_tls_conn *st, int level, const uint8_t *buf, size_t len) {
-    if (!st || len == 0 || len > GS_TLS_QMAX - 5 || st->q_outl > GS_TLS_QMAX - 5 - len) return;
+static int gs_q_push_out(gs_tls_conn *st, int level, const uint8_t *buf, size_t len) {
+    if (!st) return 0;
+    if (len == 0) return 1;
+    if (len > GS_TLS_QMAX - 5 || st->q_outl > GS_TLS_QMAX - 5 - len) return 0;
     size_t need = st->q_outl + 5 + len;
     if (need > st->q_outc) {
         size_t cap = st->q_outc ? st->q_outc : 4096;
         while (cap < need) cap *= 2;
         if (cap > GS_TLS_QMAX) cap = GS_TLS_QMAX;
         unsigned char *p = realloc(st->q_out, cap);
-        if (!p) return;
+        if (!p) return 0;
         st->q_out = p; st->q_outc = cap;
     }
     unsigned char *q = st->q_out + st->q_outl;
@@ -361,6 +374,7 @@ static void gs_q_push_out(gs_tls_conn *st, int level, const uint8_t *buf, size_t
     q[3] = (unsigned char)(len >> 8); q[4] = (unsigned char)len;
     memcpy(q + 5, buf, len);
     st->q_outl = need;
+    return 1;
 }
 static int gs_q_set_rx(SSL *s, enum ssl_encryption_level_t level, const SSL_CIPHER *cipher,
                        const uint8_t *secret, size_t secret_len) {
@@ -389,8 +403,7 @@ static int gs_q_set_tx(SSL *s, enum ssl_encryption_level_t level, const SSL_CIPH
 static int gs_q_add_hs(SSL *s, enum ssl_encryption_level_t level, const uint8_t *data, size_t len) {
     gs_tls_conn *st = gs_st(s);
     if (!st) return 0;
-    gs_q_push_out(st, (int)level, data, len);
-    return 1;
+    return gs_q_push_out(st, (int)level, data, len);
 }
 static int gs_q_flush(SSL *s) { (void)s; return 1; }
 static int gs_q_alert(SSL *s, enum ssl_encryption_level_t level, uint8_t alert) {
@@ -573,7 +586,15 @@ gs_i32 tls_ctx_ecdh_curve(gs_u64 x, sl_u8 name) {
     char b[1024];
     if (gs_cpath(name, b, sizeof b)) return 0;
     if (strcmp(b, "auto") == 0) return 1;
-    return SSL_CTX_set1_curves_list(GS_CTX(x), b) == 1;
+    if (SSL_CTX_set1_curves_list(GS_CTX(x), b) != 1) return 0;
+#ifdef OPENSSL_IS_AWSLC
+    gs_tls_ctx *cx = gs_cx(GS_CTX(x));
+    if (cx) {
+        char *dup = strdup(b);
+        if (dup) { free(cx->curves); cx->curves = dup; }
+    }
+#endif
+    return 1;
 }
 /* ssl_dhparam file: 1 ok, 0 BIO_new_file() failed, -1 PEM_read_bio_Parameters() failed, -2 SSL_CTX_set0_tmp_dh_pkey() failed */
 gs_i32 tls_ctx_dhparam(gs_u64 x, sl_u8 path) {
@@ -619,9 +640,9 @@ gs_i32 tls_conf_type(gs_u64 cc, sl_u8 key) {
     char k[1024];
     if (gs_cpath(key, k, sizeof k)) return 0;
     if (strcmp(k, "Certificate") == 0 || strcmp(k, "PrivateKey") == 0 ||
-        strcmp(k, "ChainCAFile") == 0 || strcmp(k, "VerifyCAFile") == 0 ||
+        strcmp(k, "VerifyCAFile") == 0 ||
         strcmp(k, "RequestCAFile") == 0 || strcmp(k, "ClientCAFile") == 0) return 2;
-    if (strcmp(k, "ChainCAPath") == 0 || strcmp(k, "VerifyCAPath") == 0) return 3;
+    if (strcmp(k, "VerifyCAPath") == 0) return 3;
     return 1;
 }
 gs_i32 tls_conf_cmd(gs_u64 cc, sl_u8 key, sl_u8 value) {
@@ -631,8 +652,8 @@ gs_i32 tls_conf_cmd(gs_u64 cc, sl_u8 key, sl_u8 value) {
     if (value.len == 0) v[0] = 0; else if (gs_cpath(value, v, sizeof v)) return 0;
     if (strcmp(k, "Certificate") == 0) return SSL_CTX_use_certificate_chain_file(c->ctx, v) == 1;
     if (strcmp(k, "PrivateKey") == 0) return SSL_CTX_use_PrivateKey_file(c->ctx, v, SSL_FILETYPE_PEM) == 1;
-    if (strcmp(k, "ChainCAFile") == 0 || strcmp(k, "VerifyCAFile") == 0) return SSL_CTX_load_verify_locations(c->ctx, v, NULL) == 1;
-    if (strcmp(k, "ChainCAPath") == 0 || strcmp(k, "VerifyCAPath") == 0) return SSL_CTX_load_verify_locations(c->ctx, NULL, v) == 1;
+    if (strcmp(k, "VerifyCAFile") == 0) return SSL_CTX_load_verify_locations(c->ctx, v, NULL) == 1;
+    if (strcmp(k, "VerifyCAPath") == 0) return SSL_CTX_load_verify_locations(c->ctx, NULL, v) == 1;
     if (strcmp(k, "RequestCAFile") == 0 || strcmp(k, "ClientCAFile") == 0) {
         STACK_OF(X509_NAME) *list = SSL_load_client_CA_file(v);
         if (!list) return 0;
@@ -641,8 +662,16 @@ gs_i32 tls_conf_cmd(gs_u64 cc, sl_u8 key, sl_u8 value) {
     }
     if (strcmp(k, "CipherString") == 0) return SSL_CTX_set_cipher_list(c->ctx, v) == 1;
     if (strcmp(k, "Ciphersuites") == 0) return SSL_CTX_set_ciphersuites(c->ctx, v) == 1;
-    if (strcmp(k, "Curves") == 0 || strcmp(k, "Groups") == 0) return SSL_CTX_set1_curves_list(c->ctx, v) == 1;
-    if (strcmp(k, "SignatureAlgorithms") == 0 || strcmp(k, "ClientSignatureAlgorithms") == 0)
+    if (strcmp(k, "Curves") == 0 || strcmp(k, "Groups") == 0) {
+        if (SSL_CTX_set1_curves_list(c->ctx, v) != 1) return 0;
+        gs_tls_ctx *cx = gs_cx(c->ctx);
+        if (cx) {
+            char *dup = strdup(v);
+            if (dup) { free(cx->curves); cx->curves = dup; }
+        }
+        return 1;
+    }
+    if (strcmp(k, "SignatureAlgorithms") == 0)
         return SSL_CTX_set1_sigalgs_list(c->ctx, v) == 1;
     if (strcmp(k, "MinProtocol") == 0) {
         uint16_t pv = gs_parse_proto(v);
@@ -722,7 +751,8 @@ gs_i32 tls_conf_finish(gs_u64 cc, gs_i32 finish) {
 void tls_ctx_timeout(gs_u64 x, gs_i64 secs) {
     SSL_CTX_set_timeout(GS_CTX(x), (long)secs);
 #ifdef OPENSSL_IS_AWSLC
-    SSL_CTX_set_session_psk_dhe_timeout(GS_CTX(x), (uint32_t)secs);
+    uint32_t t = secs < 0 ? 0U : (secs > (gs_i64)UINT32_MAX ? UINT32_MAX : (uint32_t)secs);
+    SSL_CTX_set_session_psk_dhe_timeout(GS_CTX(x), t);
 #endif
 }
 /* session cache mode as ngx_ssl_session_cache sets it: 0 off, 1 none, 2 builtin (size, -1 default), 3 shared only,
@@ -758,10 +788,18 @@ gs_i32 tls_ctx_sid_ctx(gs_u64 x, sl_u8 name, sl_u8 names) {
     int ncerts = 0;
 #ifdef OPENSSL_IS_AWSLC
     {
-        X509 *cert = SSL_CTX_get0_certificate(c);
-        if (cert) {
-            if (!X509_digest(cert, EVP_sha1(), buf, &len) || !EVP_DigestUpdate(md, buf, len)) { EVP_MD_CTX_free(md); return 0; }
-            ncerts = 1;
+        gs_tls_ctx *cx = gs_cx(c);
+        if (cx && cx->ncerts > 0) {
+            for (int i = 0; i < cx->ncerts; i++) {
+                if (!X509_digest(cx->certs[i], EVP_sha1(), buf, &len) || !EVP_DigestUpdate(md, buf, len)) { EVP_MD_CTX_free(md); return 0; }
+                ncerts++;
+            }
+        } else {
+            X509 *cert = SSL_CTX_get0_certificate(c);
+            if (cert) {
+                if (!X509_digest(cert, EVP_sha1(), buf, &len) || !EVP_DigestUpdate(md, buf, len)) { EVP_MD_CTX_free(md); return 0; }
+                ncerts = 1;
+            }
         }
     }
 #else
@@ -928,6 +966,21 @@ gs_i32 tls_use_cert(gs_u64 x, gs_u64 conn, gs_u64 chain, gs_u64 pkey) {
     if (SSL_CTX_use_certificate(GS_CTX(x), leaf) == 0) { sk_X509_pop_free(rest, X509_free); return 0; }
     if (SSL_CTX_set0_chain(GS_CTX(x), rest) == 0) { sk_X509_pop_free(rest, X509_free); return -1; }
     if (SSL_CTX_use_PrivateKey(GS_CTX(x), (EVP_PKEY *)(uintptr_t)pkey) == 0) goto keyfail;
+#ifdef OPENSSL_IS_AWSLC
+    {
+        gs_tls_ctx *cx = gs_cx(GS_CTX(x));
+        if (cx && cx->ncerts < 4) {
+            X509_up_ref(leaf);
+            cx->certs[cx->ncerts] = leaf;
+            STACK_OF(X509) *copy = sk_X509_new_null();
+            if (copy) {
+                for (int i = 1; i < n; i++) { X509 *ci = sk_X509_value(ch, i); X509_up_ref(ci); sk_X509_push(copy, ci); }
+            }
+            cx->chains[cx->ncerts] = copy;
+            cx->ncerts++;
+        }
+    }
+#endif
     return 1;
 keyfail:;
     unsigned long e = ERR_peek_last_error();
@@ -1099,6 +1152,7 @@ void tls_hello_session_id(gs_u64 c, gs_rref out) {
 /* SSL_set_SSL_CTX and what ngx_http_ssl_servername adjusts with it */
 void tls_set_ctx(gs_u64 c, gs_u64 x) {
     SSL *s = GS_SSL(c); SSL_CTX *ctx = GS_CTX(x);
+    gs_tls_conn *st = gs_st(s);
     SSL_set_SSL_CTX(s, ctx);
     SSL_set_verify(s, SSL_CTX_get_verify_mode(ctx), SSL_CTX_get_verify_callback(ctx));
     SSL_set_verify_depth(s, SSL_CTX_get_verify_depth(ctx));
@@ -1108,8 +1162,20 @@ void tls_set_ctx(gs_u64 c, gs_u64 x) {
 #ifdef OPENSSL_IS_AWSLC
     SSL_set_min_proto_version(s, SSL_CTX_get_min_proto_version(ctx));
     SSL_set_max_proto_version(s, SSL_CTX_get_max_proto_version(ctx));
+    {
+        gs_tls_ctx *ncx = gs_cx(ctx);
+        gs_tls_ctx *scx = st && st->sctx ? gs_cx(st->sctx) : NULL;
+        if (ncx && ncx->curves) {
+            SSL_set1_curves_list(s, ncx->curves);
+        } else if (scx && scx->curves) {
+            static const uint16_t def_groups[] = {
+                SSL_GROUP_X25519_MLKEM768, SSL_GROUP_SECP256R1_MLKEM768, SSL_GROUP_SECP384R1_MLKEM1024,
+                SSL_GROUP_X25519, SSL_GROUP_SECP256R1, SSL_GROUP_SECP384R1
+            };
+            SSL_set1_group_ids(s, def_groups, sizeof(def_groups) / sizeof(def_groups[0]));
+        }
+    }
 #endif
-    gs_tls_conn *st = gs_st(s);
     if (st && st->is_quic) SSL_set_min_proto_version(s, TLS1_3_VERSION);
 }
 gs_i32 tls_set_host_name(gs_u64 c, sl_u8 name) {
@@ -1422,7 +1488,13 @@ gs_u64 tls_ocsp_issuer(gs_u64 x, gs_u64 cert) {
     X509 *crt = (X509 *)(uintptr_t)cert, *issuer = NULL;
     STACK_OF(X509) *chain = NULL;
 #ifdef OPENSSL_IS_AWSLC
-    if (SSL_CTX_get0_certificate(c) == crt) SSL_CTX_get0_chain_certs(c, &chain);
+    {
+        gs_tls_ctx *cx = gs_cx(c);
+        for (int i = 0; cx && i < cx->ncerts; i++) {
+            if (cx->certs[i] == crt) { chain = cx->chains[i]; break; }
+        }
+        if (!chain && SSL_CTX_get0_certificate(c) == crt) SSL_CTX_get0_chain_certs(c, &chain);
+    }
 #else
     for (int r = SSL_CTX_set_current_cert(c, SSL_CERT_SET_FIRST); r == 1; r = SSL_CTX_set_current_cert(c, SSL_CERT_SET_NEXT)) {
         if (SSL_CTX_get0_certificate(c) == crt) { SSL_CTX_get0_chain_certs(c, &chain); break; }
@@ -1489,7 +1561,14 @@ gs_u64 tls_ctx_chain_of(gs_u64 x, gs_u64 cert) {
     SSL_CTX *c = GS_CTX(x);
     STACK_OF(X509) *chain = NULL;
 #ifdef OPENSSL_IS_AWSLC
-    if (SSL_CTX_get0_certificate(c) == (X509 *)(uintptr_t)cert) SSL_CTX_get0_chain_certs(c, &chain);
+    {
+        gs_tls_ctx *cx = gs_cx(c);
+        X509 *crt = (X509 *)(uintptr_t)cert;
+        for (int i = 0; cx && i < cx->ncerts; i++) {
+            if (cx->certs[i] == crt) { chain = cx->chains[i]; break; }
+        }
+        if (!chain && SSL_CTX_get0_certificate(c) == crt) SSL_CTX_get0_chain_certs(c, &chain);
+    }
 #else
     for (int r = SSL_CTX_set_current_cert(c, SSL_CERT_SET_FIRST); r == 1; r = SSL_CTX_set_current_cert(c, SSL_CERT_SET_NEXT)) {
         if (SSL_CTX_get0_certificate(c) == (X509 *)(uintptr_t)cert) { SSL_CTX_get0_chain_certs(c, &chain); break; }
@@ -1560,7 +1639,7 @@ gs_i32 tls_hkdf_expand(gs_i32 sha384, sl_u8 secret, sl_u8 info, sl_u8 out) {
 }
 
 typedef struct {
-    EVP_AEAD_CTX ctx;
+    EVP_AEAD_CTX *ctx;
     const EVP_AEAD *aead;
 } gs_awslc_aead;
 
@@ -1577,7 +1656,8 @@ gs_u64 tls_aead_new(gs_i32 cid, gs_i32 enc, sl_u8 key) {
     gs_awslc_aead *a = calloc(1, sizeof *a);
     if (!a) { ERR_clear_error(); return 0; }
     a->aead = aead;
-    if (EVP_AEAD_CTX_init(&a->ctx, aead, key.data, (size_t)key.len, 16, NULL) != 1) {
+    a->ctx = EVP_AEAD_CTX_new(aead, key.data, (size_t)key.len, 16);
+    if (!a->ctx) {
         free(a); ERR_clear_error(); return 0;
     }
     return (gs_u64)(uintptr_t)a;
@@ -1587,16 +1667,18 @@ gs_i32 tls_aead_rekey(gs_u64 h, gs_i32 enc, sl_u8 key) {
     if (!h) return 0;
     gs_awslc_aead *a = (gs_awslc_aead *)(uintptr_t)h;
     if ((size_t)key.len != EVP_AEAD_key_length(a->aead)) return 0;
-    EVP_AEAD_CTX_cleanup(&a->ctx);
-    if (EVP_AEAD_CTX_init(&a->ctx, a->aead, key.data, (size_t)key.len, 16, NULL) != 1) {
+    EVP_AEAD_CTX *nc = EVP_AEAD_CTX_new(a->aead, key.data, (size_t)key.len, 16);
+    if (!nc) {
         ERR_clear_error(); return 0;
     }
+    EVP_AEAD_CTX_free(a->ctx);
+    a->ctx = nc;
     return 1;
 }
 void tls_aead_free(gs_u64 h) {
     if (!h) return;
     gs_awslc_aead *a = (gs_awslc_aead *)(uintptr_t)h;
-    EVP_AEAD_CTX_cleanup(&a->ctx);
+    EVP_AEAD_CTX_free(a->ctx);
     free(a);
 }
 gs_i32 tls_aead_seal(gs_u64 h, sl_u8 nonce, sl_u8 aad, sl_u8 pt, gs_i32 inner_ct, sl_u8 out) {
@@ -1610,7 +1692,7 @@ gs_i32 tls_aead_seal(gs_u64 h, sl_u8 nonce, sl_u8 aad, sl_u8 pt, gs_i32 inner_ct
     if (inner_ct >= 0) {
         uint8_t ct_b = (uint8_t)inner_ct;
         size_t tag_len = 0;
-        if (EVP_AEAD_CTX_seal_scatter(&a->ctx, out.data, out.data + pt.len, &tag_len,
+        if (EVP_AEAD_CTX_seal_scatter(a->ctx, out.data, out.data + pt.len, &tag_len,
                                       (size_t)(out.len - pt.len), nonce.data, 12,
                                       in_p, (size_t)pt.len, &ct_b, 1,
                                       ad_p, (size_t)aad.len) != 1 || tag_len != 17) {
@@ -1620,7 +1702,7 @@ gs_i32 tls_aead_seal(gs_u64 h, sl_u8 nonce, sl_u8 aad, sl_u8 pt, gs_i32 inner_ct
         return 1;
     }
     size_t out_len = 0;
-    if (EVP_AEAD_CTX_seal(&a->ctx, out.data, &out_len, (size_t)out.len,
+    if (EVP_AEAD_CTX_seal(a->ctx, out.data, &out_len, (size_t)out.len,
                           nonce.data, 12, in_p, (size_t)pt.len,
                           ad_p, (size_t)aad.len) != 1 || out_len != (size_t)need) {
         ERR_clear_error();
@@ -1633,7 +1715,7 @@ gs_i32 tls_aead_open(gs_u64 h, sl_u8 nonce, sl_u8 aad, sl_u8 ct, sl_u8 out) {
     gs_awslc_aead *a = (gs_awslc_aead *)(uintptr_t)h;
     const uint8_t *ad_p = aad.len > 0 ? aad.data : (const uint8_t *)"";
     size_t out_len = 0;
-    if (EVP_AEAD_CTX_open(&a->ctx, out.data, &out_len, (size_t)out.len,
+    if (EVP_AEAD_CTX_open(a->ctx, out.data, &out_len, (size_t)out.len,
                           nonce.data, 12, ct.data, (size_t)ct.len,
                           ad_p, (size_t)aad.len) != 1 || out_len != (size_t)(ct.len - 16)) {
         ERR_clear_error();
@@ -1764,6 +1846,7 @@ void tls_hp_free(gs_u64 h) {
 gs_i32 tls_hp_mask(gs_u64 h, gs_i32 cid, sl_u8 sample, sl_u8 out5) {
     if (!h || sample.len < 16 || out5.len < 5) return 0;
     gs_awslc_hp *hp = (gs_awslc_hp *)(uintptr_t)h;
+    if (hp->cid != cid) return 0;
     if (cid == 3) {
         static const uint8_t zeros[5] = {0, 0, 0, 0, 0};
         uint32_t ctr = (uint32_t)sample.data[0] | ((uint32_t)sample.data[1] << 8)

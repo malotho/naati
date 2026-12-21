@@ -40,7 +40,7 @@ gs_i64 gz_compress_bound(gs_i64 n) {
 }
 gs_i64 gz_compress_once(gs_i32 level, sl_u8 in, sl_u8 out) {
 #ifdef GS_USE_LIBDEFLATE
-    if (level < 1 || level > 9 || in.len < 0 || in.len > 0x7fffffff || out.len <= 0) return -1;
+    if (level < 1 || level > 9 || in.len < 0 || in.len > 0x7fffffff || out.len <= 0 || !out.data || (in.len > 0 && !in.data)) return -1;
     if (!gs_ld[level]) {
         gs_ld[level] = libdeflate_alloc_compressor(level);
         if (!gs_ld[level]) return -1;

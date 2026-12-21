@@ -140,6 +140,7 @@ struct UpCtx {
     sto_mtime: i64 = -1,             // the store file's mtime: the upstream's Last-Modified (u->headers_in.last_modified)
     ob_head: i64 = -1,               // where this response's head starts in c.ob (-1 once written)
     pp_blk: bool = false,            // a write of this response stopped short: postpone_output no longer holds (ngx_http_writer sends r->out)
+    c_wblk: bool = false,            // last client write hit E_AGAIN or stopped short: arm EPOLLOUT on LT TLS sockets
     ferr: bool = false,              // the body's input filter failed (framing): the pipe aborts, nothing more goes out
     // the upstream trailers: an HTTP/1.1 chunked response's trailer bytes so far (hn_mem run, proxy_pass_trailers), and the
     // trailer lines of the response ("name: value\r\n"..., u->headers_in.trailers) for $upstream_trailer_*
@@ -758,7 +759,7 @@ fn up_connect(idx: i64, ui: i64) {
     u.eh_len = 0;
     u.rq_pos = 0;
     u.body_pos = 0;
-    u.eof = false; u.err = false; u.timedout = false; u.ferr = false; u.pp_blk = false; u.ob_head = -1;
+    u.eof = false; u.err = false; u.timedout = false; u.ferr = false; u.pp_blk = false; u.c_wblk = false; u.ob_head = -1;
     // a cached keepalive connection to that peer
     if u.ub >= 0 && up_blocks[u.ub].ka > 0 {
         let fd = up_ka_take(r, u.ub, fam, addr, a6, port, path, u);
@@ -1824,6 +1825,7 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
     var r .= cq(c);
     if r.sr >= 0 { return sr_up_flush(idx, ui); }
     var u .= up_pool.items[ui];
+    u.c_wblk = false;
     let L .= hc_locs[r.loc];
     if u.header_only_out { u.b_sent = u.b_dend; }   // the body only goes to the cache
     if c.delayed { return 0; }
@@ -1887,6 +1889,7 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
         if n < 0 {
             if -n == E_AGAIN {
                 u.pp_blk = true;
+                u.c_wblk = true;
                 hn_timer(c, idx, L.send_timeout);
                 return 0;
             }
@@ -1906,9 +1909,10 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
             else if k == 0 { up_ob_append(c, "\r\n"); }
         }
         if u.ob_head >= 0 && c.ob_pos > u.ob_head { u.ob_head = -1; }
-        if n < want { u.pp_blk = true; }
+        if n < want { u.pp_blk = true; u.c_wblk = true; }
         if n < want && budget != HN_UNLIMITED { budget = 0; }
     }
+    u.c_wblk = false;
     c.ob_pos = 0;
     c.ob_len = 0;
     u.ob_head = -1;
@@ -2040,7 +2044,7 @@ fn up_check_broken(idx: i64, ui: i64) {
     if cq(c).sr >= 0 || um_conf(u).ignore_client_abort || (!c.rready && !c.err && !c.eof) { return; }
     let n = hn_peek(c);
     if n > 0 { return; }   // data (a pipelined request): the socket stays readable for later
-    if n < 0 && -n == E_AGAIN { c.rready = false; return; }
+    if n < 0 && -n == E_AGAIN { if !cn_has_pending(c) { c.rready = false; } return; }
     c.rready = false;
     c.eof = true;
     u.client_closed = true;
@@ -2337,6 +2341,7 @@ fn up_body_read(idx: i64, ui: i64) -> i64 {
             var c3 .= hn_conns.items[idx];
             if c3.in_pos != p0 || u.cb_total != l0 || u.cb_done { continue; }
         }
+        if c.ep_lt && !c.rready && cn_has_pending(c) { c.rready = true; }
         if !c.rready {
             hn_timer(c, idx, L.client_body_timeout);
             return 0;
@@ -2591,6 +2596,7 @@ fn up_tunnel(idx: i64, ui: i64) {
     var c .= hn_conns.items[idx];
     var r .= cq(c);
     var u .= up_pool.items[ui];
+    u.c_wblk = false;
     let L .= hc_locs[u.loc];
     loop {
         var progress = false;
@@ -2638,6 +2644,7 @@ fn up_tunnel(idx: i64, ui: i64) {
         }
         if !progress { break; }
     }
+    u.c_wblk = c.ob_pos < c.ob_len || u.b_sent < u.b_dend;
     up_timer(u, ui, um_conf(u).read_timeout);
 }
 

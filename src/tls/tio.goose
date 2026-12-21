@@ -166,7 +166,7 @@ fn tl_sendfile(ssl: u64, fd: i32, off: i64, cnt: i64) -> i64 {
     if tls_ktls_send(ssl) == 0 { return 0; }
     if tl_nw > 0 { let k = tl_wfind(ssl); if k >= 0 && tl_w[k].plen > 0 { return 0; } }
     let r = tls_sendfile(ssl, fd, off, cnt);
-    if r == TLS_X { tl_setx(ssl, 1); return -E_AGAIN; }
+    if r == TLS_X { tl_setx(ssl, 2); return -E_AGAIN; }
     return r;
 }
 

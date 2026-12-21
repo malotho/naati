@@ -4127,14 +4127,16 @@ fn h2_lingering_close(h: i64) {
     var c .= hn_conns.items[idx];
     let L .= h2_loc(h);
     if L.lingering_close == 0 { h2_close(h); return; }
+    if x.out >= 0 { h2_drop_queue(h); }
     if x.lingering_time == 0 { x.lingering_time = ht_sec + L.lingering_time / 1000; }
     if c.tls_on { cn_tls_shutdown(c, 0); c.ssl_quiet = true; }
     if c.ur_id >= 0 { ur_conn_shutdown_wr(c.ur_id); } else { io_shutdown_wr(c.fd); }
     x.mode = M_LINGER;
     x.tkind = T_READ;
     hn_timer(c, idx, L.lingering_timeout);
-    if c.ur_id >= 0 && cn_has_pending(c) { c.rready = true; }
+    if (c.ur_id >= 0 || c.ep_lt) && cn_has_pending(c) { c.rready = true; }
     if c.rready { h2_linger_handler(h); }
+    if h2_conns.items[h].live { hn_tls_ep_sync(idx); }
 }
 
 fn h2_linger_handler(h: i64) {
@@ -4198,6 +4200,7 @@ fn h2_drop_queue(h: i64) {
     h2_conns.items[h].out = -1;
     h2_conns.items[h].out_blk_prev = -1;
     h2_conns.items[h].frames = 0;
+    h2_conns.items[h].wblocked = false;
 }
 
 // Closes the TCP connection; requests of streams still open end first.
@@ -4347,7 +4350,11 @@ fn h2_run_posted() {
             if h2_conns.items[h].need_hc {
                 h2_conns.items[h].need_hc = false;
                 if hn_conns.items[h2_conns.items[h].conn].err { h2_finalize(h, 0); continue; }
-                if hn_conns.items[h2_conns.items[h].conn].rready { h2_read_handler(h); continue; }
+                if hn_conns.items[h2_conns.items[h].conn].rready {
+                    h2_read_handler(h);
+                    if h2_conns.items[h].live { hn_tls_ep_sync(h2_conns.items[h].conn); }
+                    continue;
+                }
             }
             h2_handle_connection(h);
             if h2_conns.items[h].live { hn_tls_ep_sync(h2_conns.items[h].conn); }
