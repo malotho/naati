@@ -195,10 +195,9 @@ fn hn_close(idx: i64) {
     if !stream { st_add(24, -1); }
     if c.sx >= 0 { sr_free_conn(idx); }
     if c.up >= 0 { up_release(idx); }
-    if c.tls_on || c.ssl != 0 || c.t13 >= 0 {
+    if c.tls_on || c.ssl != 0 {
         if c.fd >= 0 {          // (HTTP/2 stream records share the connection's)
             cn_tls_shutdown(c, if c.timedout || c.err || c.ssl_quiet || c.ob_pos < c.ob_len { 1 } else { 0 });
-            if c.t13 >= 0 { tl_fast_free(c.t13); c.t13 = -1; }
             if c.ssl != 0 {
                 tl_conn_done(c.ssl);
                 tl_free(c.ssl);
@@ -889,7 +888,6 @@ fn hn_peek(c: Conn&) -> i64 {
     if c.h2s >= 0 { return h2_peek(c); }
     if c.h3s >= 0 { return h3_peek(c); }
     if c.ur_id >= 0 {
-        if c.t13 >= 0 { return tl_fast_peek(c.t13); }
         return ur_conn_peek(c.ur_id);
     }
     return hio_peek(c.fd) as i64;
@@ -1142,7 +1140,7 @@ fn hn_set_keepalive(idx: i64) {
     var ka_to: i64 = L.ka_timeout;
     let left0 = c.ib_len - c.in_pos;
     if left0 > 0 {
-        if (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting && !c.tls_on && c.ur_id >= 0 && c.held == 0 && c.ob_pos == c.ob_len {
+        if pf_fr_count > 0 && !hn_exiting && !c.tls_on && c.ur_id >= 0 && c.held == 0 && c.ob_pos == c.ob_len {
             var fpos: i64 = 0;
             var fserved: i64 = 0;
             var fka: i64 = L.ka_timeout;
@@ -1496,135 +1494,8 @@ fn hn_timeout(idx: i64) {
     hn_close(idx);
 }
 
-var hn_tls_pipe: u8[>..] = [];
-var pf_dyn_hbuf: u8[..256] = [];
-
-// Out-of-line HTTP/1.1 fast_dyn step keeps hn_fast_h1_plain_run's pipelined GET loop compact and stack-lean.
-// Returns 1 if a dynamic request was served (caller continues), 0 if missed/closed/blocked/error (caller breaks).
-fn hn_fast_h1_plain_dyn(idx: i64, rx: const u8[:], allow_close: bool, elapsed: i64,
-                        pos: i64&, served: i64&, last_ka_to: i64&,
-                        tx_slot: i32&, tx_bo: i64&, tx_avail: i64&, tx_written: i64&,
-                        tx_blocked: bool&, tx_err: bool&, did_close: bool&) -> i64 {
-    let c .= hn_conns.items[idx];
-    var method: i64 = 0;
-    var path_s: i64 = 0; var path_e: i64 = 0;
-    var arg_s: i64 = 0; var arg_e: i64 = 0;
-    var host_s: i64 = 0; var host_e: i64 = 0;
-    var ua_s: i64 = -1; var ua_e: i64 = -1;
-    var body_s: i64 = 0; var body_e: i64 = 0;
-    var is_chunked = false;
-    var hdr_cnt: i64 = 0;
-    var hdr_len: i64 = 0;
-    var want_close = false;
-    var next_pos: i64 = 0;
-    if pf_scan_h1_dyn(rx, pos, method, path_s, path_e, arg_s, arg_e, host_s, host_e, ua_s, ua_e,
-                      body_s, body_e, is_chunked, hdr_cnt, hdr_len, want_close, next_pos) == 0 {
-        return 0;
-    }
-    var dyn_srv: i64 = -1;
-    var dyn_loc: i64 = -1;
-    if !pf_dyn_match(c.addr, c.ssl_srv, rx[host_s..host_e], rx[path_s..path_e], dyn_srv, dyn_loc) { return 0; }
-    let Sd .= hc_srvs[dyn_srv];
-    let Ld .= hc_locs[dyn_loc];
-    if hdr_len > Sd.chb_size || hdr_cnt > Sd.max_headers { return 0; }
-    if ua_s >= 0 && (Ld.ka_disable & 4) != 0 && pf_ua_bad_ka(rx[ua_s..ua_e], 4) { return 0; }
-    if ua_s >= 0 && method == M_POST && (Ld.ka_disable & 2) != 0 && pf_ua_bad_ka(rx[ua_s..ua_e], 2) { return 0; }
-    let ka_rem = Ld.ka_requests - 1 - (c.requests + served);
-    let do_close = want_close || Ld.ka_timeout == 0 || ka_rem <= 0 || elapsed > Ld.ka_time;
-    if do_close && (!allow_close || next_pos != rx.len || Ld.lingering_close == 2) { return 0; }
-    let req_body = if is_chunked { pf_dyn_body[..] } else { rx[body_s..body_e] };
-    if method == M_POST && Ld.client_max_body_size > 0 && req_body.len > Ld.client_max_body_size { return 0; }
-    var dyn_st: i64 = 0;
-    if !hm_fast_dyn(dyn_srv, dyn_loc, method, rx[path_s..path_e], rx[arg_s..arg_e], req_body, dyn_st, hm_fd_ct, hm_fd_body)
-        || dyn_st != 200 || hm_fd_ct.len == 0 {
-        return 0;
-    }
-    pf_write_h1_dyn_hdr(pf_dyn_hbuf, Ld.server_tokens, hm_fd_ct[..], hm_fd_body.len, do_close);
-    let wlen = pf_dyn_hbuf.len + hm_fd_body.len;
-    if wlen > UR_TX_SZ_G { return 0; }
-    let room = if tx_slot >= 0 { tx_avail - tx_written } else { 0 };
-    if room < wlen {
-        if tx_written > 0 {
-            ur_conn_tx_commit(c.ur_id, tx_slot, tx_written);
-            tx_written = 0;
-        }
-        tx_slot = -1;
-        var toff: i32 = 0;
-        let rc = ur_conn_tx_begin(c.ur_id, wlen, tx_slot, toff, tx_avail);
-        if rc == -UR_EAGAIN { ur_conn_want_tx_wake(c.ur_id); tx_blocked = true; return 0; }
-        if rc < 0 { tx_err = true; return 0; }
-        if tx_avail < wlen { ur_conn_want_tx_wake(c.ur_id); tx_blocked = true; return 0; }
-        tx_bo = ur_tx_base_off(tx_slot, toff);
-    }
-    let base_wp = tx_bo + tx_written;
-    if base_wp < 0 || base_wp + wlen > ur_tx_arena.len { tx_err = true; return 0; }
-    pf_copy(ur_tx_arena[base_wp..base_wp + pf_dyn_hbuf.len], pf_dyn_hbuf[..]);
-    if hm_fd_body.len > 0 {
-        pf_copy(ur_tx_arena[base_wp + pf_dyn_hbuf.len..base_wp + wlen], hm_fd_body[..]);
-    }
-    tx_written += wlen;
-    pos = next_pos;
-    served++;
-    last_ka_to = Ld.ka_timeout;
-    if do_close { did_close = true; return 0; }
-    return 1;
-}
-
-// Out-of-line TLS 1.3 HTTP/1.1 fast_dyn step keeps hn_fast_h1_tls compact and stack-lean.
-// Returns 1 if served (caller continues), 0 if missed/blocked/err (caller breaks).
-fn hn_fast_h1_tls_dyn(idx: i64, ib: const u8[:], rmax: i64, elapsed: i64,
-                      pos: i64&, served: i64&, last_ka_to: i64&, tx_err: bool&) -> i64 {
-    let c .= hn_conns.items[idx];
-    var method: i64 = 0;
-    var path_s: i64 = 0; var path_e: i64 = 0;
-    var arg_s: i64 = 0; var arg_e: i64 = 0;
-    var host_s: i64 = 0; var host_e: i64 = 0;
-    var ua_s: i64 = -1; var ua_e: i64 = -1;
-    var body_s: i64 = 0; var body_e: i64 = 0;
-    var is_chunked = false;
-    var hdr_cnt: i64 = 0;
-    var hdr_len: i64 = 0;
-    var want_close = false;
-    var next_pos: i64 = 0;
-    if pf_scan_h1_dyn(ib, pos, method, path_s, path_e, arg_s, arg_e, host_s, host_e, ua_s, ua_e,
-                      body_s, body_e, is_chunked, hdr_cnt, hdr_len, want_close, next_pos) == 0 {
-        return 0;
-    }
-    if want_close { return 0; }
-    var dyn_srv: i64 = -1;
-    var dyn_loc: i64 = -1;
-    if !pf_dyn_match(c.addr, c.ssl_srv, ib[host_s..host_e], ib[path_s..path_e], dyn_srv, dyn_loc) { return 0; }
-    let Sd .= hc_srvs[dyn_srv];
-    let Ld .= hc_locs[dyn_loc];
-    if hdr_len > Sd.chb_size || hdr_cnt > Sd.max_headers || Ld.ka_timeout == 0 { return 0; }
-    if ua_s >= 0 && (Ld.ka_disable & 4) != 0 && pf_ua_bad_ka(ib[ua_s..ua_e], 4) { return 0; }
-    if ua_s >= 0 && method == M_POST && (Ld.ka_disable & 2) != 0 && pf_ua_bad_ka(ib[ua_s..ua_e], 2) { return 0; }
-    let ka_rem = Ld.ka_requests - 1 - (c.requests + served);
-    if ka_rem <= 0 || elapsed > Ld.ka_time { return 0; }
-    let req_body = if is_chunked { pf_dyn_body[..] } else { ib[body_s..body_e] };
-    if method == M_POST && Ld.client_max_body_size > 0 && req_body.len > Ld.client_max_body_size { return 0; }
-    var dyn_st: i64 = 0;
-    if !hm_fast_dyn(dyn_srv, dyn_loc, method, ib[path_s..path_e], ib[arg_s..arg_e], req_body, dyn_st, hm_fd_ct, hm_fd_body)
-        || dyn_st != 200 || hm_fd_ct.len == 0 {
-        return 0;
-    }
-    pf_write_h1_dyn_hdr(pf_dyn_hbuf, Ld.server_tokens, hm_fd_ct[..], hm_fd_body.len, false);
-    let wlen = pf_dyn_hbuf.len + hm_fd_body.len;
-    if wlen > rmax {
-        if wlen > 264192 || !tl_fast_tx_ready(c.t13, wlen) { return 0; }
-    }
-    let w = tl_fast_write_hdr_body(c.t13, pf_dyn_hbuf[..], hm_fd_body[..]);
-    if w == -E_AGAIN { return 0; }
-    if w != wlen { tx_err = true; return 0; }
-    pos = next_pos;
-    served++;
-    last_ka_to = Ld.ka_timeout;
-    return 1;
-}
-
-// Shared zero-alloc plain HTTP/1.1 keepalive, pipelined, & Connection: close burst engine over any contiguous rx slice.
-// Scans consecutive identical pipelined GETs with pf_eq (8B u64 words) and fills ur_tx_arena via
-// exponential doubling (1->2->4->8->16) in L1 cache with a single ur_conn_tx_commit per burst.
+// Shared zero-alloc plain HTTP/1.1 keepalive, pipelined, and Connection: close engine over any contiguous rx slice.
+// Parses every request individually and coalesces consecutive responses into a single ur_tx_arena commit.
 fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
                         pos_out: i64&, served_out: i64&, last_ka_out: i64&,
                         tx_blocked_out: bool&, tx_err_out: bool&, close_out: bool&) {
@@ -1656,14 +1527,7 @@ fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
             && pf_scan_h1_get(rx, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, ae_gz, want_close, next_pos) != 0 {
             slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, rx[host_s..host_e], rx[uri_s..uri_e]);
         }
-        if slot < 0 {
-            if !hc_has_fast_dyn { break; }
-            if hn_fast_h1_plain_dyn(idx, rx, allow_close, elapsed, pos, served, last_ka_to,
-                                    tx_slot, tx_bo, tx_avail, tx_written, tx_blocked, tx_err, did_close) != 0 {
-                continue;
-            }
-            break;
-        }
+        if slot < 0 { break; }
         let s = slot & 255;
         let m .= pf_fr_meta[s];
         let rlen = next_pos - pos;
@@ -1720,76 +1584,41 @@ fn hn_fast_h1_plain_run(idx: i64, rx: const u8[:], pos0: i64, allow_close: bool,
         }
         let wlen = if m.h1_has_body { hw } else { hw + m.body_len };
         if wlen > UR_TX_SZ_G { break; }
-        // Count consecutive identical pipelined requests in this buffer (zero-alloc 8B word compare).
-        var rep: i64 = 1;
-        var scan_p = next_pos;
-        let first_req = rx[pos..next_pos];
-        while rep < ka_rem && scan_p + rlen <= ulen && pf_eq(rx[scan_p..scan_p + rlen], first_req) {
-            rep++;
-            scan_p += rlen;
+        let room = if tx_slot >= 0 { tx_avail - tx_written } else { 0 };
+        if room < wlen {
+            if tx_written > 0 {
+                ur_conn_tx_commit(c.ur_id, tx_slot, tx_written);
+                tx_written = 0;
+            }
+            tx_slot = -1;
+            var toff: i32 = 0;
+            let rc = ur_conn_tx_begin(c.ur_id, wlen, tx_slot, toff, tx_avail);
+            if rc == -UR_EAGAIN { ur_conn_want_tx_wake(c.ur_id); tx_blocked = true; break; }
+            if rc < 0 { tx_err = true; break; }
+            if tx_avail < wlen { ur_conn_want_tx_wake(c.ur_id); tx_blocked = true; break; }
+            tx_bo = ur_tx_base_off(tx_slot, toff);
         }
-        var rem_rep = rep;
-        var done_rep: i64 = 0;
-        while rem_rep > 0 {
-            let room = if tx_slot >= 0 { tx_avail - tx_written } else { 0 };
-            if room < wlen {
-                if tx_written > 0 {
-                    ur_conn_tx_commit(c.ur_id, tx_slot, tx_written);
-                    tx_written = 0;
-                }
-                tx_slot = -1;
-                var want = rem_rep * wlen;
-                if want > UR_TX_SZ_G { want = UR_TX_SZ_G; }
-                var toff: i32 = 0;
-                let rc = ur_conn_tx_begin(c.ur_id, want, tx_slot, toff, tx_avail);
-                if rc == -UR_EAGAIN { ur_conn_want_tx_wake(c.ur_id); tx_blocked = true; break; }
-                if rc < 0 { tx_err = true; break; }
-                if tx_avail < wlen { ur_conn_want_tx_wake(c.ur_id); tx_blocked = true; break; }
-                tx_bo = ur_tx_base_off(tx_slot, toff);
+        let base_wp = tx_bo + tx_written;
+        if base_wp < 0 || base_wp + wlen > ur_tx_arena.len { tx_err = true; break; }
+        let out = ur_tx_arena[base_wp..base_wp + wlen];
+        pf_copy(out[..hw], h1.wire[..]);
+        if !m.h1_has_body && m.body_len > 0 {
+            if m.kind == 1 {
+                pf_copy(out[hw..wlen], hc_text[m.body_off..m.body_off + m.body_len]);
+            } else {
+                let fe .= fc_ents[m.fc_ent];
+                pf_copy(out[hw..wlen], fc_data.items[fe.off..fe.off + m.body_len]);
             }
-            var take = (tx_avail - tx_written) / wlen;
-            if take > rem_rep { take = rem_rep; }
-            if take <= 0 { ur_conn_want_tx_wake(c.ur_id); tx_blocked = true; break; }
-            let base_wp = tx_bo + tx_written;
-            let total_b = take * wlen;
-            if base_wp < 0 || base_wp + total_b > ur_tx_arena.len { tx_err = true; break; }
-            let out = ur_tx_arena[base_wp..base_wp + total_b];
-            pf_copy(out[..hw], h1.wire[..]);
-            if !m.h1_has_body && m.body_len > 0 {
-                if m.kind == 1 {
-                    pf_copy(out[hw..wlen], hc_text[m.body_off..m.body_off + m.body_len]);
-                } else {
-                    let fe .= fc_ents[m.fc_ent];
-                    pf_copy(out[hw..wlen], fc_data.items[fe.off..fe.off + m.body_len]);
-                }
-            }
-            if take > 1 {
-                var filled = wlen;
-                while filled < total_b {
-                    var step = filled;
-                    if step > total_b - filled { step = total_b - filled; }
-                    out[filled..filled + step].move_from(out[..step]);
-                    filled += step;
-                }
-            }
-            tx_written += total_b;
-            done_rep += take;
-            rem_rep -= take;
         }
-        if done_rep > 0 {
-            if m.alog_file >= 0 {
-                let rs = if ref_s >= 0 { rx[ref_s..ref_e] } else { rx[0..0] };
-                let us = if ua_s >= 0 { rx[ua_s..ua_e] } else { rx[0..0] };
-                let uslice = rx[uri_s..uri_e];
-                for _k in done_rep {
-                    hl_access_fast(c, m.alog_file, uslice, m.body_len, rs, us, " HTTP/1.1\" 200 ");
-                }
-            }
-            pos += done_rep * rlen;
-            served += done_rep;
-            last_ka_to = m.ka_timeout;
+        tx_written += wlen;
+        if m.alog_file >= 0 {
+            let rs = if ref_s >= 0 { rx[ref_s..ref_e] } else { rx[0..0] };
+            let us = if ua_s >= 0 { rx[ua_s..ua_e] } else { rx[0..0] };
+            hl_access_fast(c, m.alog_file, rx[uri_s..uri_e], m.body_len, rs, us, " HTTP/1.1\" 200 ");
         }
-        if tx_blocked || tx_err || done_rep < rep { break; }
+        pos = next_pos;
+        served++;
+        last_ka_to = m.ka_timeout;
     }
     if tx_written > 0 { ur_conn_tx_commit(c.ur_id, tx_slot, tx_written); }
     pos_out = pos;
@@ -1914,192 +1743,6 @@ fn hn_fast_h1_plain(idx: i64) -> i64 {
     return 2;
 }
 
-// Zero-alloc, zero-copy Fast TLS 1.3 HTTP/1.1 keepalive & pipelined fast path over io_uring.
-// Reads into L1-hot per-worker hn_drain_buf when c.ib is not allocated yet (zero hn_mem alloc/free for keepalive!);
-// single requests seal zero-copy straight into ur_tx_arena; pipelined bursts coalesce into one TLS 1.3 record.
-// Return codes: 1 served & drained, 2 served with remaining input, 3 closed, 4 TLS read into c.ib but missed.
-fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
-    var c .= hn_conns.items[idx];
-    let chb = hc_srvs[hc_addrs[c.addr].def_srv].chb_size;
-    let use_scratch = c.ib_cap == 0 && chb > 0 && chb <= 4096;
-    if !use_scratch && c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, chb); }
-    let rcap = if use_scratch { chb } else { c.ib_cap };
-    let n = if use_scratch {
-        tl_fast_read(c.t13, hn_drain_buf[..rcap])
-    } else {
-        tl_fast_read(c.t13, hn_mem.items[c.ib_off..c.ib_off + rcap])
-    };
-    if n < 0 && -n == E_AGAIN { c.rready = false; return 1; }
-    if n == 0 {
-        if c.t13 >= 0 && tl_fast_has_wbuf(c.t13) {
-            if tl_fast_xflush(c.t13) { hn_close(idx); return 3; }
-            if tl_fast_has_wbuf(c.t13) {
-                c.close_when_sent = true;
-                c.eof = true;
-                c.rready = false;
-                return 1;
-            }
-        }
-        if !was_ka { hl_conn_error(c, 7, -1, "client closed connection", ACT_WAIT); }
-        hn_close(idx);
-        return 3;
-    }
-    if n < 0 {
-        if !(was_ka && -n == 104) { hl_conn_error(c, 7, -n, "recv() failed", if !was_ka { ACT_WAIT } else { ACT_KEEPALIVE }); }
-        hn_close(idx);
-        return 3;
-    }
-    if n < rcap && !cn_has_pending(c) { c.rready = false; }
-    let ib_base = c.ib_off;
-    if !use_scratch { c.ib_len = n; }
-    var rmax = tl_fast_rec_max(c.t13);
-    if rmax > 16384 { rmax = 16384; }
-    var pos: i64 = 0;
-    var served: i64 = 0;
-    var last_ka_to: i64 = 75000;
-    var tx_err = false;
-    let elapsed = ht_mono - c.start_ms;
-    while pos < n {
-        var uri_s: i64 = 0; var uri_e: i64 = 0;
-        var host_s: i64 = 0; var host_e: i64 = 0;
-        var ua_s: i64 = -1; var ua_e: i64 = -1;
-        var ref_s: i64 = -1; var ref_e: i64 = -1;
-        var hdr_cnt: i64 = 0;
-        var ae_br = false;
-        var ae_gz = false;
-        var want_close = false;
-        var next_pos: i64 = 0;
-        let ib = if use_scratch { hn_drain_buf[..n] } else { hn_mem.items[ib_base..ib_base + n] };
-        var slot: i64 = -1;
-        if pf_fr_count > 0 && ib[pos] == 'G'
-            && pf_scan_h1_get(ib, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, ae_gz, want_close, next_pos) != 0
-            && !want_close {
-            slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, ib[host_s..host_e], ib[uri_s..uri_e]);
-        }
-        if slot < 0 {
-            if !hc_has_fast_dyn { break; }
-            if hn_fast_h1_tls_dyn(idx, ib, rmax, elapsed, pos, served, last_ka_to, tx_err) != 0 { continue; }
-            break;
-        }
-        let s = slot & 255;
-        let m .= pf_fr_meta[s];
-        let rlen = next_pos - pos;
-        if rlen > m.chb_size || hdr_cnt > m.max_headers || m.ka_timeout == 0 { break; }
-        if ua_s >= 0 && (m.ka_disable & 4) != 0 && pf_ua_bad_ka(ib[ua_s..ua_e], 4) { break; }
-        let ka_rem = m.ka_requests - 1 - (c.requests + served);
-        if ka_rem <= 0 || elapsed > m.ka_time { break; }
-        if !pf_fr_validate_h1_ent(s) { break; }
-        let h1 .= pf_fr_h1[s];
-        let hw = h1.wire.len;
-        let wlen = if m.h1_has_body { hw } else { hw + m.body_len };
-        if wlen > rmax {
-            if wlen > 264192 || !tl_fast_tx_ready(c.t13, wlen) { break; }
-        }
-        // Count consecutive identical pipelined requests so we coalesce them into one TLS 1.3 record.
-        var rep: i64 = 1;
-        if wlen <= rmax {
-            var scan_p = next_pos;
-            let first_req = ib[pos..next_pos];
-            let max_rep = rmax / wlen;
-            while rep < ka_rem && rep < max_rep && scan_p + rlen <= n && pf_eq(ib[scan_p..scan_p + rlen], first_req) {
-                rep++;
-                scan_p += rlen;
-            }
-        }
-        var w: i64 = 0;
-        let total_b = rep * wlen;
-        if rep == 1 {
-            // Single request: zero-copy scatter-gather AEAD seal (ur_tx_arena for single-record, t13_wbuf for multi-record).
-            if m.h1_has_body {
-                w = tl_fast_write_hdr_body(c.t13, h1.wire[..], h1.wire[..0]);
-            } else if m.kind == 1 {
-                w = tl_fast_write_hdr_body(c.t13, h1.wire[..], hc_text[m.body_off..m.body_off + m.body_len]);
-            } else {
-                let fe .= fc_ents[m.fc_ent];
-                w = tl_fast_write_hdr_body(c.t13, h1.wire[..], fc_data.items[fe.off..fe.off + m.body_len]);
-            }
-        } else {
-            // Pipelined TLS burst: exponential doubling into hn_tls_pipe -> ONE single TLS 1.3 AEAD seal.
-            zero_grow(hn_tls_pipe, 16384);
-            pf_copy(hn_tls_pipe[..hw], h1.wire[..]);
-            if !m.h1_has_body && m.body_len > 0 {
-                if m.kind == 1 {
-                    pf_copy(hn_tls_pipe[hw..wlen], hc_text[m.body_off..m.body_off + m.body_len]);
-                } else {
-                    let fe .= fc_ents[m.fc_ent];
-                    pf_copy(hn_tls_pipe[hw..wlen], fc_data.items[fe.off..fe.off + m.body_len]);
-                }
-            }
-            var filled = wlen;
-            while filled < total_b {
-                var step = filled;
-                if step > total_b - filled { step = total_b - filled; }
-                hn_tls_pipe[filled..filled + step].move_from(hn_tls_pipe[..step]);
-                filled += step;
-            }
-            w = tl_fast_write_hdr_body(c.t13, hn_tls_pipe[..total_b], hn_tls_pipe[..0]);
-        }
-        if w == -E_AGAIN { break; }
-        if w != total_b { tx_err = true; break; }
-        if m.alog_file >= 0 {
-            let rs = if ref_s >= 0 { ib[ref_s..ref_e] } else { ib[0..0] };
-            let us = if ua_s >= 0 { ib[ua_s..ua_e] } else { ib[0..0] };
-            let uslice = ib[uri_s..uri_e];
-            for _k in rep {
-                hl_access_fast(c, m.alog_file, uslice, m.body_len, rs, us, " HTTP/1.1\" 200 ");
-            }
-        }
-        pos += rep * rlen;
-        served += rep;
-        last_ka_to = m.ka_timeout;
-    }
-    if served == 0 {
-        if tx_err { c.err = true; hn_close(idx); return 3; }
-        if use_scratch {
-            hn_grow(c.ib_off, c.ib_cap, chb);
-            pf_copy(hn_mem.items[c.ib_off..c.ib_off + n], hn_drain_buf[..n]);
-            c.ib_len = n;
-        }
-        return 4;
-    }
-    c.requests += served;
-    if st_on { st_add(16, served); }
-    if !c.nodelay { pf_nodelay(c); }
-    if tx_err {
-        c.err = true;
-        hn_close(idx);
-        return 3;
-    }
-    if pos == n {
-        c.ib_len = 0;
-        c.in_pos = 0;
-        c.st = CS_KEEPALIVE;
-        if st_on && c.sclass != 3 { st_class(c, 3); }
-        var to_ms = last_ka_to;
-        if tl_fast_has_wbuf(c.t13) {
-            let sto = hc_locs[hc_srvs[hc_addrs[c.addr].def_srv].loc].send_timeout;
-            if sto > to_ms { to_ms = sto; }
-        }
-        let when = ht_mono + to_ms;
-        c.deadline = when;
-        if c.tq == 0 || when < c.tq { hn_timer(c, idx, to_ms); }
-        if cn_has_pending(c) { c.rready = true; return 2; }
-        return 1;
-    }
-    let left = n - pos;
-    if use_scratch {
-        hn_grow(c.ib_off, c.ib_cap, chb);
-        pf_copy(hn_mem.items[c.ib_off..c.ib_off + left], hn_drain_buf[pos..n]);
-    } else {
-        hn_mem.items[ib_base..ib_base + left].move_from(hn_mem.items[ib_base + pos..ib_base + n]);
-    }
-    c.ib_len = left;
-    c.in_pos = 0;
-    c.deadline = 0;
-    hn_new_request(idx, true);
-    return 2;
-}
-
 fn hn_drive(idx: i64) {
     loop {
         var c .= hn_conns.items[idx];
@@ -2139,11 +1782,10 @@ fn hn_drive(idx: i64) {
             return;
         }
         if st == CS_WAIT || st == CS_KEEPALIVE {
-            if (c.close_when_sent || (st == CS_KEEPALIVE && hn_exiting)) && !(c.t13 >= 0 && tl_fast_has_wbuf(c.t13)) {
+            if c.close_when_sent || (st == CS_KEEPALIVE && hn_exiting) {
                 hn_close(idx);
                 return;
             }
-            if c.close_when_sent { return; }
             if st == CS_WAIT && !c.tls_on && !c.ssl_plain && hc_addrs[c.addr].ssl {
                 if !c.rready { return; }
                 let hc = ht_check(idx);
@@ -2158,21 +1800,12 @@ fn hn_drive(idx: i64) {
                 continue;
             }
             if !c.rready { return; }
-            if (pf_fr_count > 0 || hc_has_fast_dyn) && !hn_exiting && c.held == 0 && c.ob_pos == c.ob_len
+            if pf_fr_count > 0 && !hn_exiting && c.held == 0 && c.ob_pos == c.ob_len
                 && !(st == CS_WAIT && (c.ib_len > 0 || hc_addrs[c.addr].pp)) {
                 if !c.tls_on && c.ur_id >= 0 && (ur_conn_cur_rx_ok(c.ur_id) || ur_conns[c.ur_id].rx_len > ur_conns[c.ur_id].rx_pos) {
                     let frc = hn_fast_h1_plain(idx);
                     if frc == 1 || frc == 3 { return; }
                     if frc == 2 { continue; }
-                } else if c.tls_on && c.ssl_re == 0 && c.t13 >= 0 {
-                    let frc = hn_fast_h1_tls(idx, st == CS_KEEPALIVE);
-                    if frc == 1 || frc == 3 { return; }
-                    if frc == 2 { continue; }
-                    if frc == 4 {
-                        if st == CS_KEEPALIVE { hn_untimer(c); }
-                        hn_new_request(idx, false);
-                        continue;
-                    }
                 }
             }
             if c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, hc_srvs[hc_addrs[c.addr].def_srv].chb_size); }
@@ -2182,15 +1815,6 @@ fn hn_drive(idx: i64) {
             let n = cn_read(c, hn_mem.items[c.ib_off + kept..c.ib_off + c.ib_cap]);
             if n < 0 && -n == E_AGAIN { c.rready = false; return; }
             if n == 0 {
-                if c.t13 >= 0 && tl_fast_has_wbuf(c.t13) {
-                    if tl_fast_xflush(c.t13) { hn_close(idx); return; }
-                    if tl_fast_has_wbuf(c.t13) {
-                        c.close_when_sent = true;
-                        c.eof = true;
-                        c.rready = false;
-                        return;
-                    }
-                }
                 if st == CS_WAIT { hl_conn_error(c, 7, -1, "client closed connection", ACT_WAIT); }
                 hn_close(idx);
                 return;
@@ -2297,10 +1921,7 @@ fn hn_drive_linger(idx: i64) {
 fn hn_close_idle() {
     for i in hn_conns.items.len {
         let st = hn_conns.items[i].st;
-        if st == CS_KEEPALIVE {
-            if hn_conns.items[i].t13 >= 0 && tl_fast_has_wbuf(hn_conns.items[i].t13) { continue; }
-            hn_close(i);
-        }
+        if st == CS_KEEPALIVE { hn_close(i); }
         else if st == CS_H2 { h2_shutdown(i); }
     }
 }
@@ -2418,8 +2039,7 @@ fn hn_dispatch_epoll(sfd: i32, evs: IoEvent[:], n: i32) {
         var c .= hn_conns.items[idx];
         if c.st == CS_FREE || c.gen != gen || c.ur_id >= 0 { continue; }
         if (ev.events & (EPOLLIN | EPOLLRDHUP | EPOLLERR_ | EPOLLHUP_)) != 0 { c.rready = true; }
-        if c.t13 >= 0 { if tl_fast_xflush(c.t13) { c.rready = true; } }
-        else if c.ssl != 0 && tl_nw > 0 && tl_xwait(c.ssl) != 0 { c.rready = true; }   // a TLS read that waited for writable
+        if c.ssl != 0 && tl_nw > 0 && tl_xwait(c.ssl) != 0 { c.rready = true; }   // a TLS read that waited for writable
         hn_drive(idx);
     }
 }
@@ -2589,7 +2209,6 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
                 var cw .= hn_conns.items[widx];
                 if cw.st != CS_FREE && cw.ur_id == (widx as! i32) {
                     did_work = true;
-                    if cw.t13 >= 0 && tl_fast_xflush(cw.t13) { cw.rready = true; }
                     hn_drive(widx);
                 }
             }
@@ -2602,7 +2221,6 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
                 if cp.st != CS_FREE && cp.gen == gen && cp.ur_id == (idx as! i32) {
                     ur_conns[idx].flags = ur_conns[idx].flags & (~URF_PO_ARMED);
                     if cqe.res != -125 {
-                        if cp.t13 >= 0 && tl_fast_xflush(cp.t13) { cp.rready = true; }
                         hn_drive(idx);
                     }
                 }
@@ -2647,7 +2265,6 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
                 var cw .= hn_conns.items[idx];
                 if cw.st != CS_FREE && cw.gen == gen && cw.ur_id == (idx as! i32) {
                     ur_conns[idx].flags = ur_conns[idx].flags & (~URF_TX_WAKE);
-                    if cw.t13 >= 0 && tl_fast_xflush(cw.t13) { cw.rready = true; }
                     hn_drive(idx);
                 }
             }
@@ -2791,13 +2408,13 @@ fn http_worker_loop(sfd: i32) {
             pf_close_queued();
         }
         let all_idle = hn_live == 0 && ml_live == 0 && ss_live == 0 && q_live == 0;
-        if ht_mono - hn_trim_at >= 5000 || (ht_ssl_dropped > 0 && ht_mono - hn_trim_at >= 1000)
+        if ht_mono - hn_trim_at >= 5000
             || (all_idle && (hn_mem_freed >= 262144 || tl_pmem_freed >= 262144 || ur_rx_freed >= 262144)) {
             hn_trim_at = ht_mono;
             hn_mem_trim(all_idle);
             tl_mem_trim(all_idle);
             ur_mem_trim(all_idle);
-            if all_idle || ht_ssl_dropped > 0 { ht_ssl_dropped = 0; trim_memory(); io_malloc_trim(); }
+            if all_idle { trim_memory(); io_malloc_trim(); }
         }
         if hn_exiting {
             if hn_shutdown_at > 0 && ht_mono >= hn_shutdown_at {
@@ -2832,7 +2449,7 @@ fn hn_drain() {
     for i in hn_conns.items.len {
         if n >= 32 { break; }
         let st = hn_conns.items[i].st;
-        if st == CS_WAIT || (st == CS_KEEPALIVE && !(hn_conns.items[i].t13 >= 0 && tl_fast_has_wbuf(hn_conns.items[i].t13))) { hn_close(i); n++; }
+        if st == CS_WAIT || st == CS_KEEPALIVE { hn_close(i); n++; }
         else if st == CS_LINGER { hn_close_request(i, 0); n++; }
     }
     if n > 0 && hn_drain_logged != ht_sec {

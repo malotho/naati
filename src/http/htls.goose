@@ -6,7 +6,6 @@
 // variables. Record I/O goes through the cn_* wrappers of http/hstate.goose.
 import std;
 import core.sys;
-import core.uring;
 import http.hsys;
 import http.hreq;
 import http.htime;
@@ -67,7 +66,6 @@ fn ht_check(idx: i64) -> i64 {
         let ti = hs_srv_tls(def);
         let ssl = tls_conn_new(tl_confs[ti].ctx, c.fd);
         if ssl == 0 { hn_close(idx); return -1; }
-        tls_13_track(ssl);
         c.ssl = ssl;
         c.tls_on = true;
         c.ssl_t0 = ti;
@@ -275,7 +273,7 @@ fn ht_virtual_server(r: Req&, host: const u8[:], best: i64&) -> i64 {
 }
 
 // The handshake (and the client certificate check) is over: HTTP/2 when ALPN chose "h2" (ngx_http_ssl_handshake_handler),
-// else requests. 1: go on reading requests, 0: the connection is HTTP/2 now (or closed on OOM).
+// else requests. 1: go on reading requests, 0: the connection is HTTP/2 now.
 fn ht_handshaked(idx: i64) -> i64 {
     var c .= hn_conns.items[idx];
     c.ssl_hs = false;
@@ -287,36 +285,6 @@ fn ht_handshaked(idx: i64) -> i64 {
         tls_alpn(c.ssl, p);
         if p == "h2" { is_h2 = true; }
     }
-    let old_ssl = c.ssl;
-    let drop_ssl = old_ssl != 0 && c.ssl_re == 0 && hc_addrs[c.addr].ssl_can_drop;
-    let ti = tl_fast_attach(old_ssl, c.fd, tl_confs[c.ssl_tc].buffer_size, drop_ssl);
-    if ti == -2 {
-        tl_conn_done(old_ssl);
-        c.ssl = 0;
-        hn_close(idx);
-        return 0;
-    }
-    c.t13 = ti;
-    if c.t13 >= 0 {
-        c.ktls = false;
-        if drop_ssl {
-            tl_conn_done(old_ssl);
-            c.ssl = 0;
-            ht_ssl_dropped++;
-            if ht_ssl_dropped >= 16 {
-                ht_ssl_dropped = 0;
-                let _ = trim_memory();
-                io_malloc_trim();
-            }
-        }
-        if ur_active && c.fd >= 0 {
-            io_epoll_ctl(hn_ep, 2, c.fd, 0, 0);
-            ur_conn_attach(idx, c.gen, c.fd);
-            c.ur_id = idx as i32;
-            tl_fast_set_ur(c.t13, c.ur_id);
-        }
-    }
-    else { tls_13_untrack(c.ssl); }
     if is_h2 { h2_init(idx); return 0; }
     return 1;
 }

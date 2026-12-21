@@ -31,11 +31,9 @@ typedef struct {
     unsigned char *nq; size_t nq_len, nq_cap;   /* new sessions queued for Goose: id length, id, DER length (4), DER */
     SSL_CTX *sctx;              /* the context the connection started with (session cache, ticket keys) */
     unsigned char alpn[256]; int alpn_len, alpn_on;   /* ALPN protocols Goose chose for this connection */
-    /* TLS 1.3 traffic secrets & post-switch record counts captured during handshake for Goose's record layer */
+    /* QUIC TLS 1.3 traffic secrets captured during handshake (RFC 9001 over OpenSSL 3.0) */
     unsigned char tx_sec[48], rx_sec[48];
-    int tx_seclen, rx_seclen, track13;
-    uint64_t tx_seq, rx_seq;
-    /* QUIC TLS 1.3 handshake bridge (RFC 9001 over OpenSSL 3.0) */
+    int tx_seclen, rx_seclen;
     int is_quic, q_wlevel, q_alert, q_alert_lvl;
     unsigned char q_hs_tx[48], q_hs_rx[48];
     int q_hs_txl, q_hs_rxl;
@@ -268,26 +266,26 @@ static int gs_hex2bin(const char *h, unsigned char *out, int max) {
 }
 static void gs_keylog_cb(const SSL *s, const char *line) {
     gs_tls_conn *st = gs_st(s);
-    if (!st || (!st->track13 && !st->is_quic)) return;
+    if (!st || !st->is_quic) return;
     if (strncmp(line, "SERVER_TRAFFIC_SECRET_0 ", 24) == 0) {
         const char *sp = strchr(line + 24, ' ');
         if (sp) {
             int n = gs_hex2bin(sp + 1, st->tx_sec, 48);
-            if (n == 32 || n == 48) { st->tx_seclen = n; st->tx_seq = 0; if (st->is_quic) st->q_wlevel = 3; }
+            if (n == 32 || n == 48) { st->tx_seclen = n; st->q_wlevel = 3; }
         }
     } else if (strncmp(line, "CLIENT_TRAFFIC_SECRET_0 ", 24) == 0) {
         const char *sp = strchr(line + 24, ' ');
         if (sp) {
             int n = gs_hex2bin(sp + 1, st->rx_sec, 48);
-            if (n == 32 || n == 48) { st->rx_seclen = n; st->rx_seq = 0; }
+            if (n == 32 || n == 48) { st->rx_seclen = n; }
         }
-    } else if (st->is_quic && strncmp(line, "SERVER_HANDSHAKE_TRAFFIC_SECRET ", 32) == 0) {
+    } else if (strncmp(line, "SERVER_HANDSHAKE_TRAFFIC_SECRET ", 32) == 0) {
         const char *sp = strchr(line + 32, ' ');
         if (sp) {
             int n = gs_hex2bin(sp + 1, st->q_hs_tx, 48);
             if (n == 32 || n == 48) { st->q_hs_txl = n; st->q_wlevel = 2; }
         }
-    } else if (st->is_quic && strncmp(line, "CLIENT_HANDSHAKE_TRAFFIC_SECRET ", 32) == 0) {
+    } else if (strncmp(line, "CLIENT_HANDSHAKE_TRAFFIC_SECRET ", 32) == 0) {
         const char *sp = strchr(line + 32, ' ');
         if (sp) {
             int n = gs_hex2bin(sp + 1, st->q_hs_rx, 48);
@@ -346,15 +344,6 @@ static void gs_qmsg_cb(int write_p, int version, int content_type, const void *b
     } else if (content_type == SSL3_RT_ALERT && len >= 2) {
         st->q_alert = ((const unsigned char *)buf)[1];
         st->q_alert_lvl = st->q_wlevel;
-    }
-}
-static void gs_msg_cb(int write_p, int version, int content_type, const void *buf, size_t len, SSL *s, void *arg) {
-    (void)version; (void)arg;
-    gs_tls_conn *st = gs_st(s);
-    if (!st) return;
-    if (content_type == SSL3_RT_HEADER && len == 5 && ((const unsigned char *)buf)[0] == 0x17) {
-        if (write_p && st->tx_seclen > 0) st->tx_seq++;
-        else if (!write_p && st->rx_seclen > 0) st->rx_seq++;
     }
 }
 
@@ -1146,65 +1135,7 @@ gs_i32 tls_ocsp_key(gs_u64 cert, gs_u64 issuer, gs_rref out) {
 }
 gs_i32 tls_no_ticket(gs_u64 c) { return (SSL_get_options(GS_SSL(c)) & SSL_OP_NO_TICKET) != 0; }
 
-/* ---- TLS 1.3 traffic handoff + thin libcrypto AEAD / HKDF bindings ---- */
-void tls_13_track(gs_u64 c) {
-    SSL *s = GS_SSL(c);
-    gs_tls_conn *st = gs_st(s);
-    if (st) st->track13 = 1;
-    SSL_set_read_ahead(s, 0);
-    SSL_set_msg_callback(s, gs_msg_cb);
-}
-void tls_13_untrack(gs_u64 c) {
-    SSL *s = GS_SSL(c);
-    gs_tls_conn *st = gs_st(s);
-    SSL_set_msg_callback(s, NULL);
-    SSL_set_read_ahead(s, 1);
-    if (st) {
-        st->track13 = 0;
-        OPENSSL_cleanse(st->tx_sec, sizeof st->tx_sec);
-        OPENSSL_cleanse(st->rx_sec, sizeof st->rx_sec);
-        st->tx_seclen = 0; st->rx_seclen = 0;
-    }
-}
-/* Commit a TLS 1.3 handoff once Goose has initialized its AEAD contexts: cleanse OpenSSL-side secret copies and
-   silence OpenSSL's shutdown path so later SSL_free() never touches the socket. */
-void tls_13_commit(gs_u64 c) {
-    SSL *s = GS_SSL(c);
-    gs_tls_conn *st = gs_st(s);
-    if (st) {
-        st->track13 = 0;
-        OPENSSL_cleanse(st->tx_sec, sizeof st->tx_sec);
-        OPENSSL_cleanse(st->rx_sec, sizeof st->rx_sec);
-        st->tx_seclen = 0; st->rx_seclen = 0;
-    }
-    SSL_set_msg_callback(s, NULL);
-    SSL_set_quiet_shutdown(s, 1);
-    SSL_set_shutdown(s, SSL_RECEIVED_SHUTDOWN | SSL_SENT_SHUTDOWN);
-}
-/* Hand off a completed TLS 1.3 handshake to Goose's record layer. Returns cipher id:
-   1 TLS_AES_128_GCM_SHA256, 2 TLS_AES_256_GCM_SHA384, 3 TLS_CHACHA20_POLY1305_SHA256, or 0 (stay on OpenSSL).
-   Caller must invoke tls_13_commit(c) after AEAD setup succeeds, or tls_13_untrack(c) to stay on OpenSSL. */
-gs_i32 tls_13_handoff(gs_u64 c, sl_u8 tx_out, sl_u8 rx_out, gs_u64 *tx_seq, gs_u64 *rx_seq) {
-    SSL *s = GS_SSL(c);
-    gs_tls_conn *st = gs_st(s);
-    if (!st || !st->track13 || SSL_version(s) != TLS1_3_VERSION) return 0;
-    if (BIO_get_ktls_send(SSL_get_wbio(s)) || BIO_get_ktls_recv(SSL_get_rbio(s)) || SSL_has_pending(s)) return 0;
-    if (st->tx_seclen <= 0 || st->tx_seclen != st->rx_seclen) return 0;
-    if (tx_out.len < st->tx_seclen || rx_out.len < st->rx_seclen) return 0;
-    const SSL_CIPHER *ci = SSL_get_current_cipher(s);
-    if (!ci) return 0;
-    uint16_t pid = SSL_CIPHER_get_protocol_id(ci);
-    gs_i32 cid = 0;
-    if (pid == 0x1301 && st->tx_seclen == 32) cid = 1;
-    else if (pid == 0x1302 && st->tx_seclen == 48) cid = 2;
-    else if (pid == 0x1303 && st->tx_seclen == 32) cid = 3;
-    else return 0;
-    memcpy(tx_out.data, st->tx_sec, (size_t)st->tx_seclen);
-    memcpy(rx_out.data, st->rx_sec, (size_t)st->rx_seclen);
-    *tx_seq = st->tx_seq;
-    *rx_seq = st->rx_seq;
-    return cid;
-}
+/* ---- Thin libcrypto AEAD / HKDF bindings (used by QUIC / HTTP/3) ---- */
 
 static EVP_KDF *gs_hkdf_kdf = NULL;
 gs_i32 tls_hkdf_expand(gs_i32 sha384, sl_u8 secret, sl_u8 info, sl_u8 out) {
@@ -1289,52 +1220,6 @@ gs_i32 tls_aead_seal(gs_u64 h, sl_u8 nonce, sl_u8 aad, sl_u8 pt, gs_i32 inner_ct
     return 1;
 fail_clean:
     if (elen > 0) OPENSSL_cleanse(out.data, (size_t)elen);
-fail:
-    ERR_clear_error();
-    return 0;
-}
-/* Thin scatter-gather TLS 1.3 record AEAD seal: writes 5-byte outer header + ciphertext(pt1||pt2||inner_ct) + 16-byte tag into out.
-   Caller contract: pt1/pt2 must not overlap out[0..5], and pt2 must not overlap out[5..5+pt1.len]. */
-gs_i32 tls_aead_seal2(gs_u64 h, sl_u8 iv, gs_u64 seq, sl_u8 pt1, sl_u8 pt2, gs_i32 inner_ct, sl_u8 out) {
-    if (!h || iv.len != 12 || pt1.len < 0 || pt2.len < 0 || pt1.len > 16384 || pt2.len > 16384 || pt1.len + pt2.len > 16384) return 0;
-    int64_t ptlen = pt1.len + pt2.len;
-    int64_t elen = ptlen + (inner_ct >= 0 ? 1 : 0);
-    int64_t clen = elen + 16;
-    if (out.len < 5 + clen) return 0;
-    out.data[0] = 0x17; out.data[1] = 0x03; out.data[2] = 0x03;
-    out.data[3] = (unsigned char)((clen >> 8) & 0xff);
-    out.data[4] = (unsigned char)(clen & 0xff);
-    unsigned char nonce[12];
-    memcpy(nonce, iv.data, 12);
-    for (int i = 0; i < 8; i++) nonce[11 - i] ^= (unsigned char)(seq >> (i * 8));
-    EVP_CIPHER_CTX *ctx = (EVP_CIPHER_CTX *)(uintptr_t)h;
-    int outl = 0, fl = 0, pos = 5;
-    if (EVP_EncryptInit_ex2(ctx, NULL, NULL, nonce, NULL) != 1) goto fail;
-    if (EVP_EncryptUpdate(ctx, NULL, &outl, out.data, 5) != 1) goto fail;
-    if (elen > 0) {
-        unsigned char *dst = out.data + 5;
-        if (pt1.len > 0) memmove(dst, pt1.data, (size_t)pt1.len);
-        if (pt2.len > 0) memmove(dst + pt1.len, pt2.data, (size_t)pt2.len);
-        if (inner_ct >= 0) dst[ptlen] = (unsigned char)inner_ct;
-        if (EVP_EncryptUpdate(ctx, dst, &outl, dst, (int)elen) != 1) goto fail_clean;
-        pos += outl;
-    }
-    if (EVP_EncryptFinal_ex(ctx, out.data + pos, &fl) != 1) goto fail_clean;
-    pos += fl;
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    {
-        OSSL_PARAM params[2] = {
-            OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, out.data + pos, 16),
-            OSSL_PARAM_END
-        };
-        if (EVP_CIPHER_CTX_get_params(ctx, params) != 1) goto fail_clean;
-    }
-#else
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, out.data + pos) != 1) goto fail_clean;
-#endif
-    return 1;
-fail_clean:
-    if (elen > 0) OPENSSL_cleanse(out.data + 5, (size_t)elen);
 fail:
     ERR_clear_error();
     return 0;

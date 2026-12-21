@@ -151,19 +151,6 @@ struct H3Conn {
     last_bidi_id: i64 = -4,
     processing: i64 = 0,
     st_head: i64 = -1,
-    // 1-slot encoded QPACK dyn-response header cache (avoids 4x table lookups + format per base_h3 request)
-    dc_ins: i64 = -1,
-    dc_del: i64 = -1,
-    dc_pcap: u64 = 0,
-    dc_sec: i64 = -1,
-    dc_blen: i64 = -1,
-    dc_cth: u64 = 0,
-    dc_ric: i64 = 0,
-    dc_st: u8 = 255,
-    dc_len: u8 = 0,
-    dc_buf: u8[64] = [0; 64],
-    dc_ct_len: u8 = 0,
-    dc_ct: u8[32] = [0; 32],
 }
 var h3_conns = slot_pool<H3Conn> {};
 
@@ -175,7 +162,7 @@ var h3_tn: u8[>..<] = [];
 var h3_tv: u8[>..<] = [];
 var h3_qenc_tmp: u8[>..<] = [];
 var h3_sfbuf: u8[>..] = [];
-// Zero-alloc HTTP/3 fast-path fixed scratch buffers & burst-repeat memo
+// Zero-alloc HTTP/3 fast-path fixed scratch buffers
 var h3f_uri: u8[..256] = [];
 var h3f_host: u8[..128] = [];
 var h3f_ua: u8[..256] = [];
@@ -185,23 +172,6 @@ var h3f_name: u8[64] = [0; 64];
 var h3f_dname: u8[256] = [0; 256];
 var h3f_dval: u8[256] = [0; 256];
 var h3f_tx: u8[2048] = [0; 2048];
-var h3f_prev_raw: u8[..64] = [];
-var h3f_prev_h: i64 = -1;
-var h3f_prev_qgen: u32 = 0;
-var h3f_prev_ic: i64 = -1;
-var h3f_prev_dropped: i64 = -1;
-var h3f_prev_ric: i64 = 0;
-var h3f_prev_slot: i64 = -1;
-var h3f_prev_frgen: u64 = 0;
-var h3f_prev_dyn: bool = false;
-var h3f_prev_dsrv: i32 = -1;
-var h3f_prev_dloc: i32 = -1;
-var h3f_prev_qpos: i32 = -1;
-var h3f_prev_uri: u8[..256] = [];
-var h3f_prev_ua: u8[..256] = [];
-var h3f_prev_ref: u8[..256] = [];
-var h3e_ct_last: u8[..64] = [];
-var h3e_ct_last_h: u64 = 0;
 
 fn h3_wake(s: i64) {
     if s < 0 || !h3_streams.items[s].live { return; }
@@ -315,7 +285,6 @@ fn h3_on_open(qi: i64) {
 fn h3_on_close(qi: i64) {
     let h = q_conns.items[qi].h3;
     if h < 0 || !h3_conns.items[h].live { return; }
-    if h3f_prev_h == h { h3f_prev_h = -1; }
     q_conns.items[qi].h3 = -1;
     // Collect active H3Streams first since closing them modifies the list
     var list: i64[>..<] = [];
@@ -485,7 +454,6 @@ fn h3_proc_cli_qenc(qi: i64, h: i64, qsi: i64, fin: bool) {
         return;
     }
     if consumed > 0 {
-        if h3f_prev_h == h { h3f_prev_h = -1; }
         q_stream_consume(qi, qsi, consumed);
     }
     if inserted > 0 {
@@ -1383,95 +1351,6 @@ fn h3_qenc_emit_fr(h: i64, slot: i64, sid: u64, out: u8[>..<]&) {
     if h2e.has_ar { qp_enc_indexed(out, 32); }
 }
 
-// Encodes fast_dyn 200 response headers into QPACK field section `out` using per-connection zero-blocking QpEnc.
-// Uses a 1-slot per-connection encoded cache when QpEnc dynamic table state, ht_sec, ct, and blen are unchanged.
-fn h3_qenc_emit_dyn(h: i64, srv_tok: i64, ct: const u8[:], blen: i64, sid: u64, out: u8[>..<]&) {
-    var hc .= h3_conns.items[h];
-    let st_b: u8 = if srv_tok == 0 { 0 } else { 1 };
-    var cth: u64 = 0;
-    if ct.len > 0 && ct.len <= 64 && pf_eq(ct, h3e_ct_last[..]) {
-        cth = h3e_ct_last_h;
-    } else if ct.len > 0 {
-        cth = hash_fast(ct);
-        if ct.len <= 64 {
-            h3e_ct_last.clear();
-            h3e_ct_last.append(ct);
-            h3e_ct_last_h = cth;
-        }
-    }
-    if !hc.qenc.draining && hc.dc_len > 0 && hc.dc_ins == hc.qenc.insert_count && hc.dc_del == hc.qenc.deleted
-        && hc.dc_pcap == hc.qenc.peer_cap && hc.dc_sec == ht_sec && hc.dc_blen == blen
-        && hc.dc_st == st_b && hc.dc_cth == cth
-        && (hc.dc_ct_len as i64) == ct.len && (ct.len == 0 || pf_eq(ct, hc.dc_ct[..hc.dc_ct_len]))
-        && (hc.dc_ric == 0 || hc.qenc.in_flight_refs < QPE_MAX_INFLIGHT) {
-        if hc.dc_ric > 0 { qp_enc_track_ref(hc.qenc, sid); }
-        out.clear();
-        out.append(hc.dc_buf[..hc.dc_len]);
-        return;
-    }
-    let allow_ins = hc.qenc.cap > 0 && hc.srv_qenc >= 0 && q_streams.items[hc.srv_qenc].live
-        && !q_streams.items[hc.srv_qenc].tx_reset && !q_conns.items[hc.qc].closing
-        && q_stream_room(hc.qc, hc.srv_qenc) >= 512;
-    h3_qenc_tmp.clear();
-    let st_k: u64 = st_b;
-    let st_s = if srv_tok == 0 { "nginx" } else { "nginx/1.30.8" };
-    var idx_srv = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_SRV, st_k, 92, 6, st_s);
-    var idx_date = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_DATE, ht_sec as! u64, 6, 4, ht_http);
-    let ct_sidx = if ct.len > 0 { qp_static_ct_idx(ct) } else { -1 };
-    var idx_ct: i64 = -1;
-    if ct_sidx < 0 && ct.len > 0 && ct.len <= 64 {
-        idx_ct = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_CT, cth, 44, 12, ct);
-    }
-    var cl_buf: u8[..24] = [];
-    var idx_cl: i64 = -1;
-    if blen > 0 {
-        format(cl_buf, blen);
-        idx_cl = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_CL, blen as! u64, 4, 14, cl_buf[..]);
-    }
-    if h3_qenc_tmp.len > 0 {
-        let _ = q_stream_write(hc.qc, hc.srv_qenc, h3_qenc_tmp[..], false);
-    }
-    let del = hc.qenc.deleted;
-    if idx_srv >= 0 && idx_srv < del { idx_srv = -1; }
-    if idx_date >= 0 && idx_date < del { idx_date = -1; }
-    if idx_ct >= 0 && idx_ct < del { idx_ct = -1; }
-    if idx_cl >= 0 && idx_cl < del { idx_cl = -1; }
-    var max_idx: i64 = -1;
-    if idx_srv > max_idx { max_idx = idx_srv; }
-    if idx_date > max_idx { max_idx = idx_date; }
-    if idx_ct > max_idx { max_idx = idx_ct; }
-    if idx_cl > max_idx { max_idx = idx_cl; }
-    let ric = if max_idx >= 0 { max_idx + 1 } else { 0 };
-    out.clear();
-    qp_enc_prefix_ric(out, hc.qenc.peer_cap, ric);
-    if ric > 0 { qp_enc_track_ref(hc.qenc, sid); }
-    qp_enc_indexed(out, 25);   // :status 200
-    if idx_srv >= 0 { qp_enc_dyn_ref(out, ric - 1 - idx_srv); } else { qp_enc_name_ref(out, 92, st_s); }
-    if idx_date >= 0 { qp_enc_dyn_ref(out, ric - 1 - idx_date); } else { qp_enc_name_ref(out, 6, ht_http); }
-    if ct_sidx >= 0 { qp_enc_indexed(out, ct_sidx); }
-    else if idx_ct >= 0 { qp_enc_dyn_ref(out, ric - 1 - idx_ct); }
-    else if ct.len > 0 { qp_enc_name_ref(out, 44, ct); }
-    if blen == 0 { qp_enc_indexed(out, 4); }
-    else if idx_cl >= 0 { qp_enc_dyn_ref(out, ric - 1 - idx_cl); }
-    else { qp_enc_name_ref(out, 4, cl_buf[..]); }
-    // Only cache once QPACK encoder table has stabilized (no new encoder instructions and dynamic/static refs active when cap > 0).
-    if !hc.qenc.draining && h3_qenc_tmp.len == 0 && out.len > 0 && out.len <= 64 && ct.len <= 32
-        && (hc.qenc.cap == 0 || (idx_srv >= 0 && idx_date >= 0 && (blen == 0 || idx_cl >= 0) && (ct.len == 0 || ct_sidx >= 0 || idx_ct >= 0))) {
-        hc.dc_ins = hc.qenc.insert_count;
-        hc.dc_del = hc.qenc.deleted;
-        hc.dc_pcap = hc.qenc.peer_cap;
-        hc.dc_sec = ht_sec;
-        hc.dc_blen = blen;
-        hc.dc_cth = cth;
-        hc.dc_ric = ric;
-        hc.dc_st = st_b;
-        hc.dc_len = out.len as! u8;
-        pf_copy(hc.dc_buf[..out.len], out[..]);
-        hc.dc_ct_len = ct.len as! u8;
-        if ct.len > 0 { pf_copy(hc.dc_ct[..ct.len], ct); }
-    }
-}
-
 // Helper for zero-alloc QPACK string decoding into fixed scratch dst (no u8[>..<] allocation).
 fn h3f_dec_str(b: const u8[:], pos: i64&, h_mask: u8, prefix_bits: i64, dst: u8[:], out_len: i64&, max_len: i64) -> bool {
     if pos >= b.len { return false; }
@@ -1546,12 +1425,12 @@ fn h3f_apply_hdr(nm: const u8[:], vl: const u8[:], allow_pseudo: bool, lsize: i6
     return false;
 }
 
-// Zero-alloc HTTP/3 fast path for complete FIN-terminated GET HEADERS frames matching pf_fr or L.fast_dyn.
+// Zero-alloc HTTP/3 fast path for complete FIN-terminated GET HEADERS frames matching pf_fr.
 // Supports static + non-blocked dynamic QPACK decoding, zero-blocking QpEnc response encoding, pinned zero-copy FcEnt TX,
 // and direct inline execution on 1-RTT packet payload (is_inline == true skips q_ooo_feed / hn_mem RX copy).
 // Returns true if fully handled, false (zero side effects) otherwise.
 fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_inline: bool) -> bool {
-    if (pf_fr_count == 0 && !hc_has_fast_dyn) || hn_exiting { return false; }
+    if pf_fr_count == 0 || hn_exiting { return false; }
     let hc0 .= h3_conns.items[h];
     if hc0.goaway_sent || hc0.hq { return false; }
     let qc0 .= q_conns.items[qi];
@@ -1572,296 +1451,180 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
     let hb = buf[fpos..buf.len];
     if hb.len < 2 { return false; }
 
-    var slot: i64 = -1;
-    var is_dyn = false;
-    var dyn_srv: i64 = -1;
-    var dyn_loc: i64 = -1;
     var ric: i64 = 0;
+    var base: i64 = 0;
+    var p: i64 = 2;
+    if hb[0] != 0 || hb[1] != 0 {
+        p = 0;
+        let prc = qp_dec_prefix(h3_conns.items[h].qpack, hb, p, ric, base);
+        if prc != 1 { return false; }
+    }
+    let hlimit = S.large_size * S.large_n;
+    let lsize = S.large_size;
+    let max_hdrs = S.max_headers;
+    let vmax = if lsize < 256 { lsize } else { 256 };
+    var hsum: i64 = 0;
     var reg_hdrs: i64 = 0;
-    let cur_ic = h3_conns.items[h].qpack.insert_count;
-    let cur_dr = h3_conns.items[h].qpack.dropped;
-    if h3f_prev_h == h && h3f_prev_qgen == qc0.gen && h3f_prev_ic == cur_ic && h3f_prev_dropped == cur_dr
-        && h3f_prev_frgen == pf_fr_gen && flen <= 64
-        && flen == h3f_prev_raw.len && pf_eq(hb, h3f_prev_raw[..]) {
-        if !h3f_prev_dyn && h3f_prev_slot >= 0 && pf_fr_meta[h3f_prev_slot & 255].valid {
-            slot = h3f_prev_slot;
-            ric = h3f_prev_ric;
-        } else if h3f_prev_dyn && h3f_prev_dloc >= 0 {
-            dyn_srv = h3f_prev_dsrv;
-            dyn_loc = h3f_prev_dloc;
-            ric = h3f_prev_ric;
-            let Ld .= hc_locs[dyn_loc];
-            if Ld.ka_timeout == 0 || qc0.requests + 1 >= Ld.ka_requests || (Ld.ka_time > 0 && ht_mono - qc0.start_ms >= Ld.ka_time) {
-                return false;
-            }
-            let uall = h3f_prev_uri[..];
-            let qp: i64 = h3f_prev_qpos;
-            let upath = if qp >= 0 { uall[..qp] } else { uall };
-            let uargs = if qp >= 0 { uall[qp + 1..] } else { uall[0..0] };
-            var dyn_st: i64 = 0;
-            if !hm_fast_dyn(dyn_srv, dyn_loc, M_GET, upath, uargs, upath[0..0], dyn_st, hm_fd_ct, hm_fd_body)
-                || dyn_st != 200 || hm_fd_ct.len == 0 {
-                return false;
-            }
-            is_dyn = true;
-        } else {
-            h3f_prev_h = -1;
-        }
-    }
-    if slot < 0 && !is_dyn {
-        h3f_prev_h = -1;
-        h3f_prev_dyn = false;
-        var base: i64 = 0;
-        var p: i64 = 2;
-        if hb[0] != 0 || hb[1] != 0 {
-            p = 0;
-            let prc = qp_dec_prefix(h3_conns.items[h].qpack, hb, p, ric, base);
-            if prc != 1 { return false; }
-        }
-        let hlimit = S.large_size * S.large_n;
-        let lsize = S.large_size;
-        let max_hdrs = S.max_headers;
-        let vmax = if lsize < 256 { lsize } else { 256 };
-        var hsum: i64 = 0;
-        var got_method = false;
-        var got_scheme = false;
-        var got_path = false;
-        var got_host = false;
-        var got_ua = false;
-        var got_ref = false;
-        var seen_reg = false;
-        var got_ae = false;
-        var ae_br = false;
-        var ae_gz = false;
-        h3f_uri.clear();
-        h3f_host.clear();
-        h3f_ua.clear();
-        h3f_ref.clear();
-        while p < hb.len {
-            let b0 = hb[p];
-            if (b0 & 0xc0) == 0xc0 {
-                // Static Indexed Field Line (11xxxxxx)
-                var idx: i64 = 0;
-                if qp_dec_int(hb, p, 6, idx) != 1 { return false; }
-                if idx == 17 {
-                    if got_method || seen_reg { return false; }
-                    got_method = true; hsum += 10;
-                } else if idx == 1 {
-                    if got_path || seen_reg { return false; }
-                    got_path = true; h3f_uri.push('/'); hsum += 6;
-                } else if idx == 23 {
-                    if got_scheme || seen_reg { return false; }
-                    got_scheme = true; hsum += 12;
-                } else if idx == 29 {
-                    seen_reg = true; reg_hdrs++; hsum += 28;
-                } else if idx == 31 {
-                    if got_ae { return false; }
-                    got_ae = true;
-                    seen_reg = true; reg_hdrs++; hsum += 28; ae_br = true; ae_gz = true;
-                } else {
-                    return false;
-                }
-            } else if (b0 & 0xc0) == 0x80 {
-                // Dynamic Indexed Field Line (10xxxxxx)
-                var idx: i64 = 0;
-                if qp_dec_int(hb, p, 6, idx) != 1 { return false; }
-                let abs_idx = base - 1 - idx;
-                if abs_idx < 0 || abs_idx >= ric { return false; }
-                var dnlen: i64 = 0; var dvlen: i64 = 0;
-                if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, true) {
-                    return false;
-                }
-                if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_dval[..dvlen], true, lsize, hsum, reg_hdrs,
-                                  got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
-                    return false;
-                }
-            } else if (b0 & 0xd0) == 0x50 {
-                // Literal Field Line With Static Name Reference (01N1xxxx)
-                var nidx: i64 = 0;
-                if qp_dec_int(hb, p, 4, nidx) != 1 { return false; }
-                var vlen: i64 = 0;
-                if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
-                let vl = h3f_huff[..vlen];
-                if !h2f_clean_val(vl) { return false; }
-                if nidx == 0 {
-                    if got_host || seen_reg || vlen == 0 || vlen > 128 { return false; }
-                    got_host = true; h3f_host.append(vl); hsum += 10 + vlen;
-                } else if nidx == 1 {
-                    if got_path || seen_reg || vlen == 0 || vlen > 256 { return false; }
-                    got_path = true; h3f_uri.append(vl); hsum += 5 + vlen;
-                } else if nidx == 95 {
-                    if got_ua || vlen == 0 || vlen > 256 { return false; }
-                    seen_reg = true; reg_hdrs++; got_ua = true; h3f_ua.append(vl); hsum += 10 + vlen;
-                } else if nidx == 13 {
-                    if got_ref || vlen == 0 || vlen > 256 { return false; }
-                    seen_reg = true; reg_hdrs++; got_ref = true; h3f_ref.append(vl); hsum += 7 + vlen;
-                } else if nidx == 31 {
-                    if got_ae { return false; }
-                    got_ae = true;
-                    seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
-                    pf_ae_scan(vl, ae_br, ae_gz);
-                } else if nidx == 29 || nidx == 72 {
-                    seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
-                } else {
-                    return false;
-                }
-            } else if (b0 & 0xd0) == 0x40 {
-                // Literal Field Line With Dynamic Name Reference (01N0xxxx)
-                var idx: i64 = 0;
-                if qp_dec_int(hb, p, 4, idx) != 1 { return false; }
-                let abs_idx = base - 1 - idx;
-                if abs_idx < 0 || abs_idx >= ric { return false; }
-                var dnlen: i64 = 0; var dvlen: i64 = 0;
-                if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, false) {
-                    return false;
-                }
-                var vlen: i64 = 0;
-                if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
-                if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_huff[..vlen], true, lsize, hsum, reg_hdrs,
-                                  got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
-                    return false;
-                }
-            } else if (b0 & 0xe0) == 0x20 {
-                // Literal Field Line With Literal Name (001NHxxx)
-                var nlen: i64 = 0;
-                var vlen: i64 = 0;
-                if !h3f_dec_str(hb, p, 0x08, 3, h3f_name[..], nlen, 64) { return false; }
-                if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
-                if !h3f_apply_hdr(h3f_name[..nlen], h3f_huff[..vlen], false, lsize, hsum, reg_hdrs,
-                                  got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
-                    return false;
-                }
-            } else if (b0 & 0xf0) == 0x10 {
-                // Indexed Field Line With Post-Base Index (0001xxxx)
-                var idx: i64 = 0;
-                if qp_dec_int(hb, p, 4, idx) != 1 { return false; }
-                let abs_idx = base + idx;
-                if abs_idx < 0 || abs_idx >= ric { return false; }
-                var dnlen: i64 = 0; var dvlen: i64 = 0;
-                if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, true) {
-                    return false;
-                }
-                if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_dval[..dvlen], true, lsize, hsum, reg_hdrs,
-                                  got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
-                    return false;
-                }
+    var got_method = false;
+    var got_scheme = false;
+    var got_path = false;
+    var got_host = false;
+    var got_ua = false;
+    var got_ref = false;
+    var seen_reg = false;
+    var got_ae = false;
+    var ae_br = false;
+    var ae_gz = false;
+    h3f_uri.clear();
+    h3f_host.clear();
+    h3f_ua.clear();
+    h3f_ref.clear();
+    while p < hb.len {
+        let b0 = hb[p];
+        if (b0 & 0xc0) == 0xc0 {
+            // Static Indexed Field Line (11xxxxxx)
+            var idx: i64 = 0;
+            if qp_dec_int(hb, p, 6, idx) != 1 { return false; }
+            if idx == 17 {
+                if got_method || seen_reg { return false; }
+                got_method = true; hsum += 10;
+            } else if idx == 1 {
+                if got_path || seen_reg { return false; }
+                got_path = true; h3f_uri.push('/'); hsum += 6;
+            } else if idx == 23 {
+                if got_scheme || seen_reg { return false; }
+                got_scheme = true; hsum += 12;
+            } else if idx == 29 {
+                seen_reg = true; reg_hdrs++; hsum += 28;
+            } else if idx == 31 {
+                if got_ae { return false; }
+                got_ae = true;
+                seen_reg = true; reg_hdrs++; hsum += 28; ae_br = true; ae_gz = true;
             } else {
-                // Literal Field Line With Post-Base Name Reference (0000Nxxx)
-                var idx: i64 = 0;
-                if qp_dec_int(hb, p, 3, idx) != 1 { return false; }
-                let abs_idx = base + idx;
-                if abs_idx < 0 || abs_idx >= ric { return false; }
-                var dnlen: i64 = 0; var dvlen: i64 = 0;
-                if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, false) {
-                    return false;
-                }
-                var vlen: i64 = 0;
-                if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
-                if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_huff[..vlen], true, lsize, hsum, reg_hdrs,
-                                  got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
-                    return false;
-                }
-            }
-            if hsum > hlimit || reg_hdrs > max_hdrs { return false; }
-        }
-        if !got_method || !got_scheme || !got_path || !got_host { return false; }
-        if pf_fr_count > 0 {
-            slot = pf_fr_lookup_enc(qc0.addr, qc0.ssl_srv, ae_br, ae_gz, h3f_host[..], h3f_uri[..]);
-        }
-        if slot >= 0 {
-            let s0 = slot & 255;
-            if reg_hdrs > pf_fr_meta[s0].max_headers { return false; }
-            if flen <= 64 {
-                h3f_prev_h = h;
-                h3f_prev_dyn = false;
-                h3f_prev_qgen = qc0.gen;
-                h3f_prev_ic = cur_ic;
-                h3f_prev_dropped = cur_dr;
-                h3f_prev_ric = ric;
-                h3f_prev_slot = s0;
-                h3f_prev_frgen = pf_fr_gen;
-                h3f_prev_raw.clear();
-                h3f_prev_raw.append(hb);
-            }
-        } else if hc_has_fast_dyn {
-            if !pf_clean_host(h3f_host[..]) { return false; }
-            let uall = h3f_uri[..];
-            var qpos: i64 = -1;
-            for ch, k in uall { if ch == '?' { qpos = k; break; } }
-            let upath = if qpos >= 0 { uall[..qpos] } else { uall };
-            let uargs = if qpos >= 0 { uall[qpos + 1..] } else { uall[0..0] };
-            if !pf_clean_dyn_path(upath) { return false; }
-            for ch in uargs { if ch <= 0x20 || ch >= 0x7f || ch == '#' { return false; } }
-            if !pf_dyn_match(qc0.addr, qc0.ssl_srv, h3f_host[..], upath, dyn_srv, dyn_loc) { return false; }
-            let Sd .= hc_srvs[dyn_srv];
-            let Ld .= hc_locs[dyn_loc];
-            if !Sd.h3_on || reg_hdrs > Sd.max_headers { return false; }
-            if Ld.ka_timeout == 0 || qc0.requests + 1 >= Ld.ka_requests || (Ld.ka_time > 0 && ht_mono - qc0.start_ms >= Ld.ka_time) {
                 return false;
             }
-            var dyn_st: i64 = 0;
-            if !hm_fast_dyn(dyn_srv, dyn_loc, M_GET, upath, uargs, upath[0..0], dyn_st, hm_fd_ct, hm_fd_body)
-                || dyn_st != 200 || hm_fd_ct.len == 0 {
+        } else if (b0 & 0xc0) == 0x80 {
+            // Dynamic Indexed Field Line (10xxxxxx)
+            var idx: i64 = 0;
+            if qp_dec_int(hb, p, 6, idx) != 1 { return false; }
+            let abs_idx = base - 1 - idx;
+            if abs_idx < 0 || abs_idx >= ric { return false; }
+            var dnlen: i64 = 0; var dvlen: i64 = 0;
+            if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, true) {
                 return false;
             }
-            if flen <= 64 {
-                h3f_prev_h = h;
-                h3f_prev_dyn = true;
-                h3f_prev_qgen = qc0.gen;
-                h3f_prev_ic = cur_ic;
-                h3f_prev_dropped = cur_dr;
-                h3f_prev_ric = ric;
-                h3f_prev_slot = -1;
-                h3f_prev_dsrv = dyn_srv as! i32;
-                h3f_prev_dloc = dyn_loc as! i32;
-                h3f_prev_qpos = qpos as! i32;
-                h3f_prev_frgen = pf_fr_gen;
-                h3f_prev_raw.clear();
-                h3f_prev_raw.append(hb);
-                h3f_prev_uri.clear();
-                h3f_prev_uri.append(uall);
-                h3f_prev_ua.clear();
-                h3f_prev_ua.append(h3f_ua[..]);
-                h3f_prev_ref.clear();
-                h3f_prev_ref.append(h3f_ref[..]);
+            if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_dval[..dvlen], true, lsize, hsum, reg_hdrs,
+                              got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
+                return false;
             }
-            is_dyn = true;
+        } else if (b0 & 0xd0) == 0x50 {
+            // Literal Field Line With Static Name Reference (01N1xxxx)
+            var nidx: i64 = 0;
+            if qp_dec_int(hb, p, 4, nidx) != 1 { return false; }
+            var vlen: i64 = 0;
+            if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
+            let vl = h3f_huff[..vlen];
+            if !h2f_clean_val(vl) { return false; }
+            if nidx == 0 {
+                if got_host || seen_reg || vlen == 0 || vlen > 128 { return false; }
+                got_host = true; h3f_host.append(vl); hsum += 10 + vlen;
+            } else if nidx == 1 {
+                if got_path || seen_reg || vlen == 0 || vlen > 256 { return false; }
+                got_path = true; h3f_uri.append(vl); hsum += 5 + vlen;
+            } else if nidx == 95 {
+                if got_ua || vlen == 0 || vlen > 256 { return false; }
+                seen_reg = true; reg_hdrs++; got_ua = true; h3f_ua.append(vl); hsum += 10 + vlen;
+            } else if nidx == 13 {
+                if got_ref || vlen == 0 || vlen > 256 { return false; }
+                seen_reg = true; reg_hdrs++; got_ref = true; h3f_ref.append(vl); hsum += 7 + vlen;
+            } else if nidx == 31 {
+                if got_ae { return false; }
+                got_ae = true;
+                seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
+                pf_ae_scan(vl, ae_br, ae_gz);
+            } else if nidx == 29 || nidx == 72 {
+                seen_reg = true; reg_hdrs++; hsum += 15 + vlen;
+            } else {
+                return false;
+            }
+        } else if (b0 & 0xd0) == 0x40 {
+            // Literal Field Line With Dynamic Name Reference (01N0xxxx)
+            var idx: i64 = 0;
+            if qp_dec_int(hb, p, 4, idx) != 1 { return false; }
+            let abs_idx = base - 1 - idx;
+            if abs_idx < 0 || abs_idx >= ric { return false; }
+            var dnlen: i64 = 0; var dvlen: i64 = 0;
+            if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, false) {
+                return false;
+            }
+            var vlen: i64 = 0;
+            if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
+            if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_huff[..vlen], true, lsize, hsum, reg_hdrs,
+                              got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
+                return false;
+            }
+        } else if (b0 & 0xe0) == 0x20 {
+            // Literal Field Line With Literal Name (001NHxxx)
+            var nlen: i64 = 0;
+            var vlen: i64 = 0;
+            if !h3f_dec_str(hb, p, 0x08, 3, h3f_name[..], nlen, 64) { return false; }
+            if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
+            if !h3f_apply_hdr(h3f_name[..nlen], h3f_huff[..vlen], false, lsize, hsum, reg_hdrs,
+                              got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
+                return false;
+            }
+        } else if (b0 & 0xf0) == 0x10 {
+            // Indexed Field Line With Post-Base Index (0001xxxx)
+            var idx: i64 = 0;
+            if qp_dec_int(hb, p, 4, idx) != 1 { return false; }
+            let abs_idx = base + idx;
+            if abs_idx < 0 || abs_idx >= ric { return false; }
+            var dnlen: i64 = 0; var dvlen: i64 = 0;
+            if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, true) {
+                return false;
+            }
+            if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_dval[..dvlen], true, lsize, hsum, reg_hdrs,
+                              got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
+                return false;
+            }
         } else {
-            return false;
+            // Literal Field Line With Post-Base Name Reference (0000Nxxx)
+            var idx: i64 = 0;
+            if qp_dec_int(hb, p, 3, idx) != 1 { return false; }
+            let abs_idx = base + idx;
+            if abs_idx < 0 || abs_idx >= ric { return false; }
+            var dnlen: i64 = 0; var dvlen: i64 = 0;
+            if !qp_get_dyn_fixed(h3_conns.items[h].qpack, abs_idx, h3f_dname[..], dnlen, h3f_dval[..], dvlen, false) {
+                return false;
+            }
+            var vlen: i64 = 0;
+            if !h3f_dec_str(hb, p, 0x80, 7, h3f_huff[..], vlen, vmax) { return false; }
+            if !h3f_apply_hdr(h3f_dname[..dnlen], h3f_huff[..vlen], true, lsize, hsum, reg_hdrs,
+                              got_method, got_scheme, got_path, got_host, got_ua, got_ref, seen_reg, got_ae, ae_br, ae_gz) {
+                return false;
+            }
         }
+        if hsum > hlimit || reg_hdrs > max_hdrs { return false; }
     }
-
-    var blen: i64 = 0;
-    var alog_file: i32 = -1;
-    var fr_slot: i64 = -1;
-    var want_fc = false;
-    if is_dyn {
-        let Ld .= hc_locs[dyn_loc];
-        blen = hm_fd_body.len;
-        alog_file = if Ld.alog_off { -1 } else { hc_alogs[Ld.alog_start].file as! i32 };
-        if q_stream_room(qi, qsi) < 512 + blen { return false; }
-    } else {
-        fr_slot = slot & 255;
-        let m .= pf_fr_meta[fr_slot];
-        if !m.h3_allowed || !m.h3_ok { return false; }
-        if m.ka_timeout == 0 || qc0.requests + 1 >= m.ka_requests || (m.ka_time > 0 && ht_mono - qc0.start_ms >= m.ka_time) {
-            return false;
-        }
-        if !pf_fr_validate_h3_ent(fr_slot) { return false; }
-        blen = m.body_len;
-        alog_file = m.alog_file;
-        let qst0 .= q_streams.items[qsi];
-        want_fc = m.kind == 2 && blen > 1536 && m.fc_ent >= 0 && m.fc_ent < fc_ents.len && fc_ents[m.fc_ent].live
-            && qst0.tx_end == 0 && qst0.tx_base == 0 && qst0.fc_ent == -1 && !qst0.tx_reset && !qc0.closing;
-        if !want_fc && q_stream_room(qi, qsi) < 512 + blen { return false; }
+    if !got_method || !got_scheme || !got_path || !got_host { return false; }
+    let slot = pf_fr_lookup_enc(qc0.addr, qc0.ssl_srv, ae_br, ae_gz, h3f_host[..], h3f_uri[..]);
+    if slot < 0 { return false; }
+    let fr_slot = slot & 255;
+    let m .= pf_fr_meta[fr_slot];
+    if reg_hdrs > m.max_headers || !m.h3_allowed || !m.h3_ok { return false; }
+    if m.ka_timeout == 0 || qc0.requests + 1 >= m.ka_requests || (m.ka_time > 0 && ht_mono - qc0.start_ms >= m.ka_time) {
+        return false;
     }
+    if !pf_fr_validate_h3_ent(fr_slot) { return false; }
+    let blen = m.body_len;
+    let alog_file = m.alog_file;
+    let qst0 .= q_streams.items[qsi];
+    let want_fc = m.kind == 2 && blen > 1536 && m.fc_ent >= 0 && m.fc_ent < fc_ents.len && fc_ents[m.fc_ent].live
+        && qst0.tx_end == 0 && qst0.tx_base == 0 && qst0.fc_ent == -1 && !qst0.tx_reset && !qc0.closing;
+    if !want_fc && q_stream_room(qi, qsi) < 512 + blen { return false; }
 
     // ---- Point of no return: encode QPACK response headers via QpEnc and write H3 HEADERS + DATA with FIN ----
-    if is_dyn {
-        h3_qenc_emit_dyn(h, hc_locs[dyn_loc].server_tokens, hm_fd_ct[..], blen, sid, h3_hb);
-    } else {
-        h3_qenc_emit_fr(h, fr_slot, sid, h3_hb);
-    }
+    h3_qenc_emit_fr(h, fr_slot, sid, h3_hb);
     let qplen = h3_hb.len;
     var wp: i64 = 0;
     wp = q_vi_put(h3f_tx[..], wp, H3_F_HEADERS);
@@ -1876,29 +1639,19 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
         if want_fc && wp <= 320 {
             let _ = q_stream_write_fc(qi, qsi, h3f_tx[..wp], pf_fr_meta[fr_slot].fc_ent, true);
         } else if wp + blen <= 2048 {
-            if is_dyn {
-                pf_copy(h3f_tx[wp..wp + blen], hm_fd_body[..blen]);
+            if m.kind == 1 {
+                pf_copy(h3f_tx[wp..wp + blen], hc_text[m.body_off..m.body_off + blen]);
             } else {
-                let m .= pf_fr_meta[fr_slot];
-                if m.kind == 1 {
-                    pf_copy(h3f_tx[wp..wp + blen], hc_text[m.body_off..m.body_off + blen]);
-                } else {
-                    let fe .= fc_ents[m.fc_ent];
-                    pf_copy(h3f_tx[wp..wp + blen], fc_data.items[fe.off..fe.off + blen]);
-                }
+                let fe .= fc_ents[m.fc_ent];
+                pf_copy(h3f_tx[wp..wp + blen], fc_data.items[fe.off..fe.off + blen]);
             }
             let _ = q_stream_write(qi, qsi, h3f_tx[..wp + blen], true);
         } else {
-            if is_dyn {
-                let _ = q_stream_write2(qi, qsi, h3f_tx[..wp], hm_fd_body[..blen], true);
+            if m.kind == 1 {
+                let _ = q_stream_write2(qi, qsi, h3f_tx[..wp], hc_text[m.body_off..m.body_off + blen], true);
             } else {
-                let m .= pf_fr_meta[fr_slot];
-                if m.kind == 1 {
-                    let _ = q_stream_write2(qi, qsi, h3f_tx[..wp], hc_text[m.body_off..m.body_off + blen], true);
-                } else {
-                    let fe .= fc_ents[m.fc_ent];
-                    let _ = q_stream_write2(qi, qsi, h3f_tx[..wp], fc_data.items[fe.off..fe.off + blen], true);
-                }
+                let fe .= fc_ents[m.fc_ent];
+                let _ = q_stream_write2(qi, qsi, h3f_tx[..wp], fc_data.items[fe.off..fe.off + blen], true);
             }
         }
     }
@@ -1909,11 +1662,7 @@ fn h3_fast_bidi_buf(qi: i64, h: i64, qsi: i64, sid: u64, buf: const u8[:], is_in
     if (sid as! i64) > h3_conns.items[h].last_bidi_id { h3_conns.items[h].last_bidi_id = sid as! i64; }
     if st_on { st_add(16, 1); }
     if alog_file >= 0 {
-        if is_dyn && h3f_prev_h == h && h3f_prev_dyn {
-            hl_access_fast_peer(qc.pfam, qc.peer, qc.peer6, alog_file, h3f_prev_uri[..], blen, h3f_prev_ref[..], h3f_prev_ua[..], " HTTP/3.0\" 200 ");
-        } else {
-            hl_access_fast_peer(qc.pfam, qc.peer, qc.peer6, alog_file, h3f_uri[..], blen, h3f_ref[..], h3f_ua[..], " HTTP/3.0\" 200 ");
-        }
+        hl_access_fast_peer(qc.pfam, qc.peer, qc.peer6, alog_file, h3f_uri[..], blen, h3f_ref[..], h3f_ua[..], " HTTP/3.0\" 200 ");
     }
     if !is_inline {
         q_stream_close(qi, qsi);

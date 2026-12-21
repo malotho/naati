@@ -64,8 +64,7 @@ struct Conn {
     // TLS (http/htls.goose): the connection, the server configuration it started with (session cache, tickets), the
     // server chosen by SNI (-1 none) and the regex name that chose it
     ssl: u64 = 0, ssl_t0: i64 = -1, ssl_tc: i64 = -1, ssl_srv: i64 = -1, ssl_re: u64 = 0,   // ssl_tc: the configuration of the context in use
-    t13: i32 = -1,                                           // fast TLS 1.3 record layer slot (tls/tio.goose), -1 OpenSSL
-    tls_on: bool = false,                                    // true whenever this connection (or H2/H3 stream) runs over TLS (even after c.ssl is freed post-T13 handoff)
+    tls_on: bool = false,                                    // true whenever this connection (or H2/H3 stream) runs over TLS
     ssl_hs: bool = false, ssl_plain: bool = false, ssl_rejected: bool = false, ssl_quiet: bool = false,
     ssl_ocspw: bool = false,                                 // the handshake is done, the client certificate check (ssl_ocsp) runs
     h2: i64 = -1,                                            // HTTP/2 connection record (h2_conns), -1 none
@@ -78,7 +77,6 @@ struct Conn {
 
 var hn_conns = slot_pool<Conn> {};
 var hn_reqs = slot_pool<Req> {};
-var ht_ssl_dropped: i64 = 0;
 // Connection generations live beside the pool: alloc_index overwrites the slot (gen included), so the next
 // connection in a slot (a client connection or an HTTP/2 stream) takes its generation from here, and a late event
 // or timer of the previous one, whose token carries the old generation, is dropped.
@@ -353,29 +351,24 @@ fn oh_clean(r: Req&) {
 // ---- client I/O: plain or TLS records ----
 var cn_fbuf: u8[>..] = [];
 fn cn_read(c: Conn&, buf: u8[:]) -> i64 {
-    if c.t13 >= 0 { return tl_fast_read(c.t13, buf); }
     if c.ssl != 0 { return tl_read(c.ssl, buf); }
     if c.ur_id >= 0 { return ur_conn_read(c.ur_id, buf); }
     return io_read(c.fd, buf);
 }
 fn cn_write(c: Conn&, a: const u8[:]) -> i64 {
-    if c.t13 >= 0 { return tl_fast_write(c.t13, a); }
     if c.ssl != 0 { return tl_write(c.ssl, a); }
     if c.ur_id >= 0 { return ur_conn_write(c.ur_id, a, false); }
     return io_write(c.fd, a);
 }
 fn cn_writev3(c: Conn&, a: const u8[:], b: const u8[:], d: const u8[:]) -> i64 {
-    if c.t13 >= 0 { return tl_fast_write3(c.t13, a, b, d); }
     if c.ssl != 0 { return tl_write3(c.ssl, a, b, d); }
     if c.ur_id >= 0 { return ur_conn_write3(c.ur_id, a, b, d); }
     return hio_writev3(c.fd, a, b, d);
 }
 fn cn_tls_shutdown(c: Conn&, quiet: i32) {
-    if c.t13 >= 0 { tl_fast_shutdown(c.t13, quiet); return; }
     if c.ssl != 0 { tls_shutdown(c.ssl, quiet); }
 }
 fn cn_has_pending(c: Conn&) -> bool {
-    if c.t13 >= 0 { return tl_fast_pending(c.t13); }
     return c.ur_id >= 0 && ur_conn_has_rx(c.ur_id);
 }
 // sendfile, or for TLS a file piece read into a buffer and written as records (ngx_ssl_send_chain without kTLS)
@@ -388,13 +381,6 @@ fn cn_sendfile(c: Conn&, ffd: i32, pos: i64, count: i64) -> i64 {
             return n;
         }
         return hio_sendfile(c.fd, ffd, pos, count);
-    }
-    if c.t13 >= 0 {
-        zero_grow(cn_fbuf, 65536);
-        let want = if count < cn_fbuf.len { count } else { cn_fbuf.len };
-        let n = hio_pread(ffd, cn_fbuf[..want], pos);
-        if n <= 0 { return n; }
-        return tl_fast_write(c.t13, cn_fbuf[..n]);
     }
     if c.ktls {
         let k = tl_sendfile(c.ssl, ffd, pos, count);

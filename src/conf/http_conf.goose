@@ -511,11 +511,9 @@ struct HLoc {
     fast_hdr: bool = false,                       // no expires, add_header/trailer, userid, gunzip, addition, sub, charset, ssi, gzip
     fast_ret: bool = false,                       // rw_start is a single constant 200 literal return
     fast_cacheable: bool = false,                 // eligible for zero-alloc H1/H2 response memoization (hfast.goose)
-    fast_dyn: bool = false,                       // eligible for zero-alloc fast-sync dynamic handler hook (hm_fast_dyn)
     fast_ret_body: HStr = HStr {},
     fast_ret_h1: HStr = HStr {},                  // "\r\nContent-Type: <default_type>\r\nContent-Length: <len>\r\n"
 }
-var hc_has_fast_dyn: bool = false;
 let HH_EMPTY_GIF = 1;
 let HH_PROXY = 2;
 let HH_FLV = 3;
@@ -559,7 +557,7 @@ var hc_listens: HListen[>..<] = [];
 // One entry per distinct address:port; names is the range of that address's virtual names in hc_anames.
 struct HAddr { addr: u32, port: i64, def_srv: i64, sock: i64, an_start: i64, an_n: i64, has_regex: bool, backlog: i64,
                pp: bool = false, ssl: bool = false, h2: bool = false, quic: bool = false, reuseport: bool = false, sndbuf: i64 = -1, rcvbuf: i64 = -1,
-               ssl_can_drop: bool = false, bind: bool = false, v6only: bool = true, v6only_set: bool = false }    // pp: "listen ... proxy_protocol", ssl: "listen ... ssl"; h2: "listen ... http2"; quic: "listen ... quic"
+               bind: bool = false, v6only: bool = true, v6only_set: bool = false }    // pp: "listen ... proxy_protocol", ssl: "listen ... ssl"; h2: "listen ... http2"; quic: "listen ... quic"
 var hc_addrs: HAddr[>..<] = [];
 var hc_anames: HName[>..<] = [];
 // mail: MListen index of a mail{} listener; stream: SListen index of a stream{} listener (udp: a datagram socket)
@@ -585,10 +583,9 @@ var hc_prefix: u8[..4096] = [];
 var hc_hostname: u8[..256] = [];
 var hc_pid_path: u8[..4096] = [];
 var hc_has_sent_http: bool = false;
-var hc_has_ssl_vars: bool = false;
 
 fn hc_reset() {
-    hc_var_ns = 0; hc_uv_base = 0; hc_has_sent_http = false; hc_has_ssl_vars = false;
+    hc_var_ns = 0; hc_uv_base = 0; hc_has_sent_http = false;
     hc_text.clear(); hc_ops.clear(); hc_cvals.clear(); hc_err.clear(); hc_warns.clear();
     hc_errpages.clear(); hc_addhdrs.clear(); hc_alogs.clear(); hc_types.clear();
     hc_locs.clear(); hc_srvs.clear(); hc_names.clear(); hc_listens.clear(); hc_addrs.clear(); hc_anames.clear();
