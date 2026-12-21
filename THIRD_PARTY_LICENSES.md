@@ -27,7 +27,17 @@
 ### zlib (`libz`)
 - **Upstream:** https://zlib.net/
 - **License:** zlib License
-- **Usage:** Dynamically linked for HTTP `gzip` and `gunzip` filters.
+- **Usage:** Default streaming compression library dynamically linked for HTTP `gzip` and `gunzip` filters.
+
+### zlib-ng (`libz`, optional `ZLIB_BACKEND=zlib-ng`)
+- **Upstream:** https://github.com/zlib-ng/zlib-ng
+- **License:** zlib License
+- **Usage:** Optional statically linked SIMD-accelerated zlib-compatible library for streaming HTTP `gzip` and `gunzip` filters.
+
+### libdeflate (`libdeflate`, optional `USE_LIBDEFLATE=1`)
+- **Upstream:** https://github.com/ebiggers/libdeflate
+- **License:** MIT License
+- **Usage:** Optional statically or dynamically linked whole-buffer gzip compressor for single-buffer HTTP `gzip` responses and `access_log ... gzip` flushes.
 
 ### libcrypt / libxcrypt (`libcrypt`)
 - **Upstream:** https://github.com/besser82/libxcrypt

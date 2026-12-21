@@ -5,6 +5,9 @@
 /* gz.h: thin zlib bindings for the gzip/gunzip body filters. One z_stream per slot; deflate/inflate state
    stays in C, all policy (headers, trailers, flush choice, window sizes) is in Goose. */
 #include <zlib.h>
+#ifdef GS_USE_LIBDEFLATE
+#include <libdeflate.h>
+#endif
 
 #define GS_GZ_MAX 65536
 #define GS_GZ_POOL_MAX 16
@@ -21,6 +24,34 @@ static gs_gz_slot *gs_gz;
 static int gs_gz_n;
 static gs_gz_slot gs_gz_pool[GS_GZ_POOL_MAX];
 static int gs_gz_pool_n;
+#ifdef GS_USE_LIBDEFLATE
+static struct libdeflate_compressor *gs_ld[10];
+#endif
+
+/* One-shot gzip compression bound / compress via libdeflate (returns -1 when unavailable). */
+gs_i64 gz_compress_bound(gs_i64 n) {
+#ifdef GS_USE_LIBDEFLATE
+    if (n < 0 || n > 0x7fffffff) return -1;
+    return (gs_i64)libdeflate_gzip_compress_bound(NULL, (size_t)n);
+#else
+    (void)n;
+    return -1;
+#endif
+}
+gs_i64 gz_compress_once(gs_i32 level, sl_u8 in, sl_u8 out) {
+#ifdef GS_USE_LIBDEFLATE
+    if (level < 1 || level > 9 || in.len < 0 || in.len > 0x7fffffff || out.len <= 0) return -1;
+    if (!gs_ld[level]) {
+        gs_ld[level] = libdeflate_alloc_compressor(level);
+        if (!gs_ld[level]) return -1;
+    }
+    size_t n = libdeflate_gzip_compress(gs_ld[level], in.data, (size_t)in.len, out.data, (size_t)out.len);
+    return n > 0 ? (gs_i64)n : -1;
+#else
+    (void)level; (void)in; (void)out;
+    return -1;
+#endif
+}
 
 /* deflateInit2 (or deflateReset from per-worker idle pool matching exact level/wbits/memlevel) for raw deflate: slot or -1. */
 gs_i32 gz_open(gs_i32 level, gs_i32 wbits, gs_i32 memlevel) {
@@ -104,7 +135,7 @@ gs_i32 gz_close(gs_i32 s) {
     }
     return 0;
 }
-/* Releases all idle pooled deflate z_streams back to the OS on worker idle. */
+/* Releases all idle pooled deflate z_streams and libdeflate compressors back to the OS on worker idle. */
 void gz_trim(void) {
     while (gs_gz_pool_n > 0) {
         gs_gz_pool_n--;
@@ -112,6 +143,14 @@ void gz_trim(void) {
         free(gs_gz_pool[gs_gz_pool_n].z);
         gs_gz_pool[gs_gz_pool_n].z = NULL;
     }
+#ifdef GS_USE_LIBDEFLATE
+    for (int k = 1; k <= 9; k++) {
+        if (gs_ld[k]) {
+            libdeflate_free_compressor(gs_ld[k]);
+            gs_ld[k] = NULL;
+        }
+    }
+#endif
 }
 gs_u32 gz_crc32(gs_u32 crc, sl_u8 in) {
     unsigned char *p = in.data;

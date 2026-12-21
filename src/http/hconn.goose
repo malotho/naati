@@ -965,7 +965,7 @@ fn hn_bf_start(c: Conn&, r: Req&) {
         return;
     }
     if ho_kind == 1 {
-        bf_body(r, body, false, bf_tmp);
+        if body.len > 0 { bf_body(r, body, false, bf_tmp); }
         bf_body(r, fc_data.items[fc_ents[ho_ent].off + ho_off..fc_ents[ho_ent].off + ho_off + ho_len], true, bf_tmp);
         ho_buf.append(bf_tmp);
         ho_kind = 0;

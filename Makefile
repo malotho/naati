@@ -10,12 +10,18 @@ CFLAGS_HARD = -O2 $(SEC_FLAGS) -Wno-unused-function -Wno-unused-variable
 LIBS       ?= -lm -pthread
 RUNTIME_C   = build/runtime/goose_runtime.c
 
-.PHONY: goose runtime clean awslc
+.PHONY: goose runtime clean awslc zlib-ng libdeflate
 goose:
 	tools/build-goose.sh
 
 awslc:
 	tools/build-awslc.sh
+
+zlib-ng:
+	tools/build-zlib-ng.sh
+
+libdeflate:
+	tools/build-libdeflate.sh
 
 $(RUNTIME_C): $(GOOSE)
 	mkdir -p build/runtime
@@ -47,6 +53,10 @@ NGINX_COMPAT          ?= 0
 STACK                 ?= 256M
 TLS_BACKEND           ?= openssl
 AWSLC_DIR             ?= build/deps/awslc
+ZLIB_BACKEND          ?= zlib
+ZLIB_NG_DIR           ?= build/deps/zlib-ng
+USE_LIBDEFLATE        ?= 0
+LIBDEFLATE_DIR        ?= build/deps/libdeflate
 ifeq ($(TLS_BACKEND),awslc)
 TLS_CFLAGS            := -I$(AWSLC_DIR)/include
 TLS_LIBS              := $(AWSLC_DIR)/lib/libssl.a $(AWSLC_DIR)/lib/libcrypto.a
@@ -54,8 +64,27 @@ else
 TLS_CFLAGS            :=
 TLS_LIBS              := -lssl -lcrypto
 endif
-DEP_CFLAGS             = $(TLS_CFLAGS)
-NLIBS                  = -lpcre2-8 $(TLS_LIBS) -lz -lcrypt
+ifeq ($(ZLIB_BACKEND),zlib-ng)
+ZLIB_CFLAGS           := -I$(ZLIB_NG_DIR)/include
+ZLIB_LIBS             := $(ZLIB_NG_DIR)/lib/libz.a
+else
+ZLIB_CFLAGS           :=
+ZLIB_LIBS             := -lz
+endif
+ifeq ($(USE_LIBDEFLATE),1)
+ifneq ($(wildcard $(LIBDEFLATE_DIR)/lib/libdeflate.a),)
+DEFLATE_CFLAGS        := -DGS_USE_LIBDEFLATE=1 -I$(LIBDEFLATE_DIR)/include
+DEFLATE_LIBS          := $(LIBDEFLATE_DIR)/lib/libdeflate.a
+else
+DEFLATE_CFLAGS        := -DGS_USE_LIBDEFLATE=1
+DEFLATE_LIBS          := -ldeflate
+endif
+else
+DEFLATE_CFLAGS        :=
+DEFLATE_LIBS          :=
+endif
+DEP_CFLAGS             = $(TLS_CFLAGS) $(ZLIB_CFLAGS) $(DEFLATE_CFLAGS)
+NLIBS                  = -lpcre2-8 $(TLS_LIBS) $(ZLIB_LIBS) $(DEFLATE_LIBS) -lcrypt
 # Compiler identity as NGINX's auto/cc/name computes it (shown by -V).
 NGX_COMPILER := gcc $(shell $(CC) -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")
 SRC        := $(shell find src -name '*.goose') native/native.h native/io.h native/re.h native/proc.h native/tls.h native/shm.h native/http.h native/rewrite.h native/mods.h native/upstream.h native/gz.h native/stream.h native/cache.h native/uring.h
