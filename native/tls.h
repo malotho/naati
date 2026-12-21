@@ -367,7 +367,7 @@ gs_u64 tls_ctx_new(gs_i64 protocols, gs_i32 server) {
     SSL_CTX_set_min_proto_version(x, 0);
     SSL_CTX_set_max_proto_version(x, TLS1_3_VERSION);
     SSL_CTX_set_options(x, SSL_OP_NO_COMPRESSION | GS_OP_COMPRESS | SSL_OP_NO_ANTI_REPLAY | GS_OP_NO_CLIENT_RENEG | SSL_OP_IGNORE_UNEXPECTED_EOF);
-    SSL_CTX_set_mode(x, SSL_MODE_RELEASE_BUFFERS | SSL_MODE_NO_AUTO_CHAIN | SSL_MODE_ENABLE_PARTIAL_WRITE
+    SSL_CTX_set_mode(x, SSL_MODE_NO_AUTO_CHAIN | SSL_MODE_ENABLE_PARTIAL_WRITE
                         | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
     SSL_CTX_set_read_ahead(x, 1);
     SSL_CTX_set_info_callback(x, gs_info_cb);
@@ -899,6 +899,13 @@ gs_i32 tls_shutdown(gs_u64 c, gs_i32 quiet) {
     return e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE ? 0 : 1;
 }
 gs_i32 tls_pending(gs_u64 c) { return SSL_pending(GS_SSL(c)); }
+gs_i32 tls_has_pending(gs_u64 c) { return c && SSL_has_pending(GS_SSL(c)) ? 1 : 0; }
+gs_i32 tls_free_buffers(gs_u64 c) {
+    if (!c) return 0;
+    SSL *s = GS_SSL(c);
+    if (SSL_in_init(s) || SSL_has_pending(s)) return 0;
+    return SSL_free_buffers(s) == 1 ? 1 : 0;
+}
 gs_i32 tls_in_init(gs_u64 c) { return SSL_in_init(GS_SSL(c)); }
 
 /* ---- connection facts ($ssl_* variables) ---- */

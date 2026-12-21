@@ -93,6 +93,20 @@ fn tl_free(ssl: u64) {
     tls_free(ssl);
 }
 
+// Returns true when tio holds a buffered retry record for ssl.
+fn tl_has_pending_write(ssl: u64) -> bool {
+    if ssl == 0 || tl_nw == 0 { return false; }
+    let k = tl_wfind(ssl);
+    return k >= 0 && tl_w[k].plen > 0;
+}
+
+// Safely sheds idle OpenSSL read/write buffers under high concurrency when no retry record or unread bytes exist.
+fn tl_shed_buffers(ssl: u64) {
+    if ssl == 0 { return; }
+    if tl_nw > 0 && tl_wfind(ssl) >= 0 { return; }
+    let _ = tls_free_buffers(ssl);
+}
+
 fn tl_read(ssl: u64, buf: u8[:]) -> i64 {
     var got: i64 = 0;
     while got < buf.len {

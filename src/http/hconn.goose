@@ -1181,6 +1181,9 @@ fn hn_set_keepalive(idx: i64) {
     c.st = CS_KEEPALIVE;
     st_class(c, 3);
     hn_timer(c, idx, ka_to);
+    if hn_live >= 512 && c.ssl != 0 && !c.rready && !cn_has_pending(c) && c.held == 0 && c.ob_pos == c.ob_len {
+        tl_shed_buffers(c.ssl);
+    }
     if c.ur_id >= 0 && cn_has_pending(c) { c.rready = true; ur_wake_push(idx, c.gen); }
 }
 
@@ -1743,13 +1746,202 @@ fn hn_fast_h1_plain(idx: i64) -> i64 {
     return 2;
 }
 
+// Spills the unsent tail [sent..hdr.len + body.len] of a TLS fast-path response into c.ob for CS_HFLUSH draining.
+fn hn_tls_spill_tail(c: Conn&, hdr: const u8[:], body: const u8[:], sent: i64) {
+    let total = hdr.len + body.len;
+    let rem = total - sent;
+    if rem <= 0 { return; }
+    hn_grow(c.ob_off, c.ob_cap, rem);
+    var dst: i64 = 0;
+    if sent < hdr.len {
+        let take = hdr.len - sent;
+        pf_copy(hn_mem.items[c.ob_off..c.ob_off + take], hdr[sent..]);
+        dst = take;
+    }
+    if dst < rem {
+        let bo = if sent > hdr.len { sent - hdr.len } else { 0 };
+        pf_copy(hn_mem.items[c.ob_off + dst..c.ob_off + rem], body[bo..]);
+    }
+    c.ob_pos = 0;
+    c.ob_len = rem;
+    c.held = rem;
+}
+
+// Zero-alloc HTTP/1.1 keepalive & pipelined static/return fast path over standard OpenSSL 3 + Linux kTLS.
+// Reads into L1-hot per-worker hn_drain_buf when c.ib is not allocated yet, parses every request individually,
+// and writes each response through tl_write3 (OpenSSL/kTLS). Partial writes under backpressure spill cleanly
+// into c.ob and drain via CS_HFLUSH without dropping bytes or breaking tl_retry.
+// Return codes: 1 served & drained, 2 served with remaining input, 3 closed, 4 TLS read into c.ib but missed.
+fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
+    var c .= hn_conns.items[idx];
+    if tl_has_pending_write(c.ssl) { return 0; }
+    let chb = hc_srvs[hc_addrs[c.addr].def_srv].chb_size;
+    let use_scratch = c.ib_cap == 0 && chb > 0 && chb <= 4096;
+    if !use_scratch && c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, chb); }
+    let rcap = if use_scratch { chb } else { c.ib_cap };
+    let n = if use_scratch {
+        tl_read(c.ssl, hn_drain_buf[..rcap])
+    } else {
+        tl_read(c.ssl, hn_mem.items[c.ib_off..c.ib_off + rcap])
+    };
+    if n < 0 && -n == E_AGAIN { c.rready = false; return 1; }
+    if n == 0 {
+        if !was_ka { hl_conn_error(c, 7, -1, "client closed connection", ACT_WAIT); }
+        hn_close(idx);
+        return 3;
+    }
+    if n < 0 {
+        if !(was_ka && -n == 104) { hl_conn_error(c, 7, -n, "recv() failed", if !was_ka { ACT_WAIT } else { ACT_KEEPALIVE }); }
+        hn_close(idx);
+        return 3;
+    }
+    if n < rcap && !cn_has_pending(c) { c.rready = false; }
+    let ib_base = c.ib_off;
+    if !use_scratch { c.ib_len = n; }
+    var pos: i64 = 0;
+    var served: i64 = 0;
+    var last_ka_to: i64 = 75000;
+    var tx_err = false;
+    var tx_partial = false;
+    let elapsed = ht_mono - c.start_ms;
+    while pos < n {
+        var uri_s: i64 = 0; var uri_e: i64 = 0;
+        var host_s: i64 = 0; var host_e: i64 = 0;
+        var ua_s: i64 = -1; var ua_e: i64 = -1;
+        var ref_s: i64 = -1; var ref_e: i64 = -1;
+        var hdr_cnt: i64 = 0;
+        var ae_br = false;
+        var ae_gz = false;
+        var want_close = false;
+        var next_pos: i64 = 0;
+        let ib = if use_scratch { hn_drain_buf[..n] } else { hn_mem.items[ib_base..ib_base + n] };
+        var slot: i64 = -1;
+        if pf_fr_count > 0 && ib[pos] == 'G'
+            && pf_scan_h1_get(ib, pos, uri_s, uri_e, host_s, host_e, ua_s, ua_e, ref_s, ref_e, hdr_cnt, ae_br, ae_gz, want_close, next_pos) != 0
+            && !want_close {
+            slot = pf_fr_lookup_enc(c.addr, c.ssl_srv, ae_br, ae_gz, ib[host_s..host_e], ib[uri_s..uri_e]);
+        }
+        if slot < 0 { break; }
+        let s = slot & 255;
+        let m .= pf_fr_meta[s];
+        let rlen = next_pos - pos;
+        if rlen > m.chb_size || hdr_cnt > m.max_headers || m.ka_timeout == 0 { break; }
+        if ua_s >= 0 && (m.ka_disable & 4) != 0 && pf_ua_bad_ka(ib[ua_s..ua_e], 4) { break; }
+        let ka_rem = m.ka_requests - 1 - (c.requests + served);
+        if ka_rem <= 0 || elapsed > m.ka_time { break; }
+        if !pf_fr_validate_h1_ent(s) { break; }
+        let h1 .= pf_fr_h1[s];
+        let hw = h1.wire.len;
+        let wlen = if m.h1_has_body { hw } else { hw + m.body_len };
+        if wlen > 264192 { break; }
+        let body = if m.h1_has_body || m.body_len == 0 {
+            h1.wire[..0]
+        } else if m.kind == 1 {
+            hc_text[m.body_off..m.body_off + m.body_len]
+        } else {
+            let fe .= fc_ents[m.fc_ent];
+            fc_data.items[fe.off..fe.off + m.body_len]
+        };
+        let w = tl_write3(c.ssl, h1.wire[..], body, h1.wire[..0]);
+        if w < 0 {
+            if -w == E_AGAIN {
+                if tl_has_pending_write(c.ssl) {
+                    hn_tls_spill_tail(c, h1.wire[..], body, 0);
+                    if m.alog_file >= 0 {
+                        let rs = if ref_s >= 0 { ib[ref_s..ref_e] } else { ib[0..0] };
+                        let us = if ua_s >= 0 { ib[ua_s..ua_e] } else { ib[0..0] };
+                        hl_access_fast(c, m.alog_file, ib[uri_s..uri_e], m.body_len, rs, us, " HTTP/1.1\" 200 ");
+                    }
+                    pos = next_pos;
+                    served++;
+                    last_ka_to = m.ka_timeout;
+                    tx_partial = true;
+                }
+                break;
+            }
+            tx_err = true;
+            break;
+        }
+        if m.alog_file >= 0 {
+            let rs = if ref_s >= 0 { ib[ref_s..ref_e] } else { ib[0..0] };
+            let us = if ua_s >= 0 { ib[ua_s..ua_e] } else { ib[0..0] };
+            hl_access_fast(c, m.alog_file, ib[uri_s..uri_e], m.body_len, rs, us, " HTTP/1.1\" 200 ");
+        }
+        pos = next_pos;
+        served++;
+        last_ka_to = m.ka_timeout;
+        if w < wlen {
+            hn_tls_spill_tail(c, h1.wire[..], body, w);
+            tx_partial = true;
+            break;
+        }
+    }
+    if served == 0 {
+        if tx_err { c.err = true; hn_close(idx); return 3; }
+        if use_scratch {
+            hn_grow(c.ib_off, c.ib_cap, chb);
+            pf_copy(hn_mem.items[c.ib_off..c.ib_off + n], hn_drain_buf[..n]);
+            c.ib_len = n;
+        }
+        return 4;
+    }
+    c.requests += served;
+    if st_on { st_add(16, served); }
+    if !c.nodelay { pf_nodelay(c); }
+    if tx_err {
+        c.err = true;
+        hn_close(idx);
+        return 3;
+    }
+    if tx_partial {
+        let left = n - pos;
+        if left > 0 {
+            if use_scratch {
+                hn_grow(c.ib_off, c.ib_cap, chb);
+                pf_copy(hn_mem.items[c.ib_off..c.ib_off + left], hn_drain_buf[pos..n]);
+            } else {
+                hn_mem.items[ib_base..ib_base + left].move_from(hn_mem.items[ib_base + pos..ib_base + n]);
+            }
+        }
+        c.ib_len = left;
+        c.in_pos = 0;
+        c.held_after = 3;
+        pf_enter_hflush(idx);
+        return 1;
+    }
+    if pos == n {
+        c.ib_len = 0;
+        c.in_pos = 0;
+        c.st = CS_KEEPALIVE;
+        if st_on && c.sclass != 3 { st_class(c, 3); }
+        let when = ht_mono + last_ka_to;
+        c.deadline = when;
+        if c.tq == 0 || when < c.tq { hn_timer(c, idx, last_ka_to); }
+        if c.rready || cn_has_pending(c) { c.rready = true; return 2; }
+        if hn_live >= 512 && c.ssl != 0 { tl_shed_buffers(c.ssl); }
+        return 1;
+    }
+    let left = n - pos;
+    if use_scratch {
+        hn_grow(c.ib_off, c.ib_cap, chb);
+        pf_copy(hn_mem.items[c.ib_off..c.ib_off + left], hn_drain_buf[pos..n]);
+    } else {
+        hn_mem.items[ib_base..ib_base + left].move_from(hn_mem.items[ib_base + pos..ib_base + n]);
+    }
+    c.ib_len = left;
+    c.in_pos = 0;
+    c.deadline = 0;
+    hn_new_request(idx, true);
+    return 2;
+}
+
 fn hn_drive(idx: i64) {
     loop {
         var c .= hn_conns.items[idx];
         let st = c.st;
         if st == CS_FREE { return; }
         if c.held > 0 && (st == CS_UP || st == CS_SUBWAIT || st == CS_DELAY) { pf_flush_held(c); }
-        if st == CS_HFLUSH { pf_hflush_event(idx); return; }
+        if st == CS_HFLUSH { if pf_hflush_event(idx) { continue; } return; }
         if st == CS_UP { up_drive(idx); return; }
         if st == CS_H2 { h2_event(idx); return; }
         if st == CS_H2HDR || st == CS_H3HDR || st == CS_H2BODY { return; }
@@ -1806,6 +1998,15 @@ fn hn_drive(idx: i64) {
                     let frc = hn_fast_h1_plain(idx);
                     if frc == 1 || frc == 3 { return; }
                     if frc == 2 { continue; }
+                } else if c.tls_on && c.ssl_re == 0 && c.ssl != 0 {
+                    let frc = hn_fast_h1_tls(idx, st == CS_KEEPALIVE);
+                    if frc == 1 || frc == 3 { return; }
+                    if frc == 2 { continue; }
+                    if frc == 4 {
+                        if st == CS_KEEPALIVE { hn_untimer(c); }
+                        hn_new_request(idx, false);
+                        continue;
+                    }
                 }
             }
             if c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, hc_srvs[hc_addrs[c.addr].def_srv].chb_size); }
@@ -2628,13 +2829,27 @@ fn pf_enter_hflush(idx: i64) {
     hn_timer(c, idx, hc_locs[hloc].send_timeout);
 }
 
-fn pf_hflush_event(idx: i64) {
+fn pf_hflush_event(idx: i64) -> bool {
     var c .= hn_conns.items[idx];
     let rc = pf_flush_held(c);
-    if rc == 0 { return; }
+    if rc == 0 { return false; }
     hn_untimer(c);
-    if rc < 0 { c.err = true; c.held = 0; hn_close(idx); return; }
-    if c.held_after == 1 { c.held_after = 0; hn_set_lingering(idx); return; }
+    if rc < 0 { c.err = true; c.held = 0; hn_close(idx); return false; }
+    if c.held_after == 3 {
+        c.held_after = 0;
+        if c.ib_len > 0 { hn_new_request(idx, true); return true; }
+        let def = if c.ssl_srv >= 0 { c.ssl_srv } else { hc_addrs[c.addr].def_srv };
+        let kto = hc_locs[hc_srvs[def].loc].ka_timeout;
+        if hn_exiting || kto == 0 { hn_close(idx); return false; }
+        c.st = CS_KEEPALIVE;
+        if st_on { st_class(c, 3); }
+        hn_timer(c, idx, kto);
+        if c.rready || cn_has_pending(c) { c.rready = true; return true; }
+        if hn_live >= 512 && c.ssl != 0 { tl_shed_buffers(c.ssl); }
+        return false;
+    }
+    if c.held_after == 1 { c.held_after = 0; hn_set_lingering(idx); return false; }
     if c.held_after == 2 { c.timedout = true; }
     hn_close(idx);
+    return false;
 }

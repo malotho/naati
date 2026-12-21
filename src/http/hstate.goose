@@ -369,6 +369,7 @@ fn cn_tls_shutdown(c: Conn&, quiet: i32) {
     if c.ssl != 0 { tls_shutdown(c.ssl, quiet); }
 }
 fn cn_has_pending(c: Conn&) -> bool {
+    if c.ssl != 0 && tls_has_pending(c.ssl) != 0 { return true; }
     return c.ur_id >= 0 && ur_conn_has_rx(c.ur_id);
 }
 // sendfile, or for TLS a file piece read into a buffer and written as records (ngx_ssl_send_chain without kTLS)

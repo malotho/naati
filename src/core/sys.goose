@@ -116,6 +116,8 @@ extern fn tls_ktls_send(c: u64) -> i32;
 extern fn tls_sendfile(c: u64, fd: i32, off: i64, n: i64) -> i64;
 extern fn tls_shutdown(c: u64, quiet: i32) -> i32;
 extern fn tls_pending(c: u64) -> i32;
+extern fn tls_has_pending(c: u64) -> i32;
+extern fn tls_free_buffers(c: u64) -> i32;
 extern fn tls_peek(c: u64, buf: u8[:]) -> i64;
 extern fn tls_in_init(c: u64) -> i32;
 extern fn tls_protocol(c: u64, out: u8[>..]&);

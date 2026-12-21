@@ -4099,6 +4099,7 @@ fn h2_handle_connection(h: i64) {
     if x.incomplete { return; }
     x.mode = M_IDLE;
     st_class(c, 3);
+    if hn_live >= 512 && c.ssl != 0 && !c.rready && !cn_has_pending(c) { tl_shed_buffers(c.ssl); }
 }
 
 // ngx_http_v2_idle_handler

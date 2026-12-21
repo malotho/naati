@@ -26,6 +26,9 @@ trap cleanup EXIT
 mkdir -p "$DIR/html" "$DIR/logs" "$DIR/cache" "$DIR/tmp"
 dd if=/dev/zero bs=1024 count=1 2>/dev/null | tr '\0' 'A' > "$DIR/html/1k.html"
 dd if=/dev/zero bs=1024 count=64 2>/dev/null | tr '\0' 'B' > "$DIR/html/64k.bin"
+for idx in 1 2 3 4 5 6 7 8; do
+    printf '<html><body>static page %s payload %0512d</body></html>\n' "$idx" "$idx" > "$DIR/html/f${idx}.html"
+done
 if command -v gzip >/dev/null 2>&1; then
     gzip -c "$DIR/html/64k.bin" > "$DIR/html/64k.bin.gz"
 fi
@@ -71,6 +74,12 @@ http {
 
         location = /hello { return 200 "hello"; }
         location = /1k.html { access_log $DIR/logs/access.log combined; }
+        location /gz/ {
+            alias $DIR/html/;
+            gzip on;
+            gzip_min_length 100;
+            gzip_types text/plain text/html application/octet-stream;
+        }
         location /cache/ {
             proxy_pass http://127.0.0.1:$PORT_UP/;
             proxy_cache pc;
@@ -107,9 +116,10 @@ else
 fi
 
 if command -v h2load >/dev/null 2>&1; then
-    h2load --h1 -t2 -c32 -D2 "https://127.0.0.1:$PORT_TLS/hello" >/dev/null 2>&1 || true
+    h2load --h1 -t2 -c32 -D2 "https://127.0.0.1:$PORT_TLS/hello" "https://127.0.0.1:$PORT_TLS/f1.html" "https://127.0.0.1:$PORT_TLS/f2.html" "https://127.0.0.1:$PORT_TLS/f3.html" >/dev/null 2>&1 || true
     h2load --h1 -t2 -c16 -D2 "https://127.0.0.1:$PORT_TLS/64k.bin" >/dev/null 2>&1 || true
-    h2load -t2 -c16 -m32 -D2 "https://127.0.0.1:$PORT_TLS/hello" >/dev/null 2>&1 || true
+    h2load --h1 -t2 -c16 -D2 -H "Accept-Encoding: gzip" "https://127.0.0.1:$PORT_TLS/gz/1k.html" >/dev/null 2>&1 || true
+    h2load -t2 -c16 -m32 -D2 "https://127.0.0.1:$PORT_TLS/hello" "https://127.0.0.1:$PORT_TLS/f4.html" "https://127.0.0.1:$PORT_TLS/f5.html" >/dev/null 2>&1 || true
     h2load -t2 -c16 -m32 -D2 "https://127.0.0.1:$PORT_TLS/1k.html" >/dev/null 2>&1 || true
     h2load -t2 -c16 -m32 -D2 -H "Accept-Encoding: gzip" "https://127.0.0.1:$PORT_TLS/64k.bin" >/dev/null 2>&1 || true
     h2load -t2 -c16 -m32 -D2 "http://127.0.0.1:$PORT_H1/hello" >/dev/null 2>&1 || true
@@ -120,6 +130,7 @@ if curl --help all 2>/dev/null | grep -q -- '--http3-only'; then
     curl -sfk --http3-only -Z --parallel-max 32 \
         $(printf "https://127.0.0.1:$PORT_TLS/hello %.0s" $(seq 1 128)) \
         $(printf "https://127.0.0.1:$PORT_TLS/1k.html %.0s" $(seq 1 64)) \
+        $(printf "https://127.0.0.1:$PORT_TLS/gz/1k.html %.0s" $(seq 1 32)) \
         $(printf "https://127.0.0.1:$PORT_TLS/64k.bin %.0s" $(seq 1 32)) \
         >/dev/null 2>&1 || true
 fi
