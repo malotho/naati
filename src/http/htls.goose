@@ -160,6 +160,7 @@ fn ht_handshake(idx: i64) -> i64 {
         }
         let r = tls_handshake(c.ssl);
         if r == 1 {
+            c.ssl_hs_ww = false;
             tl_sync_sessions(c.ssl, c.ssl_t0);
             let v = to_validate(c.ssl, c.ssl_tc, 1, idx, c.gen);
             if v == 0 { c.ssl_ocspw = true; return 0; }
@@ -177,6 +178,7 @@ fn ht_handshake(idx: i64) -> i64 {
         if r == -3 { ht_hello(idx); continue; }
         if r == -6 { ht_cert(idx); continue; }
         if r == -1 || r == -2 {
+            c.ssl_hs_ww = r == -2;
             if r == -1 { c.rready = false; }
             if c.deadline == 0 { hn_timer(c, idx, hc_srvs[hc_addrs[c.addr].def_srv].client_header_timeout); }
             return 0;

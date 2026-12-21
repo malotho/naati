@@ -85,6 +85,13 @@ fn tl_xwait(ssl: u64) -> i64 {
     return x;
 }
 
+// Non-destructive query of a pending cross-direction wait (1: read wants writable, 2: write wants readable, 0: none).
+fn tl_xdir(ssl: u64) -> i64 {
+    if ssl == 0 || tl_nw == 0 { return 0; }
+    let k = tl_wfind(ssl);
+    return if k >= 0 { tl_w[k].x } else { 0 };
+}
+
 // The connection is freed.
 fn tl_free(ssl: u64) {
     if ssl == 0 { return; }
@@ -117,6 +124,13 @@ fn tl_read(ssl: u64, buf: u8[:]) -> i64 {
         return r;
     }
     return got;
+}
+
+// Single-call TLS read for level-triggered drivers (avoids a trailing EAGAIN SSL_read per keepalive request).
+fn tl_read_once(ssl: u64, buf: u8[:]) -> i64 {
+    let r = tls_read(ssl, buf);
+    if r == TLS_X { tl_setx(ssl, 1); return -E_AGAIN; }
+    return r;
 }
 
 fn tl_peek(ssl: u64, buf: u8[:]) -> i64 {

@@ -815,10 +815,12 @@ fn h2_send_output_queue(h: i64) -> i64 {
         let L .= h2_loc(h);
         c2.tkind = T_WRITE;
         hn_timer(h2_tcp(h), c2.conn, L.send_timeout);
+        hn_tls_ep_sync(c2.conn);
         return 1;
     }
     c2.wblocked = false;
     if c2.tkind == T_WRITE { c2.tkind = 0; hn_untimer(h2_tcp(h)); }
+    hn_tls_ep_sync(c2.conn);
     return 0;
 }
 
@@ -4348,6 +4350,7 @@ fn h2_run_posted() {
                 if hn_conns.items[h2_conns.items[h].conn].rready { h2_read_handler(h); continue; }
             }
             h2_handle_connection(h);
+            if h2_conns.items[h].live { hn_tls_ep_sync(h2_conns.items[h].conn); }
         }
     }
 }

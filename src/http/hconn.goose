@@ -346,7 +346,13 @@ fn hn_accept_fd(si: i64, fd: i32, pa: const u8[:], use_ur: bool, has_peer: bool)
         c.ur_id = idx as i32;
     } else {
         let token = ((c.gen as u64) << 32) | (idx as u64);
-        io_epoll_ctl(hn_ep, 1, fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);
+        if hc_addrs[c.addr].ssl {
+            c.ep_lt = true;
+            c.ep_mask = EPOLLIN | EPOLLRDHUP;
+            io_epoll_ctl(hn_ep, 1, fd, token, c.ep_mask);
+        } else {
+            io_epoll_ctl(hn_ep, 1, fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);
+        }
     }
     let def = hc_addrs[c.addr].def_srv;
     hn_timer(c, idx, hc_srvs[def].client_header_timeout);
@@ -1021,6 +1027,10 @@ fn hn_bf_stage(c: Conn&) {
 
 // Flushes pending output; finishes the request when all is sent.
 fn hn_continue_write(idx: i64) {
+    hn_continue_write_body(idx);
+    hn_tls_ep_sync(idx);
+}
+fn hn_continue_write_body(idx: i64) {
     var c .= hn_conns.items[idx];
     if cq(c).sr >= 0 { sr_defer(cq(c).sr, SW_FIN, 0); return; }
     if c.delayed { return; }
@@ -1185,6 +1195,8 @@ fn hn_set_keepalive(idx: i64) {
         tl_shed_buffers(c.ssl);
     }
     if c.ur_id >= 0 && cn_has_pending(c) { c.rready = true; ur_wake_push(idx, c.gen); }
+    else if c.ep_lt && (c.rready || cn_has_pending(c)) { c.rready = true; hn_yield_push(idx, c.gen); }
+    hn_tls_ep_sync(idx);
 }
 
 fn hn_set_lingering(idx: i64) {
@@ -1199,6 +1211,7 @@ fn hn_set_lingering(idx: i64) {
     st_class(c, 0);
     hn_timer(c, idx, L.lingering_timeout);
     if c.rready || (c.ur_id >= 0 && ur_conn_has_rx(c.ur_id)) { c.rready = true; hn_yield_push(idx, c.gen); }
+    hn_tls_ep_sync(idx);
 }
 
 // ngx_http_discard_request_body: 0, or the status of a failure (400 bad chunked body, 500). Reads what is already buffered and what the socket has.
@@ -1780,9 +1793,9 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
     if !use_scratch && c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, chb); }
     let rcap = if use_scratch { chb } else { c.ib_cap };
     let n = if use_scratch {
-        tl_read(c.ssl, hn_drain_buf[..rcap])
+        if c.ep_lt { tl_read_once(c.ssl, hn_drain_buf[..rcap]) } else { tl_read(c.ssl, hn_drain_buf[..rcap]) }
     } else {
-        tl_read(c.ssl, hn_mem.items[c.ib_off..c.ib_off + rcap])
+        if c.ep_lt { tl_read_once(c.ssl, hn_mem.items[c.ib_off..c.ib_off + rcap]) } else { tl_read(c.ssl, hn_mem.items[c.ib_off..c.ib_off + rcap]) }
     };
     if n < 0 && -n == E_AGAIN { c.rready = false; return 1; }
     if n == 0 {
@@ -1943,7 +1956,75 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
     return 2;
 }
 
+// Synchronizes level-triggered epoll interest for HTTP TLS sockets: arms EPOLLIN only when the state
+// will consume input and EPOLLOUT only when output is backpressured (zero epoll_ctl on steady-state keepalive).
+fn hn_tls_ep_sync(idx: i64) {
+    if idx < 0 || idx >= hn_conns.items.len { return; }
+    var c .= hn_conns.items[idx];
+    if !c.ep_lt || c.st == CS_FREE || c.fd < 0 { return; }
+    let st = c.st;
+    var want: u32 = EPOLLRDHUP;
+    let xdir = if c.ssl != 0 { tl_xdir(c.ssl) } else { 0 };
+    if st == CS_WAIT {
+        if c.ssl_ocspw {
+            // Waiting for async OCSP validation; only watch for peer disconnect.
+        } else if c.ssl_hs {
+            want = want | (if c.ssl_hs_ww { EPOLLOUT } else { EPOLLIN });
+        } else {
+            want = want | EPOLLIN;
+        }
+    } else if st == CS_KEEPALIVE {
+        want = want | EPOLLIN;
+        if c.held > 0 || tl_has_pending_write(c.ssl) { want = want | EPOLLOUT; }
+    } else if st == CS_READ {
+        want = want | EPOLLIN;
+        if c.held > 0 || tl_has_pending_write(c.ssl) { want = want | EPOLLOUT; }
+    } else if st == CS_WRITE {
+        if !c.delayed && (c.ob_pos < c.ob_len || (c.ffd >= 0 && c.fpos < c.fend) || c.held > 0 || tl_has_pending_write(c.ssl)) {
+            want = want | EPOLLOUT;
+        }
+    } else if st == CS_HFLUSH {
+        want = want | EPOLLOUT;
+    } else if st == CS_DISCARD || st == CS_LINGER {
+        want = want | EPOLLIN;
+    } else if st == CS_DELAY || st == CS_SUBWAIT {
+        if c.held > 0 || tl_has_pending_write(c.ssl) { want = want | EPOLLOUT; }
+    } else if st == CS_H2 {
+        want = want | EPOLLIN;
+        if c.h2 >= 0 && h2_conns.items[c.h2].live {
+            let hx .= h2_conns.items[c.h2];
+            if hx.wblocked || hx.out >= 0 || tl_has_pending_write(c.ssl) { want = want | EPOLLOUT; }
+        }
+    } else if st == CS_UP {
+        if c.held > 0 || tl_has_pending_write(c.ssl) { want = want | EPOLLOUT; }
+        if c.up >= 0 {
+            let u .= up_pool.items[c.up];
+            if u.phase == UP_BODY
+                || (u.phase == UP_SEND && u.nobuf && !u.cb_done && !up_body_full(u))
+                || (u.phase == UP_TUNNEL && c.ri >= 0 && c.ib_len == cq(c).pos) {
+                want = want | EPOLLIN;
+            }
+            if (u.phase == UP_PIPE && !c.delayed && (c.ob_pos < c.ob_len || u.b_sent < u.b_dend))
+                || (u.phase == UP_TUNNEL && (c.ob_pos < c.ob_len || u.b_sent < u.b_dend)) {
+                want = want | EPOLLOUT;
+            }
+        }
+    }
+    if xdir == 1 { want = (want & (~EPOLLIN)) | EPOLLOUT; }
+    else if xdir == 2 { want = (want & (~EPOLLOUT)) | EPOLLIN; }
+    if want != c.ep_mask {
+        let token = ((c.gen as u64) << 32) | (idx as u64);
+        io_epoll_ctl(hn_ep, 3, c.fd, token, want);
+        c.ep_mask = want;
+    }
+}
+
 fn hn_drive(idx: i64) {
+    hn_drive_body(idx);
+    hn_tls_ep_sync(idx);
+}
+
+fn hn_drive_body(idx: i64) {
     loop {
         var c .= hn_conns.items[idx];
         let st = c.st;
@@ -2718,7 +2799,13 @@ fn hn_adopt_raw(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, lraw: u8[24
     }
     hn_live++;
     let token = ((c.gen as u64) << 32) | (idx as u64);
-    io_epoll_ctl(hn_ep, 3, fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);
+    if c.tls_on || hc_addrs[c.addr].ssl {
+        c.ep_lt = true;
+        c.ep_mask = EPOLLIN | EPOLLRDHUP;
+        io_epoll_ctl(hn_ep, 3, fd, token, c.ep_mask);
+    } else {
+        io_epoll_ctl(hn_ep, 3, fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET);
+    }
     c.rready = true;
     let def = hc_addrs[c.addr].def_srv;
     hn_timer(c, idx, hc_srvs[def].client_header_timeout);
@@ -2837,6 +2924,7 @@ fn pf_enter_hflush(idx: i64) {
         else if c.held_loc >= 0 { c.held_loc as i64 }
         else { hc_srvs[hc_addrs[c.addr].def_srv].loc };
     hn_timer(c, idx, hc_locs[hloc].send_timeout);
+    hn_tls_ep_sync(idx);
 }
 
 fn pf_hflush_event(idx: i64) -> bool {

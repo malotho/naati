@@ -428,6 +428,10 @@ fn up_handler(r: Req&) -> i64 {
 
 // The driver of a CS_UP connection: called by hn_drive on client events and after upstream events.
 fn up_drive(idx: i64) {
+    up_drive_body(idx);
+    hn_tls_ep_sync(idx);
+}
+fn up_drive_body(idx: i64) {
     loop {
         let c .= hn_conns.items[idx];
         if c.up < 0 || c.st != CS_UP { return; }
@@ -1453,7 +1457,7 @@ fn up_client_run(idx: i64, rc0: i64) {
     loop {
         if rc == RC_REDIRECT { r.valid_location = true; rc = hx_phases(r, PH_SERVER_REWRITE); continue; }
         if rc == RC_NAMED { rc = hx_phases(r, PH_REWRITE); continue; }
-        if rc == RC_UPSTREAM { c.st = CS_UP; return; }
+        if rc == RC_UPSTREAM { c.st = CS_UP; hn_tls_ep_sync(idx); return; }
         if rc >= 300 || rc == 201 || rc == 204 {
             if rc == 444 { if c.held > 0 { c.held_after = 2; } else { c.timedout = c.h2s < 0 && c.h3s < 0; } hn_close_request(idx, 444); return; }
             if rc == 408 || rc == 499 { hn_close_request(idx, rc); return; }
@@ -1463,9 +1467,9 @@ fn up_client_run(idx: i64, rc0: i64) {
         break;
     }
     // the phases of a redirected request wait (auth_request subrequest, auth_delay, limit_req), as in hn_run_rc
-    if rc == RC_SUBWAIT { c.st = CS_SUBWAIT; return; }
+    if rc == RC_SUBWAIT { c.st = CS_SUBWAIT; hn_tls_ep_sync(idx); return; }
     if rc == RC_H2BODY { c.st = CS_H2BODY; h2_body_wait_park(idx, hc_locs[r.loc].client_body_timeout); return; }
-    if rc == RC_AGAIN { c.st = CS_DELAY; hn_timer(c, idx, r.wake_ms); return; }
+    if rc == RC_AGAIN { c.st = CS_DELAY; hn_timer(c, idx, r.wake_ms); hn_tls_ep_sync(idx); return; }
     if rc == RC_OK && r.filter_finalize { c.close_when_sent = true; }
     if !ho_made { hn_close_request(idx, 0); return; }
     r.request_complete = true;
@@ -2623,10 +2627,14 @@ fn up_tunnel(idx: i64, ui: i64) {
         if c.in_pos == c.ib_len { c.in_pos = hend; c.ib_len = hend; }
         if c.rready && c.ib_len == hend {
             if c.ib_cap < hend + 4096 { hn_grow(c.ib_off, c.ib_cap, hend + 4096); }
+            let room = c.ib_cap - hend;
             let n = cn_read(c, hn_mem.items[c.ib_off + hend..c.ib_off + c.ib_cap]);
             if n == 0 { up_finalize(idx, ui, 0); return; }
             if n < 0 && -n != E_AGAIN { up_finalize(idx, ui, 0); return; }
-            if n < 0 { c.rready = false; } else { c.ib_len = hend + n; c.in_pos = hend; progress = true; }
+            if n < 0 { c.rready = false; } else {
+                if n < room && !cn_has_pending(c) { c.rready = false; }
+                c.ib_len = hend + n; c.in_pos = hend; progress = true;
+            }
         }
         if !progress { break; }
     }

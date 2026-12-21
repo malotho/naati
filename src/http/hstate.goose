@@ -66,8 +66,9 @@ struct Conn {
     // server chosen by SNI (-1 none) and the regex name that chose it
     ssl: u64 = 0, ssl_t0: i64 = -1, ssl_tc: i64 = -1, ssl_srv: i64 = -1, ssl_re: u64 = 0,   // ssl_tc: the configuration of the context in use
     tls_on: bool = false,                                    // true whenever this connection (or H2/H3 stream) runs over TLS
-    ssl_hs: bool = false, ssl_plain: bool = false, ssl_rejected: bool = false, ssl_quiet: bool = false,
+    ssl_hs: bool = false, ssl_hs_ww: bool = false, ssl_plain: bool = false, ssl_rejected: bool = false, ssl_quiet: bool = false,
     ssl_ocspw: bool = false,                                 // the handshake is done, the client certificate check (ssl_ocsp) runs
+    ep_lt: bool = false, ep_mask: u32 = 0,                   // level-triggered EPOLLIN + on-demand EPOLLOUT for HTTP TLS sockets
     h2: i64 = -1,                                            // HTTP/2 connection record (h2_conns), -1 none
     h2s: i64 = -1,                                           // this connection is the stream h2_streams[h2s] of an HTTP/2 connection
     h3s: i64 = -1,                                           // this connection is the stream h3_streams[h3s] of an HTTP/3 connection
@@ -353,7 +354,7 @@ fn oh_clean(r: Req&) {
 // ---- client I/O: plain or TLS records ----
 var cn_fbuf: u8[>..] = [];
 fn cn_read(c: Conn&, buf: u8[:]) -> i64 {
-    if c.ssl != 0 { return tl_read(c.ssl, buf); }
+    if c.ssl != 0 { return if c.ep_lt { tl_read_once(c.ssl, buf) } else { tl_read(c.ssl, buf) }; }
     if c.ur_id >= 0 { return ur_conn_read(c.ur_id, buf); }
     return io_read(c.fd, buf);
 }
