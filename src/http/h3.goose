@@ -160,6 +160,8 @@ var h3_hb: u8[>..<] = [];
 var h3_fr: u8[>..<] = [];
 var h3_tn: u8[>..<] = [];
 var h3_tv: u8[>..<] = [];
+var h3_qct: u8[>..<] = [];
+var h3_qlm: u8[>..<] = [];
 var h3_qenc_tmp: u8[>..<] = [];
 var h3_sfbuf: u8[>..] = [];
 // Zero-alloc HTTP/3 fast-path fixed scratch buffers
@@ -1994,6 +1996,9 @@ fn h3_header_filter(r: Req&) {
     var c .= rc_of(r);
     let hsi = c.h3s;
     if hsi < 0 || !h3_streams.items[hsi].live { return; }
+    let st0 = h3_streams.items[hsi];
+    let h = st0.h3;
+    if h < 0 || !h3_conns.items[h].live || st0.fin_sent || c.err { return; }
     let L .= hc_locs[r.loc];
     if r.method == M_HEAD { r.header_only = true; }
     let status = r.o_status;
@@ -2004,48 +2009,7 @@ fn h3_header_filter(r: Req&) {
     } else if status != 200 && status != 206 {
         r.o_lmt = -1;
     }
-    h3_hb.clear();
-    qp_enc_prefix_zero(h3_hb);
-    qp_enc_status(h3_hb, status);
-    if r.o_server == -1 {
-        qp_enc_name_ref(h3_hb, 92, if L.server_tokens == 0 { "nginx" } else { "nginx/1.30.8" });
-    }
-    if r.o_date == -1 {
-        qp_enc_name_ref(h3_hb, 6, ht_http);
-    }
-    if r.o_ctype.len > 0 {
-        let ct = rq_s(r, r.o_ctype);
-        if no_crlf_nul(ct) {
-            if r.o_charset.len > 0 {
-                let cs = rq_s(r, r.o_charset);
-                if no_crlf_nul(cs) {
-                    h3_tv.clear();
-                    format(h3_tv, ct, "; charset=", cs);
-                    qp_enc_name_ref(h3_hb, 44, h3_tv[..]);
-                } else {
-                    let cts = qp_static_ct_idx(ct);
-                    if cts >= 0 { qp_enc_indexed(h3_hb, cts); } else { qp_enc_name_ref(h3_hb, 44, ct); }
-                }
-            } else {
-                let cts = qp_static_ct_idx(ct);
-                if cts >= 0 { qp_enc_indexed(h3_hb, cts); } else { qp_enc_name_ref(h3_hb, 44, ct); }
-            }
-        }
-    }
-    if r.o_clen >= 0 {
-        if r.o_clen == 0 {
-            qp_enc_indexed(h3_hb, 4);
-        } else {
-            h3_tv.clear();
-            format(h3_tv, r.o_clen);
-            qp_enc_name_ref(h3_hb, 4, h3_tv[..]);
-        }
-    }
-    if r.o_lm < 0 && r.o_lmt != -1 {
-        h3_tv.clear();
-        ht_http_date(h3_tv, r.o_lmt);
-        qp_enc_name_ref(h3_hb, 10, h3_tv[..]);
-    }
+    // Normalize absolute Location redirect first so rq_add() cannot reallocate c.ab_off during QPACK encoding.
     var loc_emitted = -1;
     if r.o_loc >= 0 && ohs(r)[r.o_loc].on && ohs(r)[r.o_loc].val.len > 0 {
         if oh_val(r, r.o_loc)[0] == '/' && L.absolute_redirect {
@@ -2067,7 +2031,127 @@ fn h3_header_filter(r: Req&) {
             ohs(r)[r.o_loc].key = rq_add(r, "Location");
         }
         loc_emitted = r.o_loc;
-        qp_enc_name_ref(h3_hb, 12, oh_val(r, r.o_loc));
+    }
+    var hc .= h3_conns.items[h];
+    let use_qenc = !hc.hq && status >= 200 && hc.qenc.cap > 0;
+    let allow_ins = use_qenc && hc.srv_qenc >= 0 && q_streams.items[hc.srv_qenc].live
+        && !q_streams.items[hc.srv_qenc].tx_reset && !q_conns.items[hc.qc].closing
+        && q_stream_room(hc.qc, hc.srv_qenc) >= 512;
+    h3_qenc_tmp.clear();
+    let st_s = if L.server_tokens == 0 { "nginx" } else { "nginx/1.30.8" };
+    var idx_srv: i64 = -1;
+    if r.o_server == -1 && use_qenc {
+        let st_k: u64 = if L.server_tokens == 0 { 0 } else { 1 };
+        idx_srv = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_SRV, st_k, 92, 6, st_s);
+    }
+    var idx_date: i64 = -1;
+    if r.o_date == -1 && use_qenc {
+        idx_date = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_DATE, ht_sec as! u64, 6, 4, ht_http);
+    }
+    h3_qct.clear();
+    var has_ct = false;
+    var ct_sidx: i64 = -1;
+    var idx_ct: i64 = -1;
+    if r.o_ctype.len > 0 {
+        let ct = rq_s(r, r.o_ctype);
+        if no_crlf_nul(ct) {
+            has_ct = true;
+            if r.o_charset.len > 0 {
+                let cs = rq_s(r, r.o_charset);
+                if no_crlf_nul(cs) {
+                    format(h3_qct, ct, "; charset=", cs);
+                } else {
+                    h3_qct.append(ct);
+                }
+            } else {
+                h3_qct.append(ct);
+            }
+            ct_sidx = qp_static_ct_idx(h3_qct[..]);
+            if ct_sidx < 0 && use_qenc && h3_qct.len > 0 && h3_qct.len <= 64 {
+                idx_ct = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_CT, hash_fast(h3_qct[..]), 44, 12, h3_qct[..]);
+            }
+        }
+    }
+    var cl_buf: u8[..24] = [];
+    var idx_cl: i64 = -1;
+    if r.o_clen > 0 {
+        format(cl_buf, r.o_clen);
+        if use_qenc {
+            idx_cl = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_CL, r.o_clen as! u64, 4, 14, cl_buf[..]);
+        }
+    }
+    h3_qlm.clear();
+    var idx_lm: i64 = -1;
+    if r.o_lm < 0 && r.o_lmt != -1 {
+        ht_http_date(h3_qlm, r.o_lmt);
+        if use_qenc && h3_qlm.len > 0 {
+            idx_lm = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_LM, r.o_lmt as! u64, 10, 13, h3_qlm[..]);
+        }
+    }
+    var et_oh: i64 = -1;
+    var idx_et: i64 = -1;
+    if use_qenc {
+        for &hd, i in ohs(r) {
+            if !hd.on || i == loc_emitted { continue; }
+            if r.trl_at >= 0 && i >= r.trl_at { continue; }
+            let hk = rq_s(r, hd.key);
+            if hk.len == 4 && pf_ascii_eq_ci(hk, "etag") {
+                let hv = rq_s(r, hd.val);
+                if hv.len > 0 && hv.len <= 64 {
+                    et_oh = i;
+                    idx_et = qp_enc_lookup_or_insert(hc.qenc, h3_qenc_tmp, allow_ins, QPE_ET, hash_fast(hv), 7, 4, hv);
+                }
+                break;
+            }
+        }
+    }
+    if h3_qenc_tmp.len > 0 {
+        let _ = q_stream_write(hc.qc, hc.srv_qenc, h3_qenc_tmp[..], false);
+    }
+    let del = hc.qenc.deleted;
+    if idx_srv >= 0 && idx_srv < del { idx_srv = -1; }
+    if idx_date >= 0 && idx_date < del { idx_date = -1; }
+    if idx_ct >= 0 && idx_ct < del { idx_ct = -1; }
+    if idx_cl >= 0 && idx_cl < del { idx_cl = -1; }
+    if idx_lm >= 0 && idx_lm < del { idx_lm = -1; }
+    if idx_et >= 0 && idx_et < del { idx_et = -1; }
+    var max_idx: i64 = -1;
+    if idx_srv > max_idx { max_idx = idx_srv; }
+    if idx_date > max_idx { max_idx = idx_date; }
+    if idx_ct > max_idx { max_idx = idx_ct; }
+    if idx_cl > max_idx { max_idx = idx_cl; }
+    if idx_lm > max_idx { max_idx = idx_lm; }
+    if idx_et > max_idx { max_idx = idx_et; }
+    let ric = if max_idx >= 0 { max_idx + 1 } else { 0 };
+    h3_hb.clear();
+    qp_enc_prefix_ric(h3_hb, hc.qenc.peer_cap, ric);
+    if ric > 0 { qp_enc_track_ref(hc.qenc, st0.sid); }
+    qp_enc_status(h3_hb, status);
+    if r.o_server == -1 {
+        if idx_srv >= 0 { qp_enc_dyn_ref(h3_hb, ric - 1 - idx_srv); } else { qp_enc_name_ref(h3_hb, 92, st_s); }
+    }
+    if r.o_date == -1 {
+        if idx_date >= 0 { qp_enc_dyn_ref(h3_hb, ric - 1 - idx_date); } else { qp_enc_name_ref(h3_hb, 6, ht_http); }
+    }
+    if has_ct {
+        if ct_sidx >= 0 { qp_enc_indexed(h3_hb, ct_sidx); }
+        else if idx_ct >= 0 { qp_enc_dyn_ref(h3_hb, ric - 1 - idx_ct); }
+        else { qp_enc_name_ref(h3_hb, 44, h3_qct[..]); }
+    }
+    if r.o_clen >= 0 {
+        if r.o_clen == 0 {
+            qp_enc_indexed(h3_hb, 4);
+        } else if idx_cl >= 0 {
+            qp_enc_dyn_ref(h3_hb, ric - 1 - idx_cl);
+        } else {
+            qp_enc_name_ref(h3_hb, 4, cl_buf[..]);
+        }
+    }
+    if r.o_lm < 0 && r.o_lmt != -1 {
+        if idx_lm >= 0 { qp_enc_dyn_ref(h3_hb, ric - 1 - idx_lm); } else { qp_enc_name_ref(h3_hb, 10, h3_qlm[..]); }
+    }
+    if loc_emitted >= 0 {
+        qp_enc_name_ref(h3_hb, 12, oh_val(r, loc_emitted));
     }
     if r.gzip_vary && (L.gz_vary || L.brs == 1) { qp_enc_indexed(h3_hb, 59); }
     for &hd, i in ohs(r) {
@@ -2075,7 +2159,9 @@ fn h3_header_filter(r: Req&) {
         if r.trl_at >= 0 && i >= r.trl_at { continue; }
         let hk = rq_s(r, hd.key);
         let hv = rq_s(r, hd.val);
-        if hk.len == 4 && pf_ascii_eq_ci(hk, "etag") {
+        if i == et_oh && idx_et >= 0 {
+            qp_enc_dyn_ref(h3_hb, ric - 1 - idx_et);
+        } else if hk.len == 4 && pf_ascii_eq_ci(hk, "etag") {
             qp_enc_name_ref(h3_hb, 7, hv);
         } else if hk.len == 13 && pf_ascii_eq_ci(hk, "accept-ranges") && hv == "bytes" {
             qp_enc_indexed(h3_hb, 32);
