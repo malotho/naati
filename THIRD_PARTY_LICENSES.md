@@ -12,7 +12,12 @@
 ### OpenSSL 3 (`libssl`, `libcrypto`)
 - **Upstream:** https://www.openssl.org/
 - **License:** Apache License 2.0
-- **Usage:** Dynamically linked for TLS, SNI, ALPN, OCSP stapling, client certificates, AEAD record crypto, and kTLS support.
+- **Usage:** Default TLS backend dynamically linked for TLS, SNI, ALPN, OCSP stapling, client certificates, AEAD record crypto, and kTLS support.
+
+### AWS-LC (`libssl`, `libcrypto`, optional `TLS_BACKEND=awslc`)
+- **Upstream:** https://github.com/aws/aws-lc
+- **License:** Apache License 2.0 / ISC
+- **Usage:** Optional statically linked TLS and cryptography backend (TLS 1.2/1.3, QUIC `SSL_QUIC_METHOD`, `EVP_AEAD_CTX`, HKDF, ChaCha20).
 
 ### PCRE2 (`libpcre2-8`)
 - **Upstream:** https://github.com/PCRE2Project/pcre2
@@ -22,7 +27,17 @@
 ### zlib (`libz`)
 - **Upstream:** https://zlib.net/
 - **License:** zlib License
-- **Usage:** Dynamically linked for HTTP `gzip` and `gunzip` filters.
+- **Usage:** Default streaming compression library dynamically linked for HTTP `gzip` and `gunzip` filters.
+
+### zlib-ng (`libz`, optional `ZLIB_BACKEND=zlib-ng`)
+- **Upstream:** https://github.com/zlib-ng/zlib-ng
+- **License:** zlib License
+- **Usage:** Optional statically linked SIMD-accelerated zlib-compatible library for streaming HTTP `gzip` and `gunzip` filters.
+
+### libdeflate (`libdeflate`, optional `USE_LIBDEFLATE=1`)
+- **Upstream:** https://github.com/ebiggers/libdeflate
+- **License:** MIT License
+- **Usage:** Optional statically or dynamically linked whole-buffer gzip compressor for single-buffer HTTP `gzip` responses and `access_log ... gzip` flushes.
 
 ### libcrypt / libxcrypt (`libcrypt`)
 - **Upstream:** https://github.com/besser82/libxcrypt

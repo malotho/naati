@@ -140,6 +140,7 @@ struct UpCtx {
     sto_mtime: i64 = -1,             // the store file's mtime: the upstream's Last-Modified (u->headers_in.last_modified)
     ob_head: i64 = -1,               // where this response's head starts in c.ob (-1 once written)
     pp_blk: bool = false,            // a write of this response stopped short: postpone_output no longer holds (ngx_http_writer sends r->out)
+    c_wblk: bool = false,            // last client write hit E_AGAIN or stopped short: arm EPOLLOUT on LT TLS sockets
     ferr: bool = false,              // the body's input filter failed (framing): the pipe aborts, nothing more goes out
     // the upstream trailers: an HTTP/1.1 chunked response's trailer bytes so far (hn_mem run, proxy_pass_trailers), and the
     // trailer lines of the response ("name: value\r\n"..., u->headers_in.trailers) for $upstream_trailer_*
@@ -428,6 +429,10 @@ fn up_handler(r: Req&) -> i64 {
 
 // The driver of a CS_UP connection: called by hn_drive on client events and after upstream events.
 fn up_drive(idx: i64) {
+    up_drive_body(idx);
+    hn_tls_ep_sync(idx);
+}
+fn up_drive_body(idx: i64) {
     loop {
         let c .= hn_conns.items[idx];
         if c.up < 0 || c.st != CS_UP { return; }
@@ -754,7 +759,7 @@ fn up_connect(idx: i64, ui: i64) {
     u.eh_len = 0;
     u.rq_pos = 0;
     u.body_pos = 0;
-    u.eof = false; u.err = false; u.timedout = false; u.ferr = false; u.pp_blk = false; u.ob_head = -1;
+    u.eof = false; u.err = false; u.timedout = false; u.ferr = false; u.pp_blk = false; u.c_wblk = false; u.ob_head = -1;
     // a cached keepalive connection to that peer
     if u.ub >= 0 && up_blocks[u.ub].ka > 0 {
         let fd = up_ka_take(r, u.ub, fam, addr, a6, port, path, u);
@@ -1453,7 +1458,7 @@ fn up_client_run(idx: i64, rc0: i64) {
     loop {
         if rc == RC_REDIRECT { r.valid_location = true; rc = hx_phases(r, PH_SERVER_REWRITE); continue; }
         if rc == RC_NAMED { rc = hx_phases(r, PH_REWRITE); continue; }
-        if rc == RC_UPSTREAM { c.st = CS_UP; return; }
+        if rc == RC_UPSTREAM { c.st = CS_UP; hn_tls_ep_sync(idx); return; }
         if rc >= 300 || rc == 201 || rc == 204 {
             if rc == 444 { if c.held > 0 { c.held_after = 2; } else { c.timedout = c.h2s < 0 && c.h3s < 0; } hn_close_request(idx, 444); return; }
             if rc == 408 || rc == 499 { hn_close_request(idx, rc); return; }
@@ -1463,9 +1468,9 @@ fn up_client_run(idx: i64, rc0: i64) {
         break;
     }
     // the phases of a redirected request wait (auth_request subrequest, auth_delay, limit_req), as in hn_run_rc
-    if rc == RC_SUBWAIT { c.st = CS_SUBWAIT; return; }
+    if rc == RC_SUBWAIT { c.st = CS_SUBWAIT; hn_tls_ep_sync(idx); return; }
     if rc == RC_H2BODY { c.st = CS_H2BODY; h2_body_wait_park(idx, hc_locs[r.loc].client_body_timeout); return; }
-    if rc == RC_AGAIN { c.st = CS_DELAY; hn_timer(c, idx, r.wake_ms); return; }
+    if rc == RC_AGAIN { c.st = CS_DELAY; hn_timer(c, idx, r.wake_ms); hn_tls_ep_sync(idx); return; }
     if rc == RC_OK && r.filter_finalize { c.close_when_sent = true; }
     if !ho_made { hn_close_request(idx, 0); return; }
     r.request_complete = true;
@@ -1820,6 +1825,7 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
     var r .= cq(c);
     if r.sr >= 0 { return sr_up_flush(idx, ui); }
     var u .= up_pool.items[ui];
+    u.c_wblk = false;
     let L .= hc_locs[r.loc];
     if u.header_only_out { u.b_sent = u.b_dend; }   // the body only goes to the cache
     if c.delayed { return 0; }
@@ -1883,6 +1889,7 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
         if n < 0 {
             if -n == E_AGAIN {
                 u.pp_blk = true;
+                u.c_wblk = true;
                 hn_timer(c, idx, L.send_timeout);
                 return 0;
             }
@@ -1902,9 +1909,10 @@ fn up_flush(idx: i64, ui: i64) -> i64 {
             else if k == 0 { up_ob_append(c, "\r\n"); }
         }
         if u.ob_head >= 0 && c.ob_pos > u.ob_head { u.ob_head = -1; }
-        if n < want { u.pp_blk = true; }
+        if n < want { u.pp_blk = true; u.c_wblk = true; }
         if n < want && budget != HN_UNLIMITED { budget = 0; }
     }
+    u.c_wblk = false;
     c.ob_pos = 0;
     c.ob_len = 0;
     u.ob_head = -1;
@@ -2036,7 +2044,7 @@ fn up_check_broken(idx: i64, ui: i64) {
     if cq(c).sr >= 0 || um_conf(u).ignore_client_abort || (!c.rready && !c.err && !c.eof) { return; }
     let n = hn_peek(c);
     if n > 0 { return; }   // data (a pipelined request): the socket stays readable for later
-    if n < 0 && -n == E_AGAIN { c.rready = false; return; }
+    if n < 0 && -n == E_AGAIN { if !cn_has_pending(c) { c.rready = false; } return; }
     c.rready = false;
     c.eof = true;
     u.client_closed = true;
@@ -2316,6 +2324,10 @@ fn up_body_file(r: Req&, u: UpCtx&) -> bool {
 
 // Reads what the client has sent of the body: 1 complete, 0 wait (client timer armed), or a status.
 fn up_body_read(idx: i64, ui: i64) -> i64 {
+    {
+        var c0 .= hn_conns.items[idx];
+        if c0.h2s < 0 && c0.h3s < 0 && c0.ep_lt && !c0.rready && cn_has_pending(c0) { c0.rready = true; }
+    }
     loop {
         var c .= hn_conns.items[idx];
         if c.h2s >= 0 { return h2_body_read(idx, ui); }
@@ -2587,6 +2599,7 @@ fn up_tunnel(idx: i64, ui: i64) {
     var c .= hn_conns.items[idx];
     var r .= cq(c);
     var u .= up_pool.items[ui];
+    u.c_wblk = false;
     let L .= hc_locs[u.loc];
     loop {
         var progress = false;
@@ -2623,13 +2636,18 @@ fn up_tunnel(idx: i64, ui: i64) {
         if c.in_pos == c.ib_len { c.in_pos = hend; c.ib_len = hend; }
         if c.rready && c.ib_len == hend {
             if c.ib_cap < hend + 4096 { hn_grow(c.ib_off, c.ib_cap, hend + 4096); }
+            let room = c.ib_cap - hend;
             let n = cn_read(c, hn_mem.items[c.ib_off + hend..c.ib_off + c.ib_cap]);
             if n == 0 { up_finalize(idx, ui, 0); return; }
             if n < 0 && -n != E_AGAIN { up_finalize(idx, ui, 0); return; }
-            if n < 0 { c.rready = false; } else { c.ib_len = hend + n; c.in_pos = hend; progress = true; }
+            if n < 0 { c.rready = false; } else {
+                if n < room && !cn_has_pending(c) { c.rready = false; }
+                c.ib_len = hend + n; c.in_pos = hend; progress = true;
+            }
         }
         if !progress { break; }
     }
+    u.c_wblk = c.ob_pos < c.ob_len || u.b_sent < u.b_dend;
     up_timer(u, ui, um_conf(u).read_timeout);
 }
 

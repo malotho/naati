@@ -10,9 +10,18 @@ CFLAGS_HARD = -O2 $(SEC_FLAGS) -Wno-unused-function -Wno-unused-variable
 LIBS       ?= -lm -pthread
 RUNTIME_C   = build/runtime/goose_runtime.c
 
-.PHONY: goose runtime clean
+.PHONY: goose runtime clean awslc zlib-ng libdeflate
 goose:
 	tools/build-goose.sh
+
+awslc:
+	tools/build-awslc.sh
+
+zlib-ng:
+	tools/build-zlib-ng.sh
+
+libdeflate:
+	tools/build-libdeflate.sh
 
 $(RUNTIME_C): $(GOOSE)
 	mkdir -p build/runtime
@@ -42,7 +51,64 @@ LICENSEDIR            ?= /usr/share/licenses/naati
 DESTDIR               ?=
 NGINX_COMPAT          ?= 0
 STACK                 ?= 256M
-NLIBS                  = -lpcre2-8 -lssl -lcrypto -lz -lcrypt
+TLS_BACKEND           ?= openssl
+AWSLC_DIR             ?= build/deps/awslc
+ZLIB_BACKEND          ?= zlib
+ZLIB_NG_DIR           ?= build/deps/zlib-ng
+USE_LIBDEFLATE        ?= 0
+LIBDEFLATE_DIR        ?= build/deps/libdeflate
+ifneq ($(filter-out openssl awslc,$(TLS_BACKEND)),)
+$(error unknown TLS_BACKEND '$(TLS_BACKEND)': expected openssl or awslc)
+endif
+ifneq ($(filter-out zlib zlib-ng,$(ZLIB_BACKEND)),)
+$(error unknown ZLIB_BACKEND '$(ZLIB_BACKEND)': expected zlib or zlib-ng)
+endif
+ifneq ($(filter-out 0 1,$(USE_LIBDEFLATE)),)
+$(error unknown USE_LIBDEFLATE '$(USE_LIBDEFLATE)': expected 0 or 1)
+endif
+ifeq ($(TLS_BACKEND),awslc)
+TLS_CFLAGS            := -I$(AWSLC_DIR)/include
+TLS_LIBS              := $(AWSLC_DIR)/lib/libssl.a $(AWSLC_DIR)/lib/libcrypto.a
+TLS_DEP_LIBS          := $(TLS_LIBS)
+else
+TLS_CFLAGS            :=
+TLS_LIBS              := -lssl -lcrypto
+TLS_DEP_LIBS          :=
+endif
+ifeq ($(ZLIB_BACKEND),zlib-ng)
+ZLIB_CFLAGS           := -I$(ZLIB_NG_DIR)/include
+ZLIB_LIBS             := $(ZLIB_NG_DIR)/lib/libz.a
+ZLIB_DEP_LIBS         := $(ZLIB_LIBS)
+else
+ZLIB_CFLAGS           :=
+ZLIB_LIBS             := -lz
+ZLIB_DEP_LIBS         :=
+endif
+ifeq ($(USE_LIBDEFLATE),1)
+ifneq ($(wildcard $(LIBDEFLATE_DIR)/lib/libdeflate.a),)
+DEFLATE_CFLAGS        := -DGS_USE_LIBDEFLATE=1 -I$(LIBDEFLATE_DIR)/include
+DEFLATE_LIBS          := $(LIBDEFLATE_DIR)/lib/libdeflate.a
+DEFLATE_DEP_LIBS      := $(DEFLATE_LIBS)
+else
+DEFLATE_CFLAGS        := -DGS_USE_LIBDEFLATE=1
+DEFLATE_LIBS          := -ldeflate
+DEFLATE_DEP_LIBS      :=
+endif
+else
+DEFLATE_CFLAGS        :=
+DEFLATE_LIBS          :=
+DEFLATE_DEP_LIBS      :=
+endif
+DEP_CFLAGS             = $(TLS_CFLAGS) $(ZLIB_CFLAGS) $(DEFLATE_CFLAGS)
+DEP_LIBS               = $(TLS_DEP_LIBS) $(ZLIB_DEP_LIBS) $(DEFLATE_DEP_LIBS)
+NLIBS                  = -lpcre2-8 $(TLS_LIBS) $(ZLIB_LIBS) $(DEFLATE_LIBS) -lcrypt
+_BE_WANT              := $(TLS_BACKEND)|$(AWSLC_DIR)|$(ZLIB_BACKEND)|$(ZLIB_NG_DIR)|$(USE_LIBDEFLATE)|$(LIBDEFLATE_DIR)|$(DEFLATE_LIBS)
+_BE_CUR               := $(shell cat build/obj/.backend 2>/dev/null)
+ifeq ($(_BE_WANT),$(_BE_CUR))
+_BE_NEED              :=
+else
+_BE_NEED              := FORCE
+endif
 # Compiler identity as NGINX's auto/cc/name computes it (shown by -V).
 NGX_COMPILER := gcc $(shell $(CC) -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")
 SRC        := $(shell find src -name '*.goose') native/native.h native/io.h native/re.h native/proc.h native/tls.h native/shm.h native/http.h native/rewrite.h native/mods.h native/upstream.h native/gz.h native/stream.h native/cache.h native/uring.h
@@ -75,12 +141,16 @@ src/core/build_conf.goose: tools/modules.conf Makefile $(_BC_NEED)
 	  awk '$$1=="without"{printf " --without-%s", $$2} $$1=="with"{printf " --with-%s", $$2}' tools/modules.conf; \
 	  echo '";'; } > $@
 
+build/obj/.backend: $(_BE_NEED)
+	@mkdir -p build/obj
+	@printf '%s\n' '$(_BE_WANT)' > $@
+
 .PHONY: nginx naati install
 nginx: build/sbin/nginx
-build/sbin/nginx: $(RUNTIME_C) $(SRC) src/core/build_conf.goose
+build/sbin/nginx: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose
-	$(CC) $(CFLAGS_HARD) -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(LIBS) $(NLIBS)
+	$(CC) $(CFLAGS_HARD) $(DEP_CFLAGS) -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS)
 
 naati: build/sbin/naati
 build/sbin/naati: build/sbin/nginx
@@ -93,10 +163,10 @@ install: build/sbin/naati
 	if [ "$(NGINX_COMPAT)" = "1" ]; then ln -sf naati "$(DESTDIR)$(SBINDIR)/nginx"; fi
 
 # Unit tests (-DGS_DEBUG=1): a FAIL line fails the target.
-unit: src/core/build_conf.goose $(RUNTIME_C)
+unit: src/core/build_conf.goose $(RUNTIME_C) $(DEP_LIBS)
 	@mkdir -p build/test; fail=0; for t in tests/unit/*_test.goose; do \
 	  b=build/test/$$(basename $$t .goose); \
-	  out=$$($(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o $$b.c $$t 2>&1 && $(CC) -O1 -DGS_DEBUG=1 -Wno-unused-function -Wno-unused-variable -Ibuild/runtime $$b.c $(RUNTIME_C) -o $$b $(LIBS) $(NLIBS) 2>&1 && $$b 2>&1); echo "$$out" | grep -E "PASS|FAIL" ; \
+	  out=$$($(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o $$b.c $$t 2>&1 && $(CC) -O1 -DGS_DEBUG=1 $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -Ibuild/runtime $$b.c $(RUNTIME_C) -o $$b $(NLIBS) $(LIBS) 2>&1 && $$b 2>&1); echo "$$out" | grep -E "PASS|FAIL" ; \
 	  echo "$$out" | grep -q FAIL && fail=1; echo "$$out" | grep -qE "PASS|FAIL" || { echo "$$t: no result"; echo "$$out" | tail -5; fail=1; }; \
 	done; exit $$fail
 
@@ -107,10 +177,10 @@ cloc:
 check-license:
 	tools/check-license.sh
 
-test-shm: $(RUNTIME_C)
+test-shm: $(RUNTIME_C) $(DEP_LIBS)
 	mkdir -p build/tests
 	$(GOOSE) --include $(CURDIR)/native/native.h -o build/obj/shm_test.c tests/native/shm_test.goose
-	$(CC) $(CFLAGS_HARD) -DGS_DEBUG=1 -Ibuild/runtime build/obj/shm_test.c $(RUNTIME_C) -o build/tests/shm_test $(LIBS) $(NLIBS)
+	$(CC) $(CFLAGS_HARD) $(DEP_CFLAGS) -DGS_DEBUG=1 -Ibuild/runtime build/obj/shm_test.c $(RUNTIME_C) -o build/tests/shm_test $(NLIBS) $(LIBS)
 	build/tests/shm_test
 
 test-ipv6: build/sbin/nginx
@@ -118,16 +188,16 @@ test-ipv6: build/sbin/nginx
 
 # Debug build (-DGS_DEBUG=1): build/sbin/nginx-debug
 debug: build/sbin/nginx-debug
-build/sbin/nginx-debug: $(RUNTIME_C) $(SRC) src/core/build_conf.goose
+build/sbin/nginx-debug: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose
-	$(CC) -O1 -g1 -fno-var-tracking $(SEC_FLAGS) -Wno-unused-function -Wno-unused-variable -DGS_DEBUG=1 -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(LIBS) $(NLIBS)
+	$(CC) -O1 -g1 -fno-var-tracking $(SEC_FLAGS) $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -DGS_DEBUG=1 -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS)
 
 # Fast development build (cc -O0, -DGS_DEBUG=1): build/sbin/nginx-dev
-dev: $(RUNTIME_C) $(SRC) src/core/build_conf.goose
+dev: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	@mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx-dev.c src/main.goose
-	$(CC) -O0 -g -DGS_DEBUG=1 -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx-dev.c $(RUNTIME_C) -o build/sbin/nginx-dev $(LIBS) $(NLIBS)
+	$(CC) -O0 -g -DGS_DEBUG=1 $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx-dev.c $(RUNTIME_C) -o build/sbin/nginx-dev $(NLIBS) $(LIBS)
 
 # ---- release (-O3 -march=native -flto) and two-stage PGO builds ----
 # Prefers Clang + ThinLTO + lld when available, falling back to GCC + -flto=auto. Override with REL_CC=gcc or REL_CC=clang.
@@ -139,27 +209,27 @@ CFLAGS_REL   = -O3 -march=native -DGS_SIMD=0 $(REL_LTO) $(SEC_FLAGS) -Wno-unused
 
 .PHONY: release pgo debug
 release: build/sbin/nginx-release
-build/sbin/nginx-release: $(RUNTIME_C) $(SRC) src/core/build_conf.goose
+build/sbin/nginx-release: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose
-	$(REL_CC) $(CFLAGS_REL) -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(LIBS) $(NLIBS)
+	$(REL_CC) $(CFLAGS_REL) $(DEP_CFLAGS) -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS)
 
 PGO_TRAIN   ?= tools/pgo-train.sh
 
 pgo: build/sbin/nginx-pgo
-build/sbin/nginx-pgo: $(RUNTIME_C) $(SRC) src/core/build_conf.goose $(PGO_TRAIN)
+build/sbin/nginx-pgo: $(RUNTIME_C) $(SRC) src/core/build_conf.goose $(PGO_TRAIN) build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj/pgo
 	rm -rf build/obj/pgo/*
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose
 	@set -e; if [ -n "$(REL_IS_CLANG)" ] && command -v llvm-profdata >/dev/null 2>&1; then \
-	  $(REL_CC) -O2 -march=native -DGS_SIMD=0 -fprofile-instr-generate=build/obj/pgo/%p.profraw $(SEC_FLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o build/obj/pgo/nginx-gen $(LIBS) $(NLIBS); \
+	  $(REL_CC) -O2 -march=native -DGS_SIMD=0 -fprofile-instr-generate=build/obj/pgo/%p.profraw $(SEC_FLAGS) $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o build/obj/pgo/nginx-gen $(NLIBS) $(LIBS); \
 	  sh $(PGO_TRAIN) build/obj/pgo/nginx-gen; \
 	  llvm-profdata merge -output=build/obj/pgo/default.profdata build/obj/pgo/*.profraw; \
-	  $(REL_CC) $(CFLAGS_REL) -fprofile-instr-use=build/obj/pgo/default.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(LIBS) $(NLIBS); \
+	  $(REL_CC) $(CFLAGS_REL) $(DEP_CFLAGS) -fprofile-instr-use=build/obj/pgo/default.profdata -mllvm -pgso=false -Wl,-mllvm,-pgso=false -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS); \
 	else \
 	  PGO_CC="$(if $(REL_IS_CLANG),$(CC),$(REL_CC))"; \
 	  PGO_COMP="$(if $(REL_IS_CLANG),$(NGX_COMPILER),$(REL_COMPILER))"; \
-	  $$PGO_CC -O2 -march=native -DGS_SIMD=0 -fprofile-generate=build/obj/pgo $(SEC_FLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER="\"$$PGO_COMP\"" -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o build/obj/pgo/nginx-gen $(LIBS) $(NLIBS); \
+	  $$PGO_CC -O2 -march=native -DGS_SIMD=0 -fprofile-generate=build/obj/pgo $(SEC_FLAGS) $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER="\"$$PGO_COMP\"" -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o build/obj/pgo/nginx-gen $(NLIBS) $(LIBS); \
 	  sh $(PGO_TRAIN) build/obj/pgo/nginx-gen; \
-	  $$PGO_CC -O3 -march=native -DGS_SIMD=0 -flto=auto -fprofile-use=build/obj/pgo -fprofile-correction $(SEC_FLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER="\"$$PGO_COMP\"" -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(LIBS) $(NLIBS); \
+	  $$PGO_CC -O3 -march=native -DGS_SIMD=0 -flto=auto -fprofile-use=build/obj/pgo -fprofile-correction $(SEC_FLAGS) $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER="\"$$PGO_COMP\"" -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS); \
 	fi

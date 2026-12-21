@@ -25,8 +25,8 @@ struct QKey {
 fn q_key_free(k: QKey&) {
     tls_aead_free(k.aead);
     tls_hp_free(k.hp);
-    t13_zero(k.iv[..]);
-    t13_zero(k.sec[..]);
+    tl_zero(k.iv[..]);
+    tl_zero(k.sec[..]);
     k = QKey {};
 }
 
@@ -39,17 +39,17 @@ fn q_key_init(k: QKey&, cid: i32, enc: i32, sec: const u8[:]) -> bool {
     var key: u8[32] = [0; 32];
     var iv: u8[12] = [0; 12];
     var hp: u8[32] = [0; 32];
-    if !t13_hkdf_label(sha384, sec[..hlen], "quic key", key[..klen])
-        || !t13_hkdf_label(sha384, sec[..hlen], "quic iv", iv[..])
-        || !t13_hkdf_label(sha384, sec[..hlen], "quic hp", hp[..klen]) {
-        t13_zero(key[..]); t13_zero(iv[..]); t13_zero(hp[..]);
+    if !tl_hkdf_label(sha384, sec[..hlen], "quic key", key[..klen])
+        || !tl_hkdf_label(sha384, sec[..hlen], "quic iv", iv[..])
+        || !tl_hkdf_label(sha384, sec[..hlen], "quic hp", hp[..klen]) {
+        tl_zero(key[..]); tl_zero(iv[..]); tl_zero(hp[..]);
         return false;
     }
     let aead = tls_aead_new(cid, enc, key[..klen]);
     let hpc = tls_hp_new(cid, hp[..klen]);
-    t13_zero(key[..]); t13_zero(hp[..]);
+    tl_zero(key[..]); tl_zero(hp[..]);
     if aead == 0 || hpc == 0 {
-        t13_zero(iv[..]);
+        tl_zero(iv[..]);
         tls_aead_free(aead);
         tls_hp_free(hpc);
         return false;
@@ -58,7 +58,7 @@ fn q_key_init(k: QKey&, cid: i32, enc: i32, sec: const u8[:]) -> bool {
     k.aead = aead;
     k.hp = hpc;
     k.iv[..].move_from(iv[..]);
-    t13_zero(iv[..]);
+    tl_zero(iv[..]);
     k.sec[..hlen].move_from(sec[..hlen]);
     k.ready = true;
     return true;
@@ -74,23 +74,23 @@ fn q_key_update(old: QKey&, enc: i32, nxt: QKey&) -> bool {
     var next_sec: u8[48] = [0; 48];
     var key: u8[32] = [0; 32];
     var iv: u8[12] = [0; 12];
-    if !t13_hkdf_label(sha384, old.sec[..hlen], "quic ku", next_sec[..hlen])
-        || !t13_hkdf_label(sha384, next_sec[..hlen], "quic key", key[..klen])
-        || !t13_hkdf_label(sha384, next_sec[..hlen], "quic iv", iv[..]) {
-        t13_zero(next_sec[..]); t13_zero(key[..]); t13_zero(iv[..]);
+    if !tl_hkdf_label(sha384, old.sec[..hlen], "quic ku", next_sec[..hlen])
+        || !tl_hkdf_label(sha384, next_sec[..hlen], "quic key", key[..klen])
+        || !tl_hkdf_label(sha384, next_sec[..hlen], "quic iv", iv[..]) {
+        tl_zero(next_sec[..]); tl_zero(key[..]); tl_zero(iv[..]);
         return false;
     }
     let aead = tls_aead_new(old.cid, enc, key[..klen]);
-    t13_zero(key[..]);
-    if aead == 0 { t13_zero(next_sec[..]); t13_zero(iv[..]); return false; }
+    tl_zero(key[..]);
+    if aead == 0 { tl_zero(next_sec[..]); tl_zero(iv[..]); return false; }
     nxt.cid = old.cid;
     nxt.aead = aead;
     nxt.hp = 0;            // borrows HP key from primary QKey
     nxt.iv[..].move_from(iv[..]);
     nxt.sec[..hlen].move_from(next_sec[..hlen]);
     nxt.ready = true;
-    t13_zero(iv[..]);
-    t13_zero(next_sec[..]);
+    tl_zero(iv[..]);
+    tl_zero(next_sec[..]);
     return true;
 }
 
@@ -103,19 +103,19 @@ fn q_key_rotate_tx(k: QKey&) -> bool {
     var next_sec: u8[48] = [0; 48];
     var key: u8[32] = [0; 32];
     var iv: u8[12] = [0; 12];
-    if !t13_hkdf_label(sha384, k.sec[..hlen], "quic ku", next_sec[..hlen])
-        || !t13_hkdf_label(sha384, next_sec[..hlen], "quic key", key[..klen])
-        || !t13_hkdf_label(sha384, next_sec[..hlen], "quic iv", iv[..]) {
-        t13_zero(next_sec[..]); t13_zero(key[..]); t13_zero(iv[..]);
+    if !tl_hkdf_label(sha384, k.sec[..hlen], "quic ku", next_sec[..hlen])
+        || !tl_hkdf_label(sha384, next_sec[..hlen], "quic key", key[..klen])
+        || !tl_hkdf_label(sha384, next_sec[..hlen], "quic iv", iv[..]) {
+        tl_zero(next_sec[..]); tl_zero(key[..]); tl_zero(iv[..]);
         return false;
     }
     let ok = tls_aead_rekey(k.aead, 1, key[..klen]) != 0;
-    t13_zero(key[..]);
-    if !ok { t13_zero(next_sec[..]); t13_zero(iv[..]); return false; }
+    tl_zero(key[..]);
+    if !ok { tl_zero(next_sec[..]); tl_zero(iv[..]); return false; }
     k.iv[..].move_from(iv[..]);
     k.sec[..hlen].move_from(next_sec[..hlen]);
-    t13_zero(iv[..]);
-    t13_zero(next_sec[..]);
+    tl_zero(iv[..]);
+    tl_zero(next_sec[..]);
     return true;
 }
 
@@ -125,11 +125,11 @@ fn q_initial_keys(dcid: const u8[:], rx: QKey&, tx: QKey&) -> bool {
     if tls_hkdf_extract(0, Q_V1_SALT[..], dcid, init_sec[..]) == 0 { return false; }
     var cli_sec: u8[32] = [0; 32];
     var srv_sec: u8[32] = [0; 32];
-    let ok = t13_hkdf_label(false, init_sec[..], "client in", cli_sec[..])
-        && t13_hkdf_label(false, init_sec[..], "server in", srv_sec[..])
+    let ok = tl_hkdf_label(false, init_sec[..], "client in", cli_sec[..])
+        && tl_hkdf_label(false, init_sec[..], "server in", srv_sec[..])
         && q_key_init(rx, 1, 0, cli_sec[..])
         && q_key_init(tx, 1, 1, srv_sec[..]);
-    t13_zero(init_sec[..]); t13_zero(cli_sec[..]); t13_zero(srv_sec[..]);
+    tl_zero(init_sec[..]); tl_zero(cli_sec[..]); tl_zero(srv_sec[..]);
     if !ok { q_key_free(rx); q_key_free(tx); }
     return ok;
 }
@@ -161,7 +161,7 @@ fn q_unprotect_masked(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: 
             trunc = (trunc << 8) | b;
         }
         let pn = q_pn_decode(largest_pn, trunc, pnl * 8);
-        t13_nonce(aead_key.iv, pn, nonce);
+        tl_nonce(aead_key.iv, pn, nonce);
         ok = tls_aead_open(aead_key.aead, nonce[..], shdr[..hdr_len], pkt[hdr_len..], pt_out[..pt_len]);
         if ok == 0 { return -1; }
         let rsv_mask: u8 = if is_long { 0x0c } else { 0x18 };
@@ -178,7 +178,7 @@ fn q_unprotect_masked(pkt: const u8[:], pn_off: i64, is_long: bool, largest_pn: 
         trunc = (trunc << 8) | b;
     }
     let pn = q_pn_decode(largest_pn, trunc, pnl * 8);
-    t13_nonce(aead_key.iv, pn, nonce);
+    tl_nonce(aead_key.iv, pn, nonce);
     if tls_aead_open(aead_key.aead, nonce[..], q_unprot_hdr[..hdr_len], pkt[hdr_len..], pt_out[..pt_len]) == 0 {
         return -1;
     }
@@ -212,7 +212,7 @@ fn q_protect(out: u8[:], pn_off: i64, pnl: i64, is_long: bool, pn: u64,
     let total = hdr_len + pt.len + 16;
     if total > out.len || pn_off + 20 > total { return -1; }
     var nonce: u8[12] = [0; 12];
-    t13_nonce(k.iv, pn, nonce);
+    tl_nonce(k.iv, pn, nonce);
     if tls_aead_seal(k.aead, nonce[..], out[..hdr_len], pt, -1, out[hdr_len..total]) == 0 {
         return -1;
     }
@@ -233,29 +233,30 @@ struct QCompat {
 
 fn q_compat_free(cm: QCompat&) {
     tls_aead_free(cm.aead);
-    t13_zero(cm.iv[..]);
+    tl_zero(cm.iv[..]);
     cm = QCompat {};
 }
 
 fn q_compat_set_secret(cm: QCompat&, cid: i32, sec: const u8[:]) -> bool {
     q_compat_free(cm);
+    if tls_quic_native() != 0 { cm.ready = true; return true; }
     let sha384 = cid == 2;
     let hlen = if sha384 { 48 } else { 32 };
     let klen = if cid == 1 { 16 } else { 32 };
     if sec.len < hlen { return false; }
     var key: u8[32] = [0; 32];
     var iv: u8[12] = [0; 12];
-    if !t13_hkdf_label(sha384, sec[..hlen], "key", key[..klen])
-        || !t13_hkdf_label(sha384, sec[..hlen], "iv", iv[..]) {
-        t13_zero(key[..]); t13_zero(iv[..]);
+    if !tl_hkdf_label(sha384, sec[..hlen], "key", key[..klen])
+        || !tl_hkdf_label(sha384, sec[..hlen], "iv", iv[..]) {
+        tl_zero(key[..]); tl_zero(iv[..]);
         return false;
     }
     let aead = tls_aead_new(cid, 1, key[..klen]);
-    t13_zero(key[..]);
-    if aead == 0 { t13_zero(iv[..]); return false; }
+    tl_zero(key[..]);
+    if aead == 0 { tl_zero(iv[..]); return false; }
     cm.aead = aead;
     cm.iv[..].move_from(iv[..]);
-    t13_zero(iv[..]);
+    tl_zero(iv[..]);
     cm.seq = 0;
     cm.ready = true;
     return true;
@@ -266,6 +267,10 @@ var q_compat_buf: u8[1056] = [0; 1056];
 // Wraps plaintext TLS handshake bytes from a QUIC CRYPTO frame into synthetic TLS 1.3 record(s)
 // and feeds them into OpenSSL's rbio.
 fn q_compat_feed(ssl: u64, lvl: i64, cm: QCompat&, data: const u8[:]) -> bool {
+    if tls_quic_native() != 0 {
+        let elvl: i32 = if lvl == QL_INIT { 0 } else if lvl == QL_HS { 2 } else { 3 };
+        return tls_quic_provide(ssl, elvl, data) != 0;
+    }
     var off: i64 = 0;
     if lvl == QL_INIT {
         while off < data.len {
@@ -289,7 +294,7 @@ fn q_compat_feed(ssl: u64, lvl: i64, cm: QCompat&, data: const u8[:]) -> bool {
         q_compat_buf[0] = 0x17; q_compat_buf[1] = 0x03; q_compat_buf[2] = 0x03;
         q_compat_buf[3] = ((clen >> 8) & 0xff) as u8;
         q_compat_buf[4] = (clen & 0xff) as u8;
-        t13_nonce(cm.iv, cm.seq, nonce);
+        tl_nonce(cm.iv, cm.seq, nonce);
         if tls_aead_seal(cm.aead, nonce[..], q_compat_buf[..5], data[off..off + n], 0x16, q_compat_buf[5..5 + clen]) == 0 {
             return false;
         }
@@ -331,10 +336,10 @@ fn q_retry_tag(odcid: const u8[:], pkt_wo_tag: const u8[:], tag16: u8[:]) -> boo
 fn q_tok_ensure(now_sec: i64) -> bool {
     if q_tok_enc != 0 && q_tok_dec != 0 && now_sec - q_tok_rot_sec < 300 { return true; }
     var key: u8[16] = [0; 16];
-    if tls_rand(key[..]) == 0 { t13_zero(key[..]); return q_tok_enc != 0 && q_tok_dec != 0; }
+    if tls_rand(key[..]) == 0 { tl_zero(key[..]); return q_tok_enc != 0 && q_tok_dec != 0; }
     let enc = tls_aead_new(1, 1, key[..]);
     let dec = tls_aead_new(1, 0, key[..]);
-    t13_zero(key[..]);
+    tl_zero(key[..]);
     if enc == 0 || dec == 0 {
         tls_aead_free(enc);
         tls_aead_free(dec);

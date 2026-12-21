@@ -116,6 +116,8 @@ extern fn tls_ktls_send(c: u64) -> i32;
 extern fn tls_sendfile(c: u64, fd: i32, off: i64, n: i64) -> i64;
 extern fn tls_shutdown(c: u64, quiet: i32) -> i32;
 extern fn tls_pending(c: u64) -> i32;
+extern fn tls_has_pending(c: u64) -> i32;
+extern fn tls_free_buffers(c: u64) -> i32;
 extern fn tls_peek(c: u64, buf: u8[:]) -> i64;
 extern fn tls_in_init(c: u64) -> i32;
 extern fn tls_protocol(c: u64, out: u8[>..]&);
@@ -134,18 +136,15 @@ extern fn tls_peer_cert(c: u64, what: i32, out: u8[>..]&) -> i32;
 extern fn tls_verify_result(c: u64, out: u8[>..]&) -> i64;
 extern fn tls_check_host(c: u64, name: const u8[:]) -> i32;
 extern fn tls_peer_has_cert(c: u64) -> i32;
-extern fn tls_13_track(c: u64);
-extern fn tls_13_untrack(c: u64);
-extern fn tls_13_commit(c: u64);
-extern fn tls_13_handoff(c: u64, tx_out: u8[:], rx_out: u8[:], tx_seq: u64&, rx_seq: u64&) -> i32;
 extern fn tls_hkdf_expand(sha384: i32, secret: const u8[:], info: const u8[:], out: u8[:]) -> i32;
 extern fn tls_aead_new(cid: i32, enc: i32, key: const u8[:]) -> u64;
 extern fn tls_aead_rekey(h: u64, enc: i32, key: const u8[:]) -> i32;
 extern fn tls_aead_free(h: u64);
 extern fn tls_aead_seal(h: u64, nonce: const u8[:], aad: const u8[:], pt: const u8[:], inner_ct: i32, out: u8[:]) -> i32;
-extern fn tls_aead_seal2(h: u64, iv: const u8[:], seq: u64, pt1: const u8[:], pt2: const u8[:], inner_ct: i32, out: u8[:]) -> i32;
 extern fn tls_aead_open(h: u64, nonce: const u8[:], aad: const u8[:], ct: const u8[:], out: u8[:]) -> i32;
 extern fn tls_conn_quic(x: u64, tp: const u8[:]) -> u64;
+extern fn tls_quic_native() -> i32;
+extern fn tls_quic_provide(c: u64, level: i32, data: const u8[:]) -> i32;
 extern fn tls_quic_feed(c: u64, rec: const u8[:]) -> i32;
 extern fn tls_quic_take(c: u64, level: i32&, out: u8[>..]&) -> i32;
 extern fn tls_quic_alert(c: u64, level: i32&) -> i32;
@@ -235,6 +234,9 @@ extern fn ur_prep_shutdown_wr(fd: i32) -> i32;
 extern fn ur_pbuf_recycle(bid: i32);
 extern fn ur_submit_wait(out: UrCqe[:], timeout_ms: i32) -> i32;
 extern fn ur_peer_any(fd: i32, out: u8[:]) -> i32;
+
+// gz.h
+extern fn gz_trim();
 
 // Read-only .rodata zero block for grow-only u8[>..] lazy slab growth without triggering shrink analysis.
 const ZERO_256: u8[256] = [0; 256];

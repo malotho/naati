@@ -235,6 +235,8 @@ extern fn gz_open(level: i32, wbits: i32, memlevel: i32) -> i32;
 extern fn gz_deflate(s: i32, input: const u8[:], out: u8[:], flush: i32, consumed: i64&) -> i64;
 extern fn gz_close(s: i32) -> i32;
 extern fn gz_crc32(crc: u32, input: const u8[:]) -> u32;
+extern fn gz_compress_bound(n: i64) -> i64;
+extern fn gz_compress_once(level: i32, input: const u8[:], out: u8[:]) -> i64;
 
 let BF_GZIP: i64 = 2;
 var bf_flushing = false;      // the piece is a flush buffer (unbuffered proxying): Z_SYNC_FLUSH
@@ -419,6 +421,24 @@ fn gz_run(r: Req&, data: const u8[:], flush: i32, out: u8[>..<]&) {
 fn gz_body(r: Req&, data: const u8[:], last: bool, out: u8[>..<]&) {
     if r.gz_z < 0 {
         if r.gz_done { return; }
+        if !last && data.len == 0 && !bf_flushing { return; }
+        // libdeflate emits a larger uncompressed stored block for tiny (<64 B) bodies; use streaming zlib there.
+        if last && data.len >= 64 {
+            let bound = gz_compress_bound(data.len);
+            if bound > 0 {
+                let at = out.len;
+                out.resize(at + bound, 0);
+                let n = gz_compress_once(hc_locs[r.loc].gz_level as i32, data, out[at..at + bound]);
+                if n > 0 {
+                    out.resize(at + n, 0);
+                    r.gz_in += data.len;
+                    r.gz_out = n;
+                    r.gz_done = true;
+                    return;
+                }
+                out.resize(at, 0);
+            }
+        }
         r.gz_z = gz_open(hc_locs[r.loc].gz_level as i32, r.gz_wbits as i32, r.gz_memlevel as i32);
         if r.gz_z < 0 { hl_req_error(r, 2, -1, "deflateInit2() failed"); r.bf_error = true; return; }
         r.gz_crc = 0;
@@ -459,6 +479,16 @@ fn gz_ratio(r: Req&, out: u8[>..<]&) -> bool {
 
 // One gzip member of data at level (access_log ... gzip: ngx_http_log_gzip compresses each buffer flush).
 fn gz_member(level: i64, data: const u8[:], out: u8[>..<]&) -> bool {
+    if data.len > 0 {
+        let bound = gz_compress_bound(data.len);
+        if bound > 0 {
+            let at = out.len;
+            out.resize(at + bound, 0);
+            let n = gz_compress_once(level as i32, data, out[at..at + bound]);
+            if n > 0 { out.resize(at + n, 0); return true; }
+            out.resize(at, 0);
+        }
+    }
     let z = gz_open(level as i32, 15, 8);
     if z < 0 { return false; }
     out.append([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);

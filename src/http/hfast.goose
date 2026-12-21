@@ -16,10 +16,13 @@ import http.hfile;
 import http.h2hpack;
 import http.h3qpack;
 
-let PF_FR_N: i64 = 256;
-let PF_FR_MASK: u64 = 255;
+let PF_FR_N: i64 = 512;
+let PF_FR_SETS: i64 = 128;
+let PF_FR_WAYS: i64 = 4;
+let PF_FR_SET_MASK: u64 = 127;
+let PF_FR_MASK: i64 = 511;
 let PF_FR_INLINE_MAX: i64 = 1536;
-let PF_FR_STATIC_MAX: i64 = 262144;
+let PF_FR_STATIC_MAX: i64 = 1048576;
 
 // Exact 256-byte (1 << 8) hot metadata slot: all fields naturally aligned under Goose's packed struct layout.
 struct PfFastMeta {
@@ -66,7 +69,7 @@ struct PfFastMeta {
     ofc_valid_ms: i64 = 0,     // 0 when open_file_cache off, else L.ofc_valid
     ofc_errors: u8 = 0,        // 1 when open_file_cache + open_file_cache_errors on
     rsv_tail1: u8[7] = [0; 7],
-    rsv_tail2: u64 = 0,
+    used: i64 = 0,
 }
 
 // Exact 512-byte (1 << 9) key verification slot (129 + 258 + 125 = 512).
@@ -97,32 +100,35 @@ struct PfFastH2 {
     rsv_h2: u8[63] = [0; 63],
 }
 
-var pf_fr_meta: PfFastMeta[256] = [PfFastMeta {}; 256];
-var pf_fr_key: PfFastKey[256] = [PfFastKey {}; 256];
-var pf_fr_h1: PfFastH1[256] = [PfFastH1 {}; 256];
-var pf_fr_h2: PfFastH2[256] = [PfFastH2 {}; 256];
+// Lazily allocated 4-way associative tables (128 sets x 4 ways = 512 slots); zero startup RSS until first insert.
+var pf_fr_meta: PfFastMeta[>..<] = [];
+var pf_fr_key: PfFastKey[>..<] = [];
+var pf_fr_h1: PfFastH1[>..<] = [];
+var pf_fr_h2: PfFastH2[>..<] = [];
 var pf_fr_count: i64 = 0;
 var pf_fr_br_count: i64 = 0;
 var pf_fr_gz_count: i64 = 0;
+var pf_fr_clock: i64 = 0;
 var pf_fr_gen: u64 = 1;
-
-struct PfDynEnt {
-    gen: u64 = 0,
-    addr: i64 = -1,
-    ssl_srv: i64 = -1,
-    srv: i32 = -1,
-    loc: i32 = -1,
-    uri: u8[..64] = [],
-}
-var pf_dyn_cache: PfDynEnt[16] = [PfDynEnt {}; 16];
-var pf_dyn_gen: u64 = 1;
 
 var pf_chk_path: u8[>..<] = [];
 
+inline fn pf_fr_ensure() {
+    if pf_fr_meta.len == 0 {
+        for i in PF_FR_N {
+            pf_fr_meta.push(PfFastMeta {});
+            pf_fr_key.push(PfFastKey {});
+            pf_fr_h1.push(PfFastH1 {});
+            pf_fr_h2.push(PfFastH2 {});
+        }
+    }
+}
+
 fn pf_fr_clear() {
-    pf_dyn_gen++;
     if pf_fr_count == 0 && pf_fr_br_count == 0 && pf_fr_gz_count == 0 { return; }
-    for i in PF_FR_N { pf_fr_meta[i].valid = false; }
+    if pf_fr_meta.len > 0 {
+        for i in PF_FR_N { pf_fr_meta[i].valid = false; }
+    }
     pf_fr_count = 0;
     pf_fr_br_count = 0;
     pf_fr_gz_count = 0;
@@ -159,13 +165,41 @@ checkfree fn pf_fr_clean_key(host: const u8[:], uri: const u8[:]) -> bool {
     return true;
 }
 
+// Picks an exact-matching way in the 4-way set, else the first empty way, else the least-recently-used way.
+fn pf_fr_pick_slot(h: u64, addr: i64, ssl_srv: i64, enc: u8, host: const u8[:], uri: const u8[:]) -> i64 {
+    pf_fr_ensure();
+    let base = ((h & PF_FR_SET_MASK) << 2) as! i64;
+    var empty: i64 = -1;
+    var lru: i64 = base;
+    var lru_used: i64 = pf_fr_meta[base].used;
+    for w in 4 {
+        let s = base + w;
+        let m .= pf_fr_meta[s];
+        if !m.valid {
+            if empty < 0 { empty = s; }
+            continue;
+        }
+        if m.h == h && m.addr == addr && m.ssl_srv == ssl_srv && m.enc == enc {
+            let k .= pf_fr_key[s];
+            if k.uri[..] == uri && k.host[..] == host { return s; }
+        }
+        if m.used < lru_used {
+            lru_used = m.used;
+            lru = s;
+        }
+    }
+    return if empty >= 0 { empty } else { lru };
+}
+
 fn pf_fr_fill_common(slot: i64, h: u64, addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, host: const u8[:], uri: const u8[:]) {
     pf_fr_gen++;
-    let s = slot & 255;
+    pf_fr_clock++;
+    let s = slot & PF_FR_MASK;
     let L .= hc_locs[loc];
     let S .= hc_srvs[srv];
     var m .= pf_fr_meta[s];
     m.h = h;
+    m.used = pf_fr_clock;
     m.addr = addr;
     m.ssl_srv = ssl_srv;
     m.enc = enc;
@@ -213,7 +247,7 @@ fn pf_fr_put_ret(addr: i64, ssl_srv: i64, srv: i64, loc: i64, host: const u8[:],
     let L .= hc_locs[loc];
     let body = hs(L.fast_ret_body);
     let h = pf_fr_hash(addr, ssl_srv, 0, host, uri);
-    let slot = (h & PF_FR_MASK) as! i64;
+    let slot = pf_fr_pick_slot(h, addr, ssl_srv, 0, host, uri);
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
     let was_enc = if m.valid { m.enc } else { 0 };
@@ -266,7 +300,7 @@ fn pf_fr_put_static(addr: i64, ssl_srv: i64, srv: i64, loc: i64, ent: i64, host:
     if !fe.live || fe.st.size > PF_FR_STATIC_MAX || fe.ct_loc != loc { return; }
     let L .= hc_locs[loc];
     let h = pf_fr_hash(addr, ssl_srv, 0, host, uri);
-    let slot = (h & PF_FR_MASK) as! i64;
+    let slot = pf_fr_pick_slot(h, addr, ssl_srv, 0, host, uri);
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
     let was_enc = if m.valid { m.enc } else { 0 };
@@ -340,7 +374,7 @@ fn pf_fr_put_static_enc(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, en
     if !fe.live || fe.st.size > PF_FR_STATIC_MAX { return; }
     let L .= hc_locs[loc];
     let h = pf_fr_hash(addr, ssl_srv, enc, host, uri);
-    let slot = (h & PF_FR_MASK) as! i64;
+    let slot = pf_fr_pick_slot(h, addr, ssl_srv, enc, host, uri);
     var m .= pf_fr_meta[slot];
     let was_valid = m.valid;
     let was_enc = if m.valid { m.enc } else { 0 };
@@ -412,43 +446,41 @@ fn pf_fr_put_static_enc(addr: i64, ssl_srv: i64, enc: u8, srv: i64, loc: i64, en
     if !was_valid { pf_fr_count++; }
 }
 
-checkfree inline fn pf_fr_meta_match(h: u64, addr: i64, ssl_srv: i64, enc: u8) -> i64 {
-    let slot = (h & PF_FR_MASK) as! i64;
-    if slot < 0 || slot >= PF_FR_N { return -1; }
-    let m .= pf_fr_meta[slot];
-    if !m.valid || m.h != h || m.addr != addr || m.ssl_srv != ssl_srv || m.enc != enc { return -1; }
-    return slot;
+inline fn pf_fr_find_way(h: u64, addr: i64, ssl_srv: i64, enc: u8, host: const u8[:], uri: const u8[:]) -> i64 {
+    let base = ((h & PF_FR_SET_MASK) << 2) as! i64;
+    for w in 4 {
+        let s = base + w;
+        let m .= pf_fr_meta[s];
+        if !m.valid || m.h != h || m.addr != addr || m.ssl_srv != ssl_srv || m.enc != enc { continue; }
+        let k .= pf_fr_key[s];
+        if k.uri[..] == uri && k.host[..] == host {
+            pf_fr_clock++;
+            pf_fr_meta[s].used = pf_fr_clock;
+            return s;
+        }
+    }
+    return -1;
 }
 
-// Single-hash lookup for enc=1 (.br), enc=2 (.gz), then enc=0 (identity/always) — out-of-line to avoid I-cache bloat.
+// 4-way set-associative lookup for enc=1 (.br), enc=2 (.gz), then enc=0 (identity/always) - out-of-line to avoid I-cache bloat.
 fn pf_fr_lookup_enc(addr: i64, ssl_srv: i64, ae_br: bool, ae_gz: bool, host: const u8[:], uri: const u8[:]) -> i64 {
-    if pf_fr_count == 0 { return -1; }
+    if pf_fr_count == 0 || pf_fr_meta.len == 0 { return -1; }
     let base = pf_fr_base_hash(addr, ssl_srv, host, uri);
     if ae_br && pf_fr_br_count > 0 {
-        let h1 = hash_fast_mix(base, 1);
-        let s1 = pf_fr_meta_match(h1, addr, ssl_srv, 1);
-        if s1 >= 0 {
-            let k1 .= pf_fr_key[s1 & 255];
-            if k1.uri[..] == uri && k1.host[..] == host { return s1; }
-        }
+        let s1 = pf_fr_find_way(hash_fast_mix(base, 1), addr, ssl_srv, 1, host, uri);
+        if s1 >= 0 { return s1; }
     }
     if ae_gz && pf_fr_gz_count > 0 {
-        let h2 = hash_fast_mix(base, 2);
-        let s2 = pf_fr_meta_match(h2, addr, ssl_srv, 2);
+        let s2 = pf_fr_find_way(hash_fast_mix(base, 2), addr, ssl_srv, 2, host, uri);
         if s2 >= 0 {
-            let m2 .= pf_fr_meta[s2 & 255];
-            if !((m2.deny_ae & 1) != 0 && ae_br) {
-                let k2 .= pf_fr_key[s2 & 255];
-                if k2.uri[..] == uri && k2.host[..] == host { return s2; }
-            }
+            let m2 .= pf_fr_meta[s2];
+            if !((m2.deny_ae & 1) != 0 && ae_br) { return s2; }
         }
     }
-    let s0 = pf_fr_meta_match(base, addr, ssl_srv, 0);
+    let s0 = pf_fr_find_way(base, addr, ssl_srv, 0, host, uri);
     if s0 < 0 { return -1; }
-    let m0 .= pf_fr_meta[s0 & 255];
+    let m0 .= pf_fr_meta[s0];
     if ((m0.deny_ae & 1) != 0 && ae_br) || ((m0.deny_ae & 2) != 0 && ae_gz) { return -1; }
-    let k0 .= pf_fr_key[s0 & 255];
-    if k0.uri[..] != uri || k0.host[..] != host { return -1; }
     return s0;
 }
 
@@ -473,7 +505,9 @@ fn pf_fr_check_absent(base: const u8[:], suf: const u8[:], valid_ms: i64, cache_
 
 // Invalidates a cached slot while keeping pf_fr_count / pf_fr_br_count / pf_fr_gz_count exact.
 fn pf_fr_invalidate(s: i64) {
-    var m .= pf_fr_meta[s];
+    if pf_fr_meta.len == 0 { return; }
+    let slot = s & PF_FR_MASK;
+    var m .= pf_fr_meta[slot];
     if !m.valid { return; }
     m.valid = false;
     if pf_fr_count > 0 { pf_fr_count--; }
@@ -524,7 +558,7 @@ fn pf_fr_validate_static_slow(s: i64) -> bool {
 
 // Slow path for pf_fr_validate_h1: static stat check (at most 1/tick or 1/ofc_valid) and 1s H1 Date refresh.
 fn pf_fr_validate_h1_slow(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     var m .= pf_fr_meta[s];
     if m.kind == 2 && !pf_fr_validate_static_slow(s) { return false; }
     if m.h1_date_sec != ht_sec {
@@ -536,7 +570,7 @@ fn pf_fr_validate_h1_slow(slot: i64) -> bool {
 }
 
 inline fn pf_fr_validate_h1_ent(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     let m .= pf_fr_meta[s];
     if m.kind == 1 && m.h1_date_sec == ht_sec { return true; }
     var ok = false;
@@ -554,7 +588,7 @@ inline fn pf_fr_validate_h1_ent(slot: i64) -> bool {
 
 // Slow path for pf_fr_validate_h2: static stat check (Date is encoded per-connection via H2Enc).
 fn pf_fr_validate_h2_slow(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     let m .= pf_fr_meta[s];
     if !m.h2_ok { return false; }
     if m.kind == 2 && !pf_fr_validate_static_slow(s) { return false; }
@@ -562,7 +596,7 @@ fn pf_fr_validate_h2_slow(slot: i64) -> bool {
 }
 
 inline fn pf_fr_validate_h2_ent(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     let m .= pf_fr_meta[s];
     if !m.h2_ok { return false; }
     if m.kind == 1 { return true; }
@@ -579,87 +613,9 @@ inline fn pf_fr_validate_h2_ent(slot: i64) -> bool {
     return true;
 }
 
-// Clean dynamic URI path validator (before '?'): rejects traversal, percent-encoding, control bytes, fragments.
-checkfree fn pf_clean_dyn_path(uri: const u8[:]) -> bool {
-    if uri.len == 0 || uri.len > 256 || uri[0] != '/' { return false; }
-    var prev: u8 = 0;
-    for b in uri {
-        if b <= 0x20 || b >= 0x7f || b == '%' || b == '#' || b == 92 || b == '"' { return false; }
-        if prev == '/' && (b == '/' || b == '.') { return false; }
-        prev = b;
-    }
-    return true;
-}
-
-// Fast zero-alloc server + location resolver for single-vhost addresses without regex locations.
-// Returns true iff the matched location has L.fast_dyn == true (safe to dispatch via hm_fast_dyn).
-fn pf_dyn_match(addr: i64, ssl_srv: i64, host: const u8[:], uri: const u8[:], out_srv: i64&, out_loc: i64&) -> bool {
-    if !hc_has_fast_dyn || addr < 0 || addr >= hc_addrs.len { return false; }
-    var dslot: i64 = -1;
-    if uri.len <= 64 {
-        dslot = (hash_fast2(addr as! u64, (ssl_srv + 2) as! u64, uri, uri[0..0]) & 15) as! i64;
-        let de .= pf_dyn_cache[dslot];
-        if de.gen == pf_dyn_gen && de.addr == addr && de.ssl_srv == ssl_srv && de.uri[..] == uri {
-            out_srv = de.srv;
-            out_loc = de.loc;
-            return true;
-        }
-    }
-    let A .= hc_addrs[addr];
-    if A.has_regex { return false; }
-    let srv = if ssl_srv >= 0 { ssl_srv } else { A.def_srv };
-    if srv != A.def_srv { return false; }
-    for k in A.an_n {
-        if hc_anames[A.an_start + k].srv != srv { return false; }
-    }
-    if srv < 0 || srv >= hc_srvs.len { return false; }
-    let pl = hc_srvs[srv].loc;
-    let P .= hc_locs[pl];
-    if P.has_regex_kids { return false; }
-    var best: i64 = -1;
-    var blen: i64 = -1;
-    for k in P.kid_n {
-        let li = P.kid_start + k;
-        let L .= hc_locs[li];
-        if L.regex != 0 || L.named { continue; }
-        let nm = hs(L.name);
-        if L.exact {
-            if nm == uri {
-                if L.kid_n > 0 || !L.fast_dyn { return false; }
-                out_srv = srv;
-                out_loc = li;
-                if dslot >= 0 {
-                    var de .= pf_dyn_cache[dslot];
-                    de.gen = pf_dyn_gen; de.addr = addr; de.ssl_srv = ssl_srv;
-                    de.srv = srv as! i32; de.loc = li as! i32;
-                    de.uri.clear(); de.uri.append(uri);
-                }
-                return true;
-            }
-            continue;
-        }
-        if nm.len <= uri.len && uri[..nm.len] == nm && nm.len > blen {
-            blen = nm.len;
-            best = li;
-        }
-    }
-    if best < 0 { best = pl; }
-    let BL .= hc_locs[best];
-    if BL.kid_n > 0 || !BL.fast_dyn { return false; }
-    out_srv = srv;
-    out_loc = best;
-    if dslot >= 0 {
-        var de .= pf_dyn_cache[dslot];
-        de.gen = pf_dyn_gen; de.addr = addr; de.ssl_srv = ssl_srv;
-        de.srv = srv as! i32; de.loc = best as! i32;
-        de.uri.clear(); de.uri.append(uri);
-    }
-    return true;
-}
-
 // Static validation for H3 (Date and QPACK fields are encoded per-connection via QpEnc from pf_fr_h2).
 inline fn pf_fr_validate_h3_ent(slot: i64) -> bool {
-    let s = slot & 255;
+    let s = slot & PF_FR_MASK;
     if !pf_fr_meta[s].h3_ok { return false; }
     return pf_fr_validate_h2_ent(s);
 }
@@ -958,274 +914,4 @@ inline fn pf_clean_host(host: const u8[:]) -> bool {
     pf_last_host.clear();
     pf_last_host.append(host);
     return true;
-}
-
-checkfree inline fn pf_hex_digit(ch: u8) -> i64 {
-    if ch >= '0' && ch <= '9' { return (ch - '0') as i64; }
-    if ch >= 'a' && ch <= 'f' { return (ch - 'a' + 10) as i64; }
-    if ch >= 'A' && ch <= 'F' { return (ch - 'A' + 10) as i64; }
-    return -1;
-}
-
-var pf_dyn_body: u8[..256] = [];
-
-// Zero-copy HTTP/1.1 dynamic GET & inline small POST (CL <= 256 or chunked <= 256) scanner with strict header whitelist.
-// Returns 1 on complete clean request (body either in buf[body_s..body_e] when !is_chunked, or in pf_dyn_body when is_chunked), 0 otherwise.
-fn pf_scan_h1_dyn(buf: const u8[:], pos: i64,
-                  method: i64&,
-                  path_s: i64&, path_e: i64&,
-                  arg_s: i64&, arg_e: i64&,
-                  host_s: i64&, host_e: i64&,
-                  ua_s: i64&, ua_e: i64&,
-                  body_s: i64&, body_e: i64&,
-                  is_chunked: bool&,
-                  hdr_cnt: i64&,
-                  hdr_len: i64&,
-                  want_close: bool&,
-                  next_pos: i64&) -> i64 {
-    if pos < 0 || pos >= buf.len { return 0; }
-    let b = buf[pos..];
-    if b.len < 18 { return 0; }
-    var m: i64 = 0;
-    var p: i64 = 0;
-    if b[0] == 'G' && b[1] == 'E' && b[2] == 'T' && b[3] == ' ' && b[4] == '/' {
-        m = M_GET;
-        p = 4;
-    } else if b[0] == 'P' && b[1] == 'O' && b[2] == 'S' && b[3] == 'T' && b[4] == ' ' && b[5] == '/' {
-        m = M_POST;
-        p = 5;
-    } else {
-        return 0;
-    }
-    let us = p;
-    var pe: i64 = -1;
-    var as0: i64 = -1;
-    var prev: u8 = 0;
-    while p < b.len {
-        let ch = b[p];
-        if ch == ' ' { break; }
-        if ch <= 0x20 || ch >= 0x7f || ch == '#' { return 0; }
-        if pe < 0 {
-            if ch == '?' {
-                pe = p;
-                as0 = p + 1;
-            } else {
-                if ch == '%' || ch == 92 || ch == '"' { return 0; }
-                if prev == '/' && (ch == '/' || ch == '.') { return 0; }
-                prev = ch;
-            }
-        }
-        p++;
-        if p - us > 256 { return 0; }
-    }
-    if p >= b.len { return 0; }
-    if pe < 0 { pe = p; }
-    let ae = if as0 >= 0 { p } else { pe };
-    if as0 < 0 { as0 = pe; }
-    let ver = b[p..];
-    if ver.len < 11 { return 0; }
-    if ver[0] != ' ' || ver[1] != 'H' || ver[2] != 'T' || ver[3] != 'T' || ver[4] != 'P'
-        || ver[5] != '/' || ver[6] != '1' || ver[7] != '.' || ver[8] != '1'
-        || ver[9] != 13 || ver[10] != 10 {
-        return 0;
-    }
-    p += 11;
-    var hs_pos: i64 = -1;
-    var he_pos: i64 = -1;
-    var uas: i64 = -1;
-    var uae: i64 = -1;
-    var hdrs: i64 = 0;
-    var got_conn = false;
-    var req_close = false;
-    var got_cl = false;
-    var cl_val: i64 = 0;
-    var got_te = false;
-    loop {
-        if p >= b.len { return 0; }
-        let rem = b[p..];
-        if rem.len < 2 { return 0; }
-        if rem[0] == 13 && rem[1] == 10 {
-            if hs_pos < 0 || !pf_clean_host(b[hs_pos..he_pos]) { return 0; }
-            let h_end = p + 2;
-            p = h_end;
-            if m == M_GET {
-                if got_cl || got_te { return 0; }
-                method = m;
-                path_s = pos + us; path_e = pos + pe;
-                arg_s = pos + as0; arg_e = pos + ae;
-                host_s = pos + hs_pos; host_e = pos + he_pos;
-                ua_s = if uas >= 0 { pos + uas } else { -1 };
-                ua_e = if uae >= 0 { pos + uae } else { -1 };
-                body_s = pos + p; body_e = pos + p;
-                is_chunked = false;
-                hdr_cnt = hdrs;
-                hdr_len = h_end;
-                want_close = req_close;
-                next_pos = pos + p;
-                return 1;
-            }
-            if (got_cl && got_te) || (!got_cl && !got_te) { return 0; }
-            if got_cl {
-                if p + cl_val > b.len { return 0; }
-                method = m;
-                path_s = pos + us; path_e = pos + pe;
-                arg_s = pos + as0; arg_e = pos + ae;
-                host_s = pos + hs_pos; host_e = pos + he_pos;
-                ua_s = if uas >= 0 { pos + uas } else { -1 };
-                ua_e = if uae >= 0 { pos + uae } else { -1 };
-                body_s = pos + p; body_e = pos + p + cl_val;
-                is_chunked = false;
-                hdr_cnt = hdrs;
-                hdr_len = h_end;
-                want_close = req_close;
-                next_pos = pos + p + cl_val;
-                return 1;
-            }
-            // Inline simple chunked body (no extensions, no trailers, <= 256 B)
-            pf_dyn_body.clear();
-            loop {
-                if p >= b.len { return 0; }
-                var sz: i64 = 0;
-                var digits = 0;
-                while p < b.len {
-                    let d = pf_hex_digit(b[p]);
-                    if d < 0 { break; }
-                    sz = sz * 16 + d;
-                    digits++;
-                    p++;
-                    if sz > 256 || digits > 8 { return 0; }
-                }
-                if digits == 0 || p + 1 >= b.len || b[p] != 13 || b[p + 1] != 10 { return 0; }
-                p += 2;
-                if sz == 0 {
-                    if p + 1 >= b.len || b[p] != 13 || b[p + 1] != 10 { return 0; }
-                    p += 2;
-                    method = m;
-                    path_s = pos + us; path_e = pos + pe;
-                    arg_s = pos + as0; arg_e = pos + ae;
-                    host_s = pos + hs_pos; host_e = pos + he_pos;
-                    ua_s = if uas >= 0 { pos + uas } else { -1 };
-                    ua_e = if uae >= 0 { pos + uae } else { -1 };
-                    body_s = 0; body_e = pf_dyn_body.len;
-                    is_chunked = true;
-                    hdr_cnt = hdrs;
-                    hdr_len = h_end;
-                    want_close = req_close;
-                    next_pos = pos + p;
-                    return 1;
-                }
-                if p + sz + 2 > b.len || pf_dyn_body.len + sz > 256 { return 0; }
-                pf_dyn_body.append(b[p..p + sz]);
-                p += sz;
-                if b[p] != 13 || b[p + 1] != 10 { return 0; }
-                p += 2;
-            }
-            return 0;
-        }
-        hdrs++;
-        if hdrs > 16 { return 0; }
-        let ns = p;
-        while p < b.len {
-            let ch = b[p];
-            if ch == ':' { break; }
-            if ch <= 0x20 || ch >= 0x7f { return 0; }
-            p++;
-            if p - ns > 24 { return 0; }
-        }
-        if p >= b.len || b[p] != ':' { return 0; }
-        let nlen = p - ns;
-        let name = b[ns..p];
-        p++;
-        while p < b.len && b[p] == ' ' { p++; }
-        let vs = p;
-        var ve = vs;
-        while p < b.len {
-            let ch = b[p];
-            if ch == 13 { break; }
-            if ch < 0x20 || ch >= 0x7f { return 0; }
-            p++;
-            if ch != ' ' { ve = p; }
-        }
-        if p >= b.len { return 0; }
-        let eol = b[p..];
-        if eol.len < 2 || eol[0] != 13 || eol[1] != 10 { return 0; }
-        p += 2;
-        if nlen == 4 && pf_ascii_eq_ci(name, "host") {
-            if hs_pos >= 0 || ve <= vs || ve - vs > 128 { return 0; }
-            hs_pos = vs; he_pos = ve;
-        } else if nlen == 10 && pf_ascii_eq_ci(name, "connection") {
-            if got_conn || ve <= vs || ve > b.len { return 0; }
-            got_conn = true;
-            let cv = b[vs..ve];
-            if pf_ascii_eq_ci(cv, "close") { req_close = true; }
-            else if !pf_ascii_eq_ci(cv, "keep-alive") { return 0; }
-        } else if nlen == 10 && pf_ascii_eq_ci(name, "user-agent") {
-            if uas >= 0 || ve <= vs { return 0; }
-            uas = vs; uae = ve;
-        } else if nlen == 14 && m == M_POST && pf_ascii_eq_ci(name, "content-length") {
-            if got_cl || got_te || ve <= vs || ve - vs > 3 { return 0; }
-            var cl: i64 = 0;
-            for k in vs..ve {
-                let d = b[k];
-                if d < '0' || d > '9' { return 0; }
-                cl = cl * 10 + (d - '0') as i64;
-            }
-            if cl > 256 { return 0; }
-            got_cl = true;
-            cl_val = cl;
-        } else if nlen == 17 && m == M_POST && pf_ascii_eq_ci(name, "transfer-encoding") {
-            if got_te || got_cl || ve <= vs || !pf_ascii_eq_ci(b[vs..ve], "chunked") { return 0; }
-            got_te = true;
-        } else if nlen == 12 && m == M_POST && pf_ascii_eq_ci(name, "content-type") {
-            // Harmless for fast_dyn POST
-        } else if (nlen == 6 && pf_ascii_eq_ci(name, "accept"))
-            || (nlen == 7 && pf_ascii_eq_ci(name, "referer"))
-            || (nlen == 15 && pf_ascii_eq_ci(name, "accept-encoding"))
-            || (nlen == 15 && pf_ascii_eq_ci(name, "accept-language")) {
-            // Harmless for fast_dyn (!gz_on && !gunzip && !brs && !gzs && cs_charset < 0)
-        } else {
-            return 0;
-        }
-    }
-    return 0;
-}
-
-const PF_DPAIRS = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
-var pf_dyn_pre_sec: i64 = -1;
-var pf_dyn_pre0: u8[..96] = [];
-var pf_dyn_pre1: u8[..96] = [];
-
-fn pf_dyn_refresh_pre() {
-    pf_dyn_pre0.clear();
-    pf_dyn_pre0.append("HTTP/1.1 200 OK\r\nServer: nginx\r\nDate: ");
-    pf_dyn_pre0.append(ht_http);
-    pf_dyn_pre0.append("\r\nContent-Type: ");
-    pf_dyn_pre1.clear();
-    pf_dyn_pre1.append("HTTP/1.1 200 OK\r\nServer: nginx/1.30.8\r\nDate: ");
-    pf_dyn_pre1.append(ht_http);
-    pf_dyn_pre1.append("\r\nContent-Type: ");
-    pf_dyn_pre_sec = ht_sec;
-}
-
-// Formats a byte-identical NGINX HTTP/1.1 200 OK header block for L.fast_dyn responses into a reusable buffer.
-inline fn pf_write_h1_dyn_hdr(out: u8[..256]&, srv_tok: i64, ct: const u8[:], blen: i64, do_close: bool) {
-    if pf_dyn_pre_sec != ht_sec { pf_dyn_refresh_pre(); }
-    out.clear();
-    if srv_tok == 0 { out.append(pf_dyn_pre0[..]); } else { out.append(pf_dyn_pre1[..]); }
-    out.append(ct);
-    out.append("\r\nContent-Length: ");
-    if blen >= 0 && blen < 10 {
-        out.push('0' + (blen as! u8));
-    } else if blen >= 10 && blen < 100 {
-        let k = blen * 2;
-        out.append(PF_DPAIRS[k..k + 2]);
-    } else if blen >= 100 && blen < 10000 {
-        let hi = blen / 100;
-        let lo = (blen - hi * 100) * 2;
-        if hi < 10 { out.push('0' + (hi as! u8)); } else { out.append(PF_DPAIRS[hi * 2..hi * 2 + 2]); }
-        out.append(PF_DPAIRS[lo..lo + 2]);
-    } else {
-        format(out, blen);
-    }
-    out.append(if do_close { "\r\nConnection: close\r\n\r\n" } else { "\r\nConnection: keep-alive\r\n\r\n" });
 }

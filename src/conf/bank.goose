@@ -84,7 +84,6 @@ var bk_hc_prefix: u8[..4096] = [];
 var bk_hc_hostname: u8[..256] = [];
 var bk_hc_pid_path: u8[..4096] = [];
 var bk_hc_has_sent_http: bool = false;
-var bk_hc_has_ssl_vars: bool = false;
 var bk_hc_xaddrs: HXAddr[>..<] = [];
 var bk_sl_blk_secret: i64 = 0;
 var bk_sl_blk_var: i64 = 0;
@@ -252,7 +251,6 @@ fn bank_save() {
     bk_hc_hostname = copy(hc_hostname);
     bk_hc_pid_path = copy(hc_pid_path);
     bk_hc_has_sent_http = hc_has_sent_http;
-    bk_hc_has_ssl_vars = hc_has_ssl_vars;
     bk_hc_xaddrs = copy(hc_xaddrs);
     bk_sl_blk_secret = sl_blk_secret;
     bk_sl_blk_var = sl_blk_var;
@@ -447,7 +445,6 @@ fn bank_restore() {
     hc_hostname = copy(bk_hc_hostname);
     hc_pid_path = copy(bk_hc_pid_path);
     hc_has_sent_http = bk_hc_has_sent_http;
-    hc_has_ssl_vars = bk_hc_has_ssl_vars;
     hc_xaddrs = copy(bk_hc_xaddrs);
     sl_blk_secret = bk_sl_blk_secret;
     sl_blk_var = bk_sl_blk_var;
