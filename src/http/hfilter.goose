@@ -422,7 +422,8 @@ fn gz_body(r: Req&, data: const u8[:], last: bool, out: u8[>..<]&) {
     if r.gz_z < 0 {
         if r.gz_done { return; }
         if !last && data.len == 0 && !bf_flushing { return; }
-        if last && data.len > 0 {
+        // libdeflate emits a larger uncompressed stored block for tiny (<64 B) bodies; use streaming zlib there.
+        if last && data.len >= 64 {
             let bound = gz_compress_bound(data.len);
             if bound > 0 {
                 let at = out.len;
