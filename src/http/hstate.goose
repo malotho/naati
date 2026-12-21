@@ -54,7 +54,8 @@ struct Conn {
     nodelay: bool = false,                                   // TCP_NODELAY set (at the first keepalive or upstream hand-off)
     ktls: bool = true,                                       // TLS: file ranges may go by SSL_sendfile (until tl_sendfile says no)
     held: i64 = 0,                                           // pipelined: bytes at the front of the pending output that earlier requests produced (counted already)
-    held_after: i64 = 0,                                     // what follows once the held bytes are out (CS_HFLUSH): 0 close, 1 lingering close, 2 close as timed out (444)
+    held_after: i64 = 0,                                     // what follows once the held bytes are out (CS_HFLUSH): 0 close, 1 lingering close, 2 close as timed out (444), 3 resume keepalive
+    held_loc: i32 = -1,                                      // matched location index for held_after == 3 (send_timeout / keepalive_timeout)
     // PROXY protocol (http/hpp.goose): the header was read (pp_done); when it carried addresses (pp_have) the run
     // pb holds the source address text, the destination address text and the TLVs
     sclass: i64 = 0,            // stub_status: the counter this connection is in (1 reading, 2 writing, 3 waiting)

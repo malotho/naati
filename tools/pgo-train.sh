@@ -78,7 +78,7 @@ http {
             alias $DIR/html/;
             gzip on;
             gzip_min_length 100;
-            gzip_types text/plain text/html application/octet-stream;
+            gzip_types text/plain application/octet-stream;
         }
         location /cache/ {
             proxy_pass http://127.0.0.1:$PORT_UP/;
@@ -130,8 +130,10 @@ if curl --help all 2>/dev/null | grep -q -- '--http3-only'; then
     curl -sfk --http3-only -Z --parallel-max 32 \
         $(printf "https://127.0.0.1:$PORT_TLS/hello %.0s" $(seq 1 128)) \
         $(printf "https://127.0.0.1:$PORT_TLS/1k.html %.0s" $(seq 1 64)) \
-        $(printf "https://127.0.0.1:$PORT_TLS/gz/1k.html %.0s" $(seq 1 32)) \
         $(printf "https://127.0.0.1:$PORT_TLS/64k.bin %.0s" $(seq 1 32)) \
+        >/dev/null 2>&1 || true
+    curl -sfk --http3-only -H "Accept-Encoding: gzip" -Z --parallel-max 16 \
+        $(printf "https://127.0.0.1:$PORT_TLS/gz/1k.html %.0s" $(seq 1 32)) \
         >/dev/null 2>&1 || true
 fi
 

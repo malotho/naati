@@ -1801,6 +1801,7 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
     var pos: i64 = 0;
     var served: i64 = 0;
     var last_ka_to: i64 = 75000;
+    var last_loc: i32 = -1;
     var tx_err = false;
     var tx_partial = false;
     let elapsed = ht_mono - c.start_ms;
@@ -1846,15 +1847,16 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         if w < 0 {
             if -w == E_AGAIN {
                 if tl_has_pending_write(c.ssl) {
-                    hn_tls_spill_tail(c, h1.wire[..], body, 0);
                     if m.alog_file >= 0 {
                         let rs = if ref_s >= 0 { ib[ref_s..ref_e] } else { ib[0..0] };
                         let us = if ua_s >= 0 { ib[ua_s..ua_e] } else { ib[0..0] };
                         hl_access_fast(c, m.alog_file, ib[uri_s..uri_e], m.body_len, rs, us, " HTTP/1.1\" 200 ");
                     }
+                    hn_tls_spill_tail(c, h1.wire[..], body, 0);
                     pos = next_pos;
                     served++;
                     last_ka_to = m.ka_timeout;
+                    last_loc = m.loc;
                     tx_partial = true;
                 }
                 break;
@@ -1870,7 +1872,12 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         pos = next_pos;
         served++;
         last_ka_to = m.ka_timeout;
+        last_loc = m.loc;
         if w < wlen {
+            if !tl_has_pending_write(c.ssl) {
+                tx_err = true;
+                break;
+            }
             hn_tls_spill_tail(c, h1.wire[..], body, w);
             tx_partial = true;
             break;
@@ -1905,6 +1912,7 @@ fn hn_fast_h1_tls(idx: i64, was_ka: bool) -> i64 {
         }
         c.ib_len = left;
         c.in_pos = 0;
+        c.held_loc = last_loc;
         c.held_after = 3;
         pf_enter_hflush(idx);
         return 1;
@@ -2825,7 +2833,9 @@ fn pf_enter_hflush(idx: i64) {
     if c.sx >= 0 { sr_free_conn(idx); }
     c.ob_len = c.ob_pos + c.held;   // what the closing request still had pending goes nowhere, as with the close
     c.st = CS_HFLUSH;
-    let hloc = if c.ri >= 0 { cq(c).loc } else { hc_srvs[hc_addrs[c.addr].def_srv].loc };
+    let hloc = if c.ri >= 0 { cq(c).loc }
+        else if c.held_loc >= 0 { c.held_loc as i64 }
+        else { hc_srvs[hc_addrs[c.addr].def_srv].loc };
     hn_timer(c, idx, hc_locs[hloc].send_timeout);
 }
 
@@ -2834,12 +2844,19 @@ fn pf_hflush_event(idx: i64) -> bool {
     let rc = pf_flush_held(c);
     if rc == 0 { return false; }
     hn_untimer(c);
-    if rc < 0 { c.err = true; c.held = 0; hn_close(idx); return false; }
+    if rc < 0 { c.err = true; c.held = 0; c.held_loc = -1; hn_close(idx); return false; }
     if c.held_after == 3 {
+        let hloc = if c.held_loc >= 0 { c.held_loc as i64 }
+            else { hc_srvs[if c.ssl_srv >= 0 { c.ssl_srv } else { hc_addrs[c.addr].def_srv }].loc };
         c.held_after = 0;
+        c.held_loc = -1;
+        let tight = hn_live >= 1024;
+        if (c.ob_cap > 16384 || (tight && c.ob_cap > 0)) && c.held == 0 && c.ob_pos == c.ob_len {
+            hn_free_run(c.ob_off, c.ob_cap); c.ob_pos = 0; c.ob_len = 0;
+        }
         if c.ib_len > 0 { hn_new_request(idx, true); return true; }
-        let def = if c.ssl_srv >= 0 { c.ssl_srv } else { hc_addrs[c.addr].def_srv };
-        let kto = hc_locs[hc_srvs[def].loc].ka_timeout;
+        if c.ib_cap > 2048 || (tight && c.ib_cap > 0) { hn_free_run(c.ib_off, c.ib_cap); }
+        let kto = hc_locs[hloc].ka_timeout;
         if hn_exiting || kto == 0 { hn_close(idx); return false; }
         c.st = CS_KEEPALIVE;
         if st_on { st_class(c, 3); }
@@ -2848,6 +2865,7 @@ fn pf_hflush_event(idx: i64) -> bool {
         if hn_live >= 512 && c.ssl != 0 { tl_shed_buffers(c.ssl); }
         return false;
     }
+    c.held_loc = -1;
     if c.held_after == 1 { c.held_after = 0; hn_set_lingering(idx); return false; }
     if c.held_after == 2 { c.timedout = true; }
     hn_close(idx);

@@ -155,7 +155,7 @@ build/sbin/nginx-pgo: $(RUNTIME_C) $(SRC) src/core/build_conf.goose $(PGO_TRAIN)
 	  $(REL_CC) -O2 -march=native -DGS_SIMD=0 -fprofile-instr-generate=build/obj/pgo/%p.profraw $(SEC_FLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o build/obj/pgo/nginx-gen $(LIBS) $(NLIBS); \
 	  sh $(PGO_TRAIN) build/obj/pgo/nginx-gen; \
 	  llvm-profdata merge -output=build/obj/pgo/default.profdata build/obj/pgo/*.profraw; \
-	  $(REL_CC) $(CFLAGS_REL) -fprofile-instr-use=build/obj/pgo/default.profdata -mllvm -pgso=false -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(LIBS) $(NLIBS); \
+	  $(REL_CC) $(CFLAGS_REL) -fprofile-instr-use=build/obj/pgo/default.profdata -mllvm -pgso=false -Wl,-mllvm,-pgso=false -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(LIBS) $(NLIBS); \
 	else \
 	  PGO_CC="$(if $(REL_IS_CLANG),$(CC),$(REL_CC))"; \
 	  PGO_COMP="$(if $(REL_IS_CLANG),$(NGX_COMPILER),$(REL_COMPILER))"; \

@@ -88,7 +88,13 @@ gs_i32 gz_close(gs_i32 s) {
     gs_gz_slot slot = gs_gz[s];
     gs_gz[s].z = NULL;
     gs_gz[s].broken = 0;
-    if (!slot.broken && gs_gz_pool_n < GS_GZ_POOL_MAX) {
+    if (!slot.broken) {
+        if (gs_gz_pool_n >= GS_GZ_POOL_MAX) {
+            deflateEnd(gs_gz_pool[0].z);
+            free(gs_gz_pool[0].z);
+            memmove(&gs_gz_pool[0], &gs_gz_pool[1], (size_t)(GS_GZ_POOL_MAX - 1) * sizeof gs_gz_pool[0]);
+            gs_gz_pool_n = GS_GZ_POOL_MAX - 1;
+        }
         slot.z->next_in = NULL; slot.z->avail_in = 0;
         slot.z->next_out = NULL; slot.z->avail_out = 0;
         gs_gz_pool[gs_gz_pool_n++] = slot;

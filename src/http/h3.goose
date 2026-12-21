@@ -1998,7 +1998,7 @@ fn h3_header_filter(r: Req&) {
     if hsi < 0 || !h3_streams.items[hsi].live { return; }
     let st0 = h3_streams.items[hsi];
     let h = st0.h3;
-    if h < 0 || !h3_conns.items[h].live || st0.fin_sent || c.err { return; }
+    if h < 0 || !h3_conns.items[h].live || st0.fin_sent || c.err || !q_streams.items[st0.qsi].live || q_streams.items[st0.qsi].tx_reset { return; }
     let L .= hc_locs[r.loc];
     if r.method == M_HEAD { r.header_only = true; }
     let status = r.o_status;
