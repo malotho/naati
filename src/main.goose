@@ -14,6 +14,7 @@ import conf.parse;
 import conf.http_conf;
 import conf.http_compile;
 import http.hinit;
+import http.hmods;
 import conf.bank;
 import core.syslog;
 import upstream.uzone;
@@ -50,6 +51,7 @@ fn reload_failed() {
     for &x in core_xlogs { if x.fd > 2 { io_close(x.fd); } }
     for &p in sl_peers { if p.fd >= 0 { io_close(p.fd); } }
     bank_restore();
+    st_init();
     for &x in core_xlogs { x.fd = -1; }
     for &p in sl_peers { p.fd = -1; }
 }

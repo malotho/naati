@@ -1513,6 +1513,7 @@ fn up_send_response(idx: i64, ui: i64) {
         if rc < 0 {
             // a header filter failed (NGX_ERROR): the request is terminated, nothing is sent
             up_cache_drop_peer(u);
+            up_ext_report(r, u, u.sel.peer, 0);
             uc_free(u);
             u.phase = UP_DONE;
             if r.sr >= 0 { up_client_finalize(idx, RC_ERROR); return; }   // the whole request is terminated
@@ -1969,6 +1970,7 @@ fn up_client_error(idx: i64, ui: i64) {
     if u.has_peer && u.ub >= 0 { us_free_learn(u); }
     u.has_peer = false;
     if u.fd >= 0 { up_fd_close(u); }
+    up_ext_report(cq(hn_conns.items[idx]), u, u.sel.peer, 0);
     u.phase = UP_DONE;
     hn_close_request(idx, 0);
 }
@@ -2687,6 +2689,7 @@ fn up_client_timeout(idx: i64) {
     if u.has_peer && u.ub >= 0 { us_free_learn(u); }
     u.has_peer = false;
     if u.fd >= 0 { up_fd_close(u); }
+    up_ext_report(cq(c), u, u.sel.peer, 408);
     u.phase = UP_DONE;
     hn_close_request(idx, 408);
 }
@@ -2709,6 +2712,7 @@ fn up_xa_redirect(idx: i64, ui: i64) {
     }
     uc_release(u);
     u.cc = UpCache {};
+    up_ext_report(r, u, kpeer, 0);
     u.phase = UP_DONE;
     if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     var uri: u8[>..<] = [];

@@ -223,6 +223,7 @@ fn hn_close(idx: i64) {
     hn_free_run(c.ab_off, c.ab_cap);
     hn_free_run(c.ob_off, c.ob_cap);
     if !stream { hn_free_run(c.pb_off, c.pb_cap); }
+    if EXT_ACTIVE && c.has_req && !cq(c).logged { ext_request_done(cq(c)); }
     oh_free(c);
     c.h2s = -1;
     c.h3s = -1;
@@ -230,7 +231,6 @@ fn hn_close(idx: i64) {
     c.st = CS_FREE;
     c.gen = (c.gen + 1) & 0x0fffffff;   // token bits 61-63 mark upstream, keepalive, listen/signal events
     if c.gen == 0 { c.gen = 1; }
-    if EXT_ACTIVE && c.has_req && !cq(c).logged { ext_request_done(cq(c)); }
     c.has_req = false;
     hn_req_free(c);
     if !stream { hn_live--; }
@@ -2719,13 +2719,13 @@ fn http_worker_loop(sfd: i32) {
         to_run_timers();
         q_run_timers();
         hl_run_timers();
-        if EXT_ACTIVE { ext_timer_tick(ht_mono); }
         if to_ready.len > 0 { to_drain(); }
         if up_rs_mail.len > 0 { ml_rs_drain(); }
         if up_rs_ocsp.len > 0 { to_rs_drain(); }
         if sr_pending() { sr_drain(); }
         if h2_pending() { h2_run_posted(); }
         if h3_pending() { h3_run_posted(); }
+        if EXT_ACTIVE { ext_timer_tick(ht_mono); }
         if hn_accept_off_until > 0 && ht_mono >= hn_accept_off_until && !hn_exiting {
             hn_accept_off_until = 0;
             hn_listen_ctl(true);

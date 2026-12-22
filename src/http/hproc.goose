@@ -595,7 +595,11 @@ fn hx_phases(r: Req&, from: i64) -> i64 {
             r.acc_h = 0;
             let hmax = if EXT_ACTIVE { 4 } else { 3 };
             for h in h0..hmax {
-                let rc = if h == 0 { ac_handler(r) } else if h == 1 { ab_handler(r) } else if h == 2 { ar_handler(r) } else { ext_access(r) };
+                let rc = if EXT_ACTIVE {
+                    if h == 0 { ext_access(r) } else if h == 1 { ac_handler(r) } else if h == 2 { ab_handler(r) } else { ar_handler(r) }
+                } else {
+                    if h == 0 { ac_handler(r) } else if h == 1 { ab_handler(r) } else { ar_handler(r) }
+                };
                 if rc == RC_SUBWAIT { r.acc_h = h; return RC_SUBWAIT; }
                 if rc == RC_DECLINED { continue; }
                 if rc == RC_OK {
