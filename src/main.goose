@@ -14,10 +14,12 @@ import conf.parse;
 import conf.http_conf;
 import conf.http_compile;
 import http.hinit;
+import http.hmods;
 import conf.bank;
 import core.syslog;
 import upstream.uzone;
 import conf.http_limit;
+import ext.ext_conf;
 
 fn emerg(msg: const u8[:]) {
     var l: u8[>..] = [];
@@ -38,6 +40,7 @@ fn reload_config() -> bool {
     if !core_compile(g_prefix, g_cli.errlog, g_cli.has_errlog, err) { elog(L_EMERG, err); reload_failed(); return false; }
     if !http_init(g_prefix) { elog(L_EMERG, hc_err); reload_failed(); return false; }
     bank_drop();
+    ext_bank_commit();
     uz_drop_old();
     return true;
 }
@@ -48,6 +51,7 @@ fn reload_failed() {
     for &x in core_xlogs { if x.fd > 2 { io_close(x.fd); } }
     for &p in sl_peers { if p.fd >= 0 { io_close(p.fd); } }
     bank_restore();
+    st_init();
     for &x in core_xlogs { x.fd = -1; }
     for &p in sl_peers { p.fd = -1; }
 }

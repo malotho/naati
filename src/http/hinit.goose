@@ -22,6 +22,7 @@ import conf.http_compile;
 import conf.mail_conf;
 import upstream.uzone;
 import conf.stream_conf;
+import ext.ext_rt;
 
 struct HiOld { key: u8[..300], fd: i64 }      // key: the address as text (stable across reloads)
 var hi_old: HiOld[>..<] = [];
@@ -353,6 +354,7 @@ fn http_init(prefix: const u8[:]) -> bool {
     hi_create_temp_paths();
     if !uz_create() { tl_pw_settle(false); return false; }
     st_init();
+    if !ext_master_init() { tl_pw_settle(false); return false; }
     if !hi_open_logs() { hi_close_new_logs(oldfds); tl_pw_settle(false); return false; }
     if !hi_open_listeners() { hi_close_new_logs(oldfds); tl_pw_settle(false); return false; }
     tl_pw_settle(true);

@@ -16,6 +16,9 @@ import http.hrewrite;
 import conf.inet;
 import conf.hkeys;
 import conf.http_conf;
+import core.ext_api;
+import ext.ext_meta;
+import ext.ext_rt;
 import conf.http_map;
 import conf.http_misc;
 import http.hlimit;
@@ -68,6 +71,7 @@ recursive fn hm_var_stk(r: Req&, idx: i64) -> bool {
     else if u.mod == UM_AUTH_REQUEST { found = false; }
     else if u.mod == UM_SSI_DATE_LOCAL || u.mod == UM_SSI_DATE_GMT { ssi_date_var(r, u.mod == UM_SSI_DATE_GMT, hm_stk); }
     else if u.mod == UM_SLICE_RANGE { found = sl_var(r, hm_stk); }
+    else if EXT_ACTIVE && u.mod >= UM_EXT_BASE { found = ext_var_eval(r, u.mod, u.midx, hm_stk); }
     if !u.nocache {
         if found { hr_uvar_put(r, idx, hm_stk[base..]); } else { hr_uvar_put_nf(r, idx); }
     }

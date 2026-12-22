@@ -5,6 +5,7 @@ import std;
 import os;
 import core.build_conf;
 import core.sys;
+import ext.ext_meta;
 
 struct Cli {
     show_version: bool = false,
@@ -129,7 +130,7 @@ fn show_version_info(c: Cli&) {
         var built: u8[>..] = [];
         ngx_ssl_build(built);
         if !(run == built) { format(o, " (running with ", run, ")"); }
-        format(o, "\nTLS SNI support enabled\nconfigure arguments: ", NGX_CONFIGURE, "\n");
+        format(o, "\nTLS SNI support enabled\nconfigure arguments: ", NGX_CONFIGURE, EXT_CONFIGURE_ARGS, "\n");
     }
     write_stderr(o);
 }

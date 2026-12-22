@@ -1,2 +1,4 @@
 build/
+src/ext
+tests/unit/ext
 *.o

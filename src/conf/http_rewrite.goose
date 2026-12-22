@@ -16,6 +16,7 @@ import conf.parse;
 import conf.values;
 import conf.http_conf;
 import conf.http_compile;
+import ext.ext_conf;
 
 extern fn hr_re_names(h: u64, out: u8[>..]&) -> i32;
 
@@ -385,6 +386,7 @@ fn hr_block_done(b: Blk) -> bool {
         c.rw_start = -1; c.is_if = true; c.parent = b.loc; c.node = pi.node;
         hc_locs.push(c);
         let idx = hc_locs.len - 1;
+        ext_loc_merge(b.loc, idx);
         hr_codes[pi.op].a = idx;
         hc_queue.push(Blk { node: pi.node, loc: idx, srv: b.srv, level: 3 });
     }

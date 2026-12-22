@@ -44,6 +44,8 @@ import http.h2;
 import http.hproxy2;
 import quic.quic;
 import http.h3;
+import ext.ext_meta;
+import ext.ext_rt;
 
 let TOK_LISTEN: u64 = 0xFFFFFFFF00000000;
 let TOK_SIGNAL: u64 = 0xFFFFFFFE00000000;
@@ -221,6 +223,7 @@ fn hn_close(idx: i64) {
     hn_free_run(c.ab_off, c.ab_cap);
     hn_free_run(c.ob_off, c.ob_cap);
     if !stream { hn_free_run(c.pb_off, c.pb_cap); }
+    if EXT_ACTIVE && c.has_req && !cq(c).logged { ext_request_done(cq(c)); }
     oh_free(c);
     c.h2s = -1;
     c.h3s = -1;
@@ -246,8 +249,13 @@ fn hn_close_request(idx: i64, status: i64) {
             if c.h2s >= 0 { h2_log_sizes(c); }
             if c.h3s >= 0 { h3_log_sizes(c); }
             hm_request_done(r);
+            if EXT_ACTIVE && c.up >= 0 {
+                let u .= up_pool.items[c.up];
+                if u.cc.made && u.cc.path >= 0 && u.cc.status != 0 { ext_cache_done(r, u.cc.path, u.cc.status, c.sent); }
+            }
             hl_access(r);
             bf_done(r);
+            if EXT_ACTIVE { ext_request_done(r); }
         }
     }
     // the line is on disk before the peer sees the close (NGINX logs before closing): the socket closes after the
@@ -682,6 +690,10 @@ fn hn_process(idx: i64) {
         if sst != 0 { ho_reset(); hn_run_rc(idx, sst); return; }
     }
     if hc_locs[r.loc].rip_n > 0 { rip_handler(r); }      // the post-read phase (realip)
+    if EXT_ACTIVE {
+        let prc = ext_post_read(r);
+        if prc != RC_DECLINED { ho_reset(); hn_run_rc(idx, prc); return; }
+    }
     hn_run(idx, PH_SERVER_REWRITE);
 }
 
@@ -1146,7 +1158,17 @@ fn hn_set_keepalive(idx: i64) {
     let L .= hc_locs[r.loc];
     r.keepalive = false;
     r.action = ACT_CLOSING;
-    if !r.logged { r.logged = true; hm_request_done(r); hl_access(r); bf_done(r); }
+    if !r.logged {
+        r.logged = true;
+        hm_request_done(r);
+        if EXT_ACTIVE && c.up >= 0 {
+            let u .= up_pool.items[c.up];
+            if u.cc.made && u.cc.path >= 0 && u.cc.status != 0 { ext_cache_done(r, u.cc.path, u.cc.status, c.sent); }
+        }
+        hl_access(r);
+        bf_done(r);
+        if EXT_ACTIVE { ext_request_done(r); }
+    }
     if c.up >= 0 { up_release(idx); }
     if c.sx >= 0 { sr_free_conn(idx); }
     var ka_to: i64 = L.ka_timeout;
@@ -2249,6 +2271,7 @@ fn hn_close_all() {
 }
 
 fn hn_exit() {
+    if EXT_ACTIVE { ext_worker_exit(); }
     if !ccf.master { http_unlink_unix(); }
     up_ka_close_all();
     hl_flush();
@@ -2650,7 +2673,7 @@ fn http_worker_loop(sfd: i32) {
         let ur_more = ur_active && (ur_deferred_cqes.len > 0 || ur_wake_q.len > 0 || ur_rearm_q.len > 0 || ur_listen_retry
             || (ur_tx_waiters.len > 0 && ur_tx_free.len > 0)
             || (hn_exiting && (ur_closeq.len > 0 || ur_tx_dirty.len > 0 || ur_log_busy)));
-        let wait_ms = if h3_pending() || ur_more || hn_yield_q.len > 0 { 0 } else { hl_timer_wait(q_timer_wait(to_timer_wait(ss_timer_wait(sr_timer_wait(ml_timer_wait(up_timer_wait(hn_timer_wait()))))))) };
+        let wait_ms = if h3_pending() || ur_more || hn_yield_q.len > 0 { 0 } else { ext_timer_wait(hl_timer_wait(q_timer_wait(to_timer_wait(ss_timer_wait(sr_timer_wait(ml_timer_wait(up_timer_wait(hn_timer_wait())))))))) };
         if ur_active {
             if ur_deferred_cqes.len > 0 {
                 var ntake: i64 = ur_deferred_cqes.len;
@@ -2702,6 +2725,7 @@ fn http_worker_loop(sfd: i32) {
         if sr_pending() { sr_drain(); }
         if h2_pending() { h2_run_posted(); }
         if h3_pending() { h3_run_posted(); }
+        if EXT_ACTIVE { ext_timer_tick(ht_mono); }
         if hn_accept_off_until > 0 && ht_mono >= hn_accept_off_until && !hn_exiting {
             hn_accept_off_until = 0;
             hn_listen_ctl(true);

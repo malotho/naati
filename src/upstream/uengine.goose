@@ -35,6 +35,8 @@ import upstream.usticky;
 import upstream.ucache;
 import upstream.utls;
 import tls.tocsp;
+import ext.ext_meta;
+import ext.ext_rt;
 
 extern fn uio_connect_unix(fd: i32, path: const u8[:]) -> i32;
 extern fn uio_bind4(fd: i32, addr: u32, port: i32) -> i32;
@@ -100,7 +102,7 @@ struct UpCtx {
     // proxy_http_version 2 (http/hproxy2.goose): the stream state; sh2: the body goes out as DATA frames
     p2: Px2 = Px2 {}, sh2: bool = false,
     // $upstream_* states (r->upstream_states)
-    st: UpState[..16] = [], cur: i64 = -1,
+    st: UpState[..16] = [], cur: i64 = -1, ext_reported: i64 = 0,
     // the upstream connection
     fd: i32 = -1, cached: bool = false, c_requests: i64 = 0, c_start: i64 = 0, c_sent: i64 = 0,
     rready: bool = false, wready: bool = false, eof: bool = false, err: bool = false, timedout: bool = false,
@@ -1392,6 +1394,19 @@ fn up_next(idx: i64, ui: i64, ft0: i64) {
 }
 
 // ngx_http_upstream_finalize_request: rc 0 success, a status, or -1 (RC_ERROR).
+fn up_ext_report(r: Req&, u: UpCtx&, kpeer: i64, rc: i64) {
+    if !EXT_ACTIVE { return; }
+    for k in u.ext_reported..u.st.len {
+        let st .= u.st[k];
+        if st.has_peer {
+            let pidx = if k == u.cur { kpeer } else { -1 };
+            let ust = if st.status > 0 { st.status } else if k == u.cur && rc > 0 { rc } else { 0 };
+            ext_upstream_done(r, u.ub, pidx, rq_s(r, st.peer), ust, st.bytes_received, st.bytes_sent, st.response_time);
+        }
+    }
+    u.ext_reported = u.st.len;
+}
+
 fn up_finalize(idx: i64, ui: i64, rc: i64) {
     var c .= hn_conns.items[idx];
     var r .= cq(c);
@@ -1418,6 +1433,7 @@ fn up_finalize(idx: i64, ui: i64, rc: i64) {
     }
     let prev = u.phase;
     u.phase = UP_DONE;
+    if prev != UP_DONE { up_ext_report(r, u, kpeer, rc); }
     if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     if !u.header_sent || rc == 408 || rc == 499 {
         up_client_finalize(idx, if rc == -1 { 500 } else { rc });
@@ -1497,6 +1513,7 @@ fn up_send_response(idx: i64, ui: i64) {
         if rc < 0 {
             // a header filter failed (NGX_ERROR): the request is terminated, nothing is sent
             up_cache_drop_peer(u);
+            up_ext_report(r, u, u.sel.peer, 0);
             uc_free(u);
             u.phase = UP_DONE;
             if r.sr >= 0 { up_client_finalize(idx, RC_ERROR); return; }   // the whole request is terminated
@@ -1953,6 +1970,7 @@ fn up_client_error(idx: i64, ui: i64) {
     if u.has_peer && u.ub >= 0 { us_free_learn(u); }
     u.has_peer = false;
     if u.fd >= 0 { up_fd_close(u); }
+    up_ext_report(cq(hn_conns.items[idx]), u, u.sel.peer, 0);
     u.phase = UP_DONE;
     hn_close_request(idx, 0);
 }
@@ -2671,6 +2689,7 @@ fn up_client_timeout(idx: i64) {
     if u.has_peer && u.ub >= 0 { us_free_learn(u); }
     u.has_peer = false;
     if u.fd >= 0 { up_fd_close(u); }
+    up_ext_report(cq(c), u, u.sel.peer, 408);
     u.phase = UP_DONE;
     hn_close_request(idx, 408);
 }
@@ -2693,6 +2712,7 @@ fn up_xa_redirect(idx: i64, ui: i64) {
     }
     uc_release(u);
     u.cc = UpCache {};
+    up_ext_report(r, u, kpeer, 0);
     u.phase = UP_DONE;
     if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     var uri: u8[>..<] = [];
@@ -2893,6 +2913,7 @@ fn up_cache_stale(idx: i64, ui: i64) {
     var u .= up_pool.items[ui];
     if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     up_cache_drop_peer(u);
+    up_ext_report(r, u, u.sel.peer, 0);
     u.cc.status = CS_STALE;
     var rc: i64 = 500;
     if uc_reload(u) { rc = uc_send_head(idx, ui); }
@@ -2913,6 +2934,7 @@ fn up_cache_revalidated(idx: i64, ui: i64) {
     var upd = u.cc.updating_sec;
     var err = u.cc.error_sec;
     up_cache_drop_peer(u);
+    up_ext_report(r, u, u.sel.peer, 0);
     u.cc.status = CS_REVALIDATED;
     // Reset header-derived state accumulated during the 304 so uc_send_head re-parses cached Vary/flags cleanly once
     u.cc.vary = RStr {};

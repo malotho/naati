@@ -15,6 +15,7 @@ import http.htime;
 import http.hsys;
 import conf.http_cache;
 import upstream.ucache;
+import ext.ext_rt;
 
 struct WorkerProc { pid: i32, gen: i32, live: bool, slot: i64 = 0, kind: i64 = 0 }   // kind: 0 worker, 1 cache manager, 2 cache loader
 // ngx_worker: the worker's number (0 .. worker_processes - 1), kept by a respawned worker
@@ -109,6 +110,7 @@ fn spawn_worker(slot: i64, master_sfd: i32) {
         proc_set_title("nginx: worker process");
         let sfd = proc_signalfd();
         worker_setup();
+        ext_worker_init(slot);
         worker_run(sfd);
         exit(0);
     }
@@ -187,7 +189,7 @@ fn master_cycle<RELOAD>(cmdline: const u8[:]) {
                                 elog(L_NOTICE, str(proc_name(w.kind), " ", ce.pid, " exited with code ", ce.code));
                             }
                             let crashed = !(ce.kind == 1 && (ce.code == 0 || ce.code == 2));
-                            if crashed { uz_odd_scan(); }
+                            if crashed { uz_odd_scan(); ext_master_worker_crashed(ce.pid); }
                             if crashed && !quitting && !terminating && w.gen == gen_now {
                                 if w.kind == 0 { spawn_worker(w.slot, sfd); } else if w.kind == 1 { spawn_cache(1, sfd); }
                             }
@@ -210,6 +212,7 @@ fn master_cycle<RELOAD>(cmdline: const u8[:]) {
 fn single_cycle() {
     let sfd = proc_signalfd();
     worker_setup();
+    ext_worker_init(0);
     worker_run(sfd);
     exit(0);
 }

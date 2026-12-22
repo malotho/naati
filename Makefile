@@ -30,7 +30,7 @@ $(RUNTIME_C): $(GOOSE)
 runtime: $(RUNTIME_C)
 
 clean:
-	rm -rf build/runtime build/obj build/sbin
+	rm -rf build/runtime build/obj build/sbin build/ext src/ext tests/unit/ext
 
 # ---- product ----
 PREFIX                ?= /usr/local/nginx
@@ -57,6 +57,7 @@ ZLIB_BACKEND          ?= zlib
 ZLIB_NG_DIR           ?= build/deps/zlib-ng
 USE_LIBDEFLATE        ?= 0
 LIBDEFLATE_DIR        ?= build/deps/libdeflate
+ADD_MODULES           ?=
 ifneq ($(filter-out openssl awslc,$(TLS_BACKEND)),)
 $(error unknown TLS_BACKEND '$(TLS_BACKEND)': expected openssl or awslc)
 endif
@@ -99,16 +100,31 @@ DEFLATE_CFLAGS        :=
 DEFLATE_LIBS          :=
 DEFLATE_DEP_LIBS      :=
 endif
-DEP_CFLAGS             = $(TLS_CFLAGS) $(ZLIB_CFLAGS) $(DEFLATE_CFLAGS)
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+-include build/ext/ext.mk
+endif
+DEP_CFLAGS             = $(TLS_CFLAGS) $(ZLIB_CFLAGS) $(DEFLATE_CFLAGS) $(EXT_CFLAGS)
 DEP_LIBS               = $(TLS_DEP_LIBS) $(ZLIB_DEP_LIBS) $(DEFLATE_DEP_LIBS)
-NLIBS                  = -lpcre2-8 $(TLS_LIBS) $(ZLIB_LIBS) $(DEFLATE_LIBS) -lcrypt
-_BE_WANT              := $(TLS_BACKEND)|$(AWSLC_DIR)|$(ZLIB_BACKEND)|$(ZLIB_NG_DIR)|$(USE_LIBDEFLATE)|$(LIBDEFLATE_DIR)|$(DEFLATE_LIBS)
+NLIBS                  = -lpcre2-8 $(TLS_LIBS) $(ZLIB_LIBS) $(DEFLATE_LIBS) $(EXT_LIBS) -lcrypt
+_BE_WANT              := $(TLS_BACKEND)|$(AWSLC_DIR)|$(ZLIB_BACKEND)|$(ZLIB_NG_DIR)|$(USE_LIBDEFLATE)|$(LIBDEFLATE_DIR)|$(DEFLATE_LIBS)|$(ADD_MODULES)
 _BE_CUR               := $(shell cat build/obj/.backend 2>/dev/null)
 ifeq ($(_BE_WANT),$(_BE_CUR))
 _BE_NEED              :=
 else
 _BE_NEED              := FORCE
 endif
+_EXT_WANT             := $(ADD_MODULES)
+_EXT_CUR              := $(shell cat build/obj/.ext_modules 2>/dev/null)
+ifeq ($(_EXT_WANT),$(_EXT_CUR))
+_EXT_NEED             := $(if $(and $(wildcard build/ext/ext_meta.goose),$(wildcard build/ext/ext_conf.goose),$(wildcard build/ext/ext_rt.goose),$(wildcard build/ext/ext_native.h),$(wildcard build/ext/ext.mk),$(wildcard src/ext),$(if $(wildcard tests/unit),$(wildcard tests/unit/ext),ok)),,FORCE)
+else
+_EXT_NEED             := FORCE
+endif
+_EXT_DEPS             := $(if $(_EXT_NEED),,$(EXT_DEPS))
+export NAATI_BE_WANT  := $(_BE_WANT)
+export NAATI_EXT_WANT := $(_EXT_WANT)
+export NAATI_ADD_MODULES := $(ADD_MODULES)
+EXT_GEN                = build/ext/ext_meta.goose
 # Compiler identity as NGINX's auto/cc/name computes it (shown by -V).
 NGX_COMPILER := gcc $(shell $(CC) -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")
 SRC        := $(shell find src -name '*.goose') native/native.h native/io.h native/re.h native/proc.h native/tls.h native/shm.h native/http.h native/rewrite.h native/mods.h native/upstream.h native/gz.h native/stream.h native/cache.h native/uring.h
@@ -143,11 +159,20 @@ src/core/build_conf.goose: tools/modules.conf Makefile $(_BC_NEED)
 
 build/obj/.backend: $(_BE_NEED)
 	@mkdir -p build/obj
-	@printf '%s\n' '$(_BE_WANT)' > $@
+	@printf '%s\n' "$$NAATI_BE_WANT" > $@
+
+build/obj/.ext_modules: $(_EXT_NEED)
+	@mkdir -p build/obj
+	@printf '%s\n' "$$NAATI_EXT_WANT" > $@
+
+$(EXT_GEN): tools/gen-ext.pl build/obj/.ext_modules $(_EXT_DEPS)
+	perl tools/gen-ext.pl
+
+build/ext/ext.mk: $(EXT_GEN) ;
 
 .PHONY: nginx naati install
 nginx: build/sbin/nginx
-build/sbin/nginx: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
+build/sbin/nginx: $(RUNTIME_C) $(SRC) $(EXT_GEN) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose
 	$(CC) $(CFLAGS_HARD) $(DEP_CFLAGS) -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS)
@@ -163,7 +188,7 @@ install: build/sbin/naati
 	if [ "$(NGINX_COMPAT)" = "1" ]; then ln -sf naati "$(DESTDIR)$(SBINDIR)/nginx"; fi
 
 # Unit tests (-DGS_DEBUG=1): a FAIL line fails the target.
-unit: src/core/build_conf.goose $(RUNTIME_C) $(DEP_LIBS)
+unit: src/core/build_conf.goose $(EXT_GEN) $(RUNTIME_C) $(DEP_LIBS)
 	@mkdir -p build/test; fail=0; for t in tests/unit/*_test.goose; do \
 	  b=build/test/$$(basename $$t .goose); \
 	  out=$$($(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o $$b.c $$t 2>&1 && $(CC) -O1 -DGS_DEBUG=1 $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -Ibuild/runtime $$b.c $(RUNTIME_C) -o $$b $(NLIBS) $(LIBS) 2>&1 && $$b 2>&1); echo "$$out" | grep -E "PASS|FAIL" ; \
@@ -177,7 +202,7 @@ cloc:
 check-license:
 	tools/check-license.sh
 
-test-shm: $(RUNTIME_C) $(DEP_LIBS)
+test-shm: $(RUNTIME_C) $(EXT_GEN) $(DEP_LIBS)
 	mkdir -p build/tests
 	$(GOOSE) --include $(CURDIR)/native/native.h -o build/obj/shm_test.c tests/native/shm_test.goose
 	$(CC) $(CFLAGS_HARD) $(DEP_CFLAGS) -DGS_DEBUG=1 -Ibuild/runtime build/obj/shm_test.c $(RUNTIME_C) -o build/tests/shm_test $(NLIBS) $(LIBS)
@@ -188,13 +213,13 @@ test-ipv6: build/sbin/nginx
 
 # Debug build (-DGS_DEBUG=1): build/sbin/nginx-debug
 debug: build/sbin/nginx-debug
-build/sbin/nginx-debug: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
+build/sbin/nginx-debug: $(RUNTIME_C) $(SRC) $(EXT_GEN) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose
 	$(CC) -O1 -g1 -fno-var-tracking $(SEC_FLAGS) $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -DGS_DEBUG=1 -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS)
 
 # Fast development build (cc -O0, -DGS_DEBUG=1): build/sbin/nginx-dev
-dev: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
+dev: $(RUNTIME_C) $(SRC) $(EXT_GEN) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	@mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx-dev.c src/main.goose
 	$(CC) -O0 -g -DGS_DEBUG=1 $(DEP_CFLAGS) -Wno-unused-function -Wno-unused-variable -DNGX_COMPILER='"$(NGX_COMPILER)"' -Ibuild/runtime build/obj/nginx-dev.c $(RUNTIME_C) -o build/sbin/nginx-dev $(NLIBS) $(LIBS)
@@ -209,7 +234,7 @@ CFLAGS_REL   = -O3 -march=native -DGS_SIMD=0 $(REL_LTO) $(SEC_FLAGS) -Wno-unused
 
 .PHONY: release pgo debug
 release: build/sbin/nginx-release
-build/sbin/nginx-release: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
+build/sbin/nginx-release: $(RUNTIME_C) $(SRC) $(EXT_GEN) src/core/build_conf.goose build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose
 	$(REL_CC) $(CFLAGS_REL) $(DEP_CFLAGS) -DNGX_COMPILER='"$(REL_COMPILER)"' -Ibuild/runtime build/obj/nginx.c $(RUNTIME_C) -o $@ $(NLIBS) $(LIBS)
@@ -217,7 +242,7 @@ build/sbin/nginx-release: $(RUNTIME_C) $(SRC) src/core/build_conf.goose build/ob
 PGO_TRAIN   ?= tools/pgo-train.sh
 
 pgo: build/sbin/nginx-pgo
-build/sbin/nginx-pgo: $(RUNTIME_C) $(SRC) src/core/build_conf.goose $(PGO_TRAIN) build/obj/.backend $(DEP_LIBS)
+build/sbin/nginx-pgo: $(RUNTIME_C) $(SRC) $(EXT_GEN) src/core/build_conf.goose $(PGO_TRAIN) build/obj/.backend $(DEP_LIBS)
 	mkdir -p build/sbin build/obj/pgo
 	rm -rf build/obj/pgo/*
 	$(GOOSE) --stack-reserve $(STACK) --include $(CURDIR)/native/native.h -o build/obj/nginx.c src/main.goose

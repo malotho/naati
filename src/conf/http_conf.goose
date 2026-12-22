@@ -456,6 +456,7 @@ struct HLoc {
     lmt_loc: i64 = -1, lmt_mask: i64 = 0,         // limit_except: its nameless configuration, the methods it applies to
     // content handler of the location (clcf->handler; not inherited by nested locations): HH_*
     handler: i64 = 0,
+    ext_mask: u32 = 0,
     // access phase (conf/http_access.goose): allow/deny rules hc_acrules[ac_start..], satisfy, auth_delay, auth_basic
     ac_start: i64 = 0, ac_n: i64 = 0, satisfy_any: bool = false, auth_delay: i64 = 0,
     ab_realm: CVal = CVal {}, ab_has_realm: bool = false, ab_file: CVal = CVal {}, ab_has_file: bool = false,
