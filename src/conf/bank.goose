@@ -31,6 +31,7 @@ import core.coreconf;
 import core.syslog;
 import tls.tconf;
 import tls.tocsp;
+import ext.ext_conf;
 
 var bk_tl_confs: TlsConf[>..<] = [];
 var bk_tl_strs: HStr[>..<] = [];
@@ -364,6 +365,7 @@ fn bank_save() {
     bk_core_xlogs = copy(core_xlogs);
     bk_sl_peers = copy(sl_peers);
     bk_sl_host = copy(sl_host);
+    ext_bank_save();
 }
 
 fn bank_restore() {
@@ -558,6 +560,8 @@ fn bank_restore() {
     core_xlogs = copy(bk_core_xlogs);
     sl_peers = copy(bk_sl_peers);
     sl_host = copy(bk_sl_host);
+    ext_bank_discard();
+    ext_bank_restore();
     bank_drop();
 }
 

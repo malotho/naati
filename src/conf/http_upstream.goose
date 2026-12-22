@@ -12,6 +12,7 @@ import conf.values;
 import conf.inet;
 import conf.http_conf;
 import conf.http_compile;
+import ext.ext_conf;
 import conf.http_cache;
 import tls.tconf;
 
@@ -1464,6 +1465,7 @@ fn up_limit_except_create(li: i64) {
             c.rw_start = -1; c.is_if = true; c.parent = li; c.node = i; c.lmt_loc = -1; c.lmt_mask = 0;
             hc_locs.push(c);
             let idx = hc_locs.len - 1;
+            ext_loc_merge(li, idx);
             hc_locs[li].lmt_loc = idx;
             hc_queue.push(Blk { node: i, loc: idx, srv: c.srv, level: 3 });
             return;

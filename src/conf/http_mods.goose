@@ -20,6 +20,8 @@ import conf.http_sub;
 import conf.schema;
 import conf.http_v2;
 import conf.http_v3;
+import core.ext_api;
+import ext.ext_conf;
 
 let HM_ACCESS = ["allow", "deny", "satisfy", "auth_delay", "auth_basic", "auth_basic_user_file"];
 
@@ -66,6 +68,9 @@ fn hm_apply(n: i64, level: i64, li: i64, si: i64) -> bool {
     if sr_is_directive(name) { return sr_apply(n, li); }
     if h2_is_directive(name) { return h2_conf_apply(n, li, si); }
     if h3_is_directive(name) { return h3_conf_apply(n, li, si); }
+    var handled = false;
+    let eok = ext_http_apply(n, level, li, si, handled);
+    if handled { return eok; }
     return hc_unsupported(n);
 }
 
@@ -82,6 +87,8 @@ fn hm_reset() {
     bf_reset();
     sr_conf_reset();
     h2_conf_reset();
+    ext_stub_status_requested = false;
+    ext_conf_reset();
     uid_reset_var = -1;
     if module_built("http_userid_filter_module") {
         hm_builtin_var("uid_got", UM_UID_GOT);
@@ -123,6 +130,7 @@ fn hm_finish() -> bool {
     br_finish();
     // zones without a size fail when shared memory is created (ngx_init_cycle): lz_finish in http_init and -t
     if !cs_finish() { return false; }
+    if !ext_conf_finish() { return false; }
     return rf_finish();
 }
 

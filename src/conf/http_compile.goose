@@ -13,6 +13,8 @@ import conf.values;
 import conf.http_conf;
 import conf.http_rewrite;
 import conf.http_mods;
+import core.ext_api;
+import ext.ext_conf;
 import conf.http_cache;
 import conf.inet;
 import core.syslog;
@@ -735,7 +737,7 @@ fn hc_apply(n: i64, level: i64, li: i64, si: i64, seen: BlkSeen&) -> bool {
     let name = node_name(n);
     if hr_is_directive(name) { return hr_apply(n, level, li); }
     if up_is_directive(name) { up_cur_loc = li; return up_apply(n, level, li); }
-    if hm_is_directive(name) { return hm_apply(n, level, li, si); }
+    if hm_is_directive(name) || nodes[n].dir >= EXT_DIR_BASE { return hm_apply(n, level, li, si); }
     if tl_is_directive(name) { return tl_apply(n, hc_srvs[si].tls, TM_HTTP); }
     var L .= hc_locs[li];
     var S .= hc_srvs[si];
@@ -962,6 +964,7 @@ fn hc_block(b: Blk) -> bool {
             c.uw.ub = -1; c.uw.vars = false; c.uw.set = false; c.uw.ssl = false; c.sc.ub = -1; c.sc.vars = false; c.sc.set = false;
             let li = hc_locs.len;
             hc_locs.push(c);
+            ext_loc_merge(b.loc, li);
             if !hc_location_name(i, hc_locs[li], hc_locs[b.loc], b.level == 2) { return false; }
             // duplicate check among the siblings created so far
             for k in first..li {
@@ -1087,6 +1090,9 @@ fn http_compile(prefix: const u8[:]) -> bool {
             let p = hc_full_name(node_arg(i, 1));
             hc_pid_path.append(hs(p));
         } else if nm == "http" { hc_http_node = i; }
+        else if nodes[i].dir >= EXT_DIR_BASE {
+            if !ext_main_apply(i) { return false; }
+        }
     }
     if hc_pid_path.len == 0 {
         let pp = hc_full_name(NGX_PID_PATH);
@@ -1119,6 +1125,7 @@ fn http_compile(prefix: const u8[:]) -> bool {
     l0.idx_n = 1;
     hc_default_types(l0);
     hc_locs.push(l0);
+    ext_loc_merge(-1, 0);
     hc_srvs.push(HSrv { tls: tl_new() });
     if !hc_block(Blk { node: hc_http_node, loc: 0, srv: 0, level: 0 }) { return false; }
     // servers
@@ -1132,6 +1139,7 @@ fn http_compile(prefix: const u8[:]) -> bool {
             l.node = i;
             hc_locs.push(l);
             s.loc = (hc_locs.len - 1);
+            ext_loc_merge(0, s.loc);
             hc_srvs.push(s);
             let si = (hc_srvs.len - 1);
             hc_locs[s.loc].srv = si;
@@ -1194,12 +1202,13 @@ fn hc_finalize_fast() {
     if !hc_has_sent_http {
         for &u in hc_uvars { if u.fb_kind == V_SENT_HTTP { hc_has_sent_http = true; break; } }
     }
-    for &L in hc_locs {
+    for &L, li in hc_locs {
         L.fast_hdr = (L.expires <= EXP_OFF) && (L.trl_n == 0) && (L.hdr_n == 0)
             && (L.uid_enable < 2) && !L.gunzip
             && (L.add_before.len == 0 && L.add_after.len == 0)
             && (L.sub_n == 0) && (L.cs_charset < 0 && !L.cs_has_var)
-            && !L.ssi_on && !L.gz_on;
+            && !L.ssi_on && !L.gz_on
+            && ext_loc_fast_hdr_ok(li);
         L.fast_ret = false;
         if L.fast_hdr && L.rw_start >= 0 && L.ka_header == 0 && L.slice == 0 && L.default_type.len > 0 && L.default_type.len <= 48 {
             let o = hr_codes[L.rw_start];
@@ -1234,7 +1243,8 @@ fn hc_finalize_fast() {
             && (L.gzs != 1 || (L.gz_dis_n == 0 && !L.gz_msie6 && L.gz_http_version <= 1001))
             && (L.brs != 1 || L.gz_http_version <= 1001)
             && !L.sl_has && !L.sl_md5_has && L.sl_secret.len == 0
-            && simple_log;
+            && simple_log
+            && ext_loc_fast_cache_ok(li);
     }
 }
 

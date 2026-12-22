@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Directive schema: the generated table plus which modules this binary is built with.
 import conf.schema_table;
+import ext.ext_meta;
 
 // Optional NGINX modules (default NO in auto/options) that this build does not include, and the default
 // modules listed as "without" in tools/modules.conf. Keep in step with tools/modules.conf.
@@ -15,6 +16,7 @@ let NOT_BUILT = [
 ];
 
 fn module_built(m: const u8[:]) -> bool {
+    if ext_module_built(m) { return true; }
     // --with-stream without geoip
     if m == "stream_geoip_module" { return false; }
     for n in NOT_BUILT { if n == m { return false; } }
