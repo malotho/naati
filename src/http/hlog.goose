@@ -14,6 +14,8 @@ import conf.http_conf;
 import core.syslog;
 import http.hrewrite;
 import http.hfilter;
+import ext.ext_meta;
+import ext.ext_rt;
 
 let HL_LEVELS = ["", "emerg", "alert", "crit", "error", "warn", "notice", "info", "debug"];
 let HL_ACTIONS = ["", "waiting for request", "reading client request line", "reading client request headers",
@@ -421,6 +423,7 @@ fn hl_access_fast_peer(pfam: u8, peer: u32, peer6: const u8[16]&, file: i32, uri
 // ngx_http_log_handler for request r.
 fn hl_access(r: Req&) {
     r.action = 8;   // "logging request" (ngx_http_log_request)
+    if EXT_ACTIVE { ext_log(r); }
     let L .= hc_locs[r.loc];
     if L.alog_off { return; }
     for i in L.alog_n {

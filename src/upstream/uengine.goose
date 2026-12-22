@@ -35,6 +35,8 @@ import upstream.usticky;
 import upstream.ucache;
 import upstream.utls;
 import tls.tocsp;
+import ext.ext_meta;
+import ext.ext_rt;
 
 extern fn uio_connect_unix(fd: i32, path: const u8[:]) -> i32;
 extern fn uio_bind4(fd: i32, addr: u32, port: i32) -> i32;
@@ -1418,6 +1420,16 @@ fn up_finalize(idx: i64, ui: i64, rc: i64) {
     }
     let prev = u.phase;
     u.phase = UP_DONE;
+    if EXT_ACTIVE && prev != UP_DONE {
+        for k in u.st.len {
+            let st .= u.st[k];
+            if st.has_peer {
+                let pidx = if k == u.cur { kpeer } else { -1 };
+                let ust = if st.status > 0 { st.status } else if k == u.cur && rc > 0 { rc } else { 0 };
+                ext_upstream_done(r, u.ub, pidx, rq_s(r, st.peer), ust, st.bytes_received, st.bytes_sent, st.response_time);
+            }
+        }
+    }
     if u.has_body && !u.cb_done && c.h2s < 0 && c.h3s < 0 { r.keepalive = false; r.lingering_close = true; r.body_aborted = true; }
     if !u.header_sent || rc == 408 || rc == 499 {
         up_client_finalize(idx, if rc == -1 { 500 } else { rc });

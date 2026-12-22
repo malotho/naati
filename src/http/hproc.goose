@@ -24,6 +24,8 @@ import http.hcharset;
 import http.hdav;
 import conf.http_conf;
 import http.htls;
+import ext.ext_meta;
+import ext.ext_rt;
 
 
 let PH_SERVER_REWRITE = 0;
@@ -468,6 +470,11 @@ fn hx_phases(r: Req&, from: i64) -> i64 {
                 if ho_made { return RC_OK; }
                 if rc > 0 || rc == RC_REDIRECT || rc == RC_NAMED || rc == RC_ERROR { return rc; }
             }
+            if EXT_ACTIVE {
+                let erc = ext_server_rewrite(r);
+                if ho_made { return RC_OK; }
+                if erc != RC_DECLINED { return erc; }
+            }
             ph = PH_FIND_CONFIG;
             continue;
         }
@@ -543,6 +550,11 @@ fn hx_phases(r: Req&, from: i64) -> i64 {
                 // a changed URI is in r.uri_changed (set by the rewrite module itself, as NGINX); -1 is RC_ERROR
                 if rc == RC_ERROR { return rc; }
             }
+            if EXT_ACTIVE {
+                let erc = ext_rewrite(r);
+                if ho_made { return RC_OK; }
+                if erc != RC_DECLINED { return erc; }
+            }
             ph = PH_POST_REWRITE;
             continue;
         }
@@ -562,6 +574,10 @@ fn hx_phases(r: Req&, from: i64) -> i64 {
                 let rc = hm_preaccess(r);
                 if rc != RC_DECLINED { return rc; }
             }
+            if EXT_ACTIVE {
+                let erc = ext_preaccess(r);
+                if erc != RC_DECLINED { return erc; }
+            }
             ph = PH_ACCESS;
             continue;
         }
@@ -569,7 +585,7 @@ fn hx_phases(r: Req&, from: i64) -> i64 {
             // ngx_http_core_access_phase over the handlers in NGINX's order: access, auth_basic, auth_request;
             // subrequests skip the phase. A handler that waited for a subrequest is where the phase goes on.
             let L .= hc_locs[r.loc];
-            if r.sr >= 0 || (L.ac_n == 0 && !(L.ab_has_realm && L.ab_has_file) && L.ar_uri.len == 0) {
+            if r.sr >= 0 || (!EXT_ACTIVE && L.ac_n == 0 && !(L.ab_has_realm && L.ab_has_file) && L.ar_uri.len == 0) {
                 ph = if r.access_code != 0 { PH_POST_ACCESS } else { PH_TRY_FILES };
                 continue;
             }
@@ -577,8 +593,9 @@ fn hx_phases(r: Req&, from: i64) -> i64 {
             var granted = false;
             let h0 = r.acc_h;
             r.acc_h = 0;
-            for h in h0..3 {
-                let rc = if h == 0 { ac_handler(r) } else if h == 1 { ab_handler(r) } else { ar_handler(r) };
+            let hmax = if EXT_ACTIVE { 4 } else { 3 };
+            for h in h0..hmax {
+                let rc = if h == 0 { ac_handler(r) } else if h == 1 { ab_handler(r) } else if h == 2 { ar_handler(r) } else { ext_access(r) };
                 if rc == RC_SUBWAIT { r.acc_h = h; return RC_SUBWAIT; }
                 if rc == RC_DECLINED { continue; }
                 if rc == RC_OK {

@@ -160,6 +160,7 @@ struct Req {
     sl_last: bool = false, sl_sr: i64 = -1, sl_etag: RStr = RStr {}, sl_has_etag: bool = false, sl_range: RStr = RStr {},
     sl_sub: bool = false,
     rb_pos: i64 = 0, rb_start: i64 = 0, rb_end: i64 = 0, rb_done: bool = false,   // the range body filter of a streamed body
+    ext_mask: u32 = 0,
 }
 
 // A response header line (ngx_table_elt_t of headers_out); on false is a cleared entry (hash 0).

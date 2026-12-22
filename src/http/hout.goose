@@ -14,6 +14,8 @@ import http.hvar;
 import http.hlog;
 import http.hfile;
 import conf.http_conf;
+import ext.ext_meta;
+import ext.ext_rt;
 import http.hextra;
 import http.hcharset;
 
@@ -527,6 +529,10 @@ fn ho_send_header(r: Req&) -> i64 {
     let L .= hc_locs[r.loc];
     if !L.fast_hdr || r.o_xcharset.len > 0 {
         ho_headers(r);
+        if EXT_ACTIVE {
+            let erc = ext_header_filter(r);
+            if erc != 0 { return erc; }
+        }
         uid_filter(r);
         bf_header_early(r);
         cs_filter(r);

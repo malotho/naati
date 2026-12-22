@@ -15,6 +15,9 @@ import conf.http_conf;
 import http.hlimit;
 import http.hextra;
 import http.hmp4;
+import core.ext_api;
+import ext.ext_meta;
+import ext.ext_rt;
 
 // The pre-access phase: RC_DECLINED to go on, RC_AGAIN (r.wake_ms set) to delay, or a status.
 fn hm_preaccess(r: Req&) -> i64 {
@@ -28,6 +31,7 @@ fn hm_preaccess(r: Req&) -> i64 {
 // The request is over (its pool cleanups in NGINX): limit_conn gives its connections back.
 fn hm_request_done(r: Req&) {
     if r.lc_head >= 0 { lc_release_all(r); }
+    if EXT_ACTIVE { ext_request_done(r); }
 }
 
 // ngx_http_send_header for a handler that then appends its body to ho_buf: 0 go on with the body, else the
@@ -80,6 +84,7 @@ fn hm_content(r: Req&, handler: i64) -> i64 {
     if handler == HH_STUB_STATUS { return st_handler(r); }
     if handler == HH_PROXY || handler == HH_MEMCACHED || handler == HH_FASTCGI || handler == HH_GRPC { return up_handler(r); }
     if handler == HH_UWSGI || handler == HH_SCGI { return up_handler(r); }
+    if EXT_ACTIVE && handler >= HH_EXT_BASE { return ext_content(r, handler); }
     return 500;
 }
 
@@ -99,6 +104,7 @@ fn st_init() {
     for &o in hc_ops {
         if o.kind == V_USER && hc_uvars[o.a].mod >= UM_CONN_ACTIVE && hc_uvars[o.a].mod <= UM_CONN_WAITING { st_on = true; }
     }
+    if ext_stub_status_requested { st_on = true; }
     if st_on && st_shm < 0 { st_shm = shm_create(64 * (ST_SLOTS + 1)); }
 }
 fn st_add(off: i64, d: i64) {

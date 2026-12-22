@@ -38,7 +38,7 @@ weight: 1
 
 | Feature / Module | Status | Notes |
 |---|---|---|
-| Dynamic `load_module` | Not supported | All modules are statically compiled into the binary |
+| Dynamic `load_module` | Compile-time `ADD_MODULES` | Default builds reject all `load_module` directives; binaries built with `make ADD_MODULES=<dir>` accept `load_module` only for `.so` basenames of compiled-in modules and reject all others |
 | OpenResty / `ngx_http_lua_module` | Out of scope | Use standard `nginx.conf` directives, `map`, `auth_request`, or upstreams |
 | `quic_bpf_module` | Not built | Standard UDP `reuseport` + GSO batching used for QUIC/HTTP/3 |
 | `http_xslt_filter`, `http_image_filter`, `http_perl`, `geoip` | Not built | Optional legacy modules excluded |
