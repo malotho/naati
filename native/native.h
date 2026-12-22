@@ -20,6 +20,7 @@ __asm__(".ident \"@(#)naati (https://github.com/malotho/naati) - Copyright 2026 
 #include "stream.h"
 #include "cache.h"
 #include "uring.h"
+#include "../build/ext/ext_native.h"
 /* Build identity for nginx -V. */
 void ngx_build_info(gs_rref out) {
 #ifdef NGX_COMPILER
