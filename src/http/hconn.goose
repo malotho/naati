@@ -233,7 +233,7 @@ fn hn_close(idx: i64) {
     if c.gen == 0 { c.gen = 1; }
     c.has_req = false;
     hn_req_free(c);
-    if !stream { hn_live--; }
+    if !stream { hn_live--; ur_set_rx_tight(hn_live >= 2048); }
     hn_conn_free(idx);
 }
 
@@ -349,6 +349,7 @@ fn hn_accept_fd(si: i64, fd: i32, pa: const u8[:], use_ur: bool, has_peer: bool)
         }
     }
     hn_live++;
+    ur_set_rx_tight(hn_live >= 2048);
     if use_ur && !hc_addrs[c.addr].ssl {
         ur_conn_attach(idx, c.gen, fd);
         c.ur_id = idx as i32;
@@ -458,6 +459,10 @@ fn hn_read_more(idx: i64) -> i64 {
         if c.ib_cap >= lim { return 0; }
         var nc = c.ib_cap * 2;
         if nc < 1024 { nc = 1024; }
+        if c.has_req && c.st == CS_READ {
+            let vbw = cq(c).vb_start + cq(c).vb_cap;
+            if vbw > nc { nc = vbw; }
+        }
         if nc > lim { nc = lim; }
         hn_grow(c.ib_off, c.ib_cap, nc);
     }
@@ -576,7 +581,9 @@ fn hn_parse(idx: i64) -> i64 {
         let rc = hp_header_line(r, b, S.underscores);
         if rc == P_OK {
             if r.invalid_header && S.ignore_invalid_headers {
-                hl_req_error(r, 7, -1, str("client sent invalid header line: \"", b[r.hname_start..r.hval_end], "\""));
+                if hl_chain_wants(hc_locs[r.loc].errlog, 7) {
+                    hl_req_error(r, 7, -1, str("client sent invalid header line: \"", b[r.hname_start..r.hval_end], "\""));
+                }
                 continue;
             }
             let cnt = r.header_count;
@@ -606,7 +613,7 @@ fn hn_parse(idx: i64) -> i64 {
                     r.lingering_close = true;
                     if r.hname_start < 0 {
                         hl_req_error(r, 7, -1, "client sent too large request");
-                    } else {
+                    } else if hl_chain_wants(hc_locs[r.loc].errlog, 7) {
                         var e = r.vb_start + r.vb_cap;
                         if e - r.hname_start > 1748 { e = r.hname_start + 1748; }
                         hl_req_error(r, 7, -1, str("client sent too long header line: \"", b[r.hname_start..e], "...\""));
@@ -619,9 +626,11 @@ fn hn_parse(idx: i64) -> i64 {
             return 0;
         }
         // invalid header
-        var bad: u8[>..] = [];
-        format_int(bad, b[r.hval_end], 16, 2, '0');
-        hl_req_error(r, 7, -1, str("client sent invalid header line: \"", b[r.hname_start..r.hval_end], "\\x", bad, "...\""));
+        if hl_chain_wants(hc_locs[r.loc].errlog, 7) {
+            var bad: u8[>..] = [];
+            format_int(bad, b[r.hval_end], 16, 2, '0');
+            hl_req_error(r, 7, -1, str("client sent invalid header line: \"", b[r.hname_start..r.hval_end], "\\x", bad, "...\""));
+        }
         hn_finalize(idx, 400);
         return 1;
     }
@@ -1110,7 +1119,9 @@ fn hn_done(idx: i64) {
     if c.h3s >= 0 && !c.close_when_sent { h3_finish(c); }
     if up_post_action(idx) { return; }
     if c.close_when_sent { hn_close_request(idx, 0); return; }
-    if r.discard_body {
+    // Only hold a connection in CS_DISCARD when keepalive will reuse it; closing responses (e.g. 413) go
+    // straight to hn_finalize_connection -> hn_set_lingering so SHUT_WR FIN reaches the peer immediately.
+    if r.discard_body && r.keepalive && !hn_exiting {
         c.st = CS_DISCARD;
         let L .= hc_locs[r.loc];
         hn_timer(c, idx, L.lingering_timeout);
@@ -1226,16 +1237,64 @@ fn hn_set_keepalive(idx: i64) {
 
 fn hn_set_lingering(idx: i64) {
     var c .= hn_conns.items[idx];
-    if c.held > 0 && pf_flush_held(c) == 0 { c.held_after = 1; pf_enter_hflush(idx); return; }
-    var r .= cq(c);
-    let L .= hc_locs[r.loc];
-    if r.lingering_time == 0 { r.lingering_time = ht_sec + L.lingering_time / 1000; }
+    if c.held > 0 {
+        let frc = pf_flush_held(c);
+        if frc == 0 { c.held_after = 1; pf_enter_hflush(idx); return; }
+        if frc < 0 { c.err = true; c.held = 0; hn_close_request(idx, 0); return; }
+    }
+    var until: i64 = ht_sec + 30;
+    var lto: i64 = 5000;
+    var lmode: i64 = 1;
+    if c.has_req {
+        var r .= cq(c);
+        let L .= hc_locs[r.loc];
+        lmode = L.lingering_close;
+        lto = L.lingering_timeout;
+        until = if r.lingering_time > 0 { r.lingering_time } else { ht_sec + L.lingering_time / 1000 };
+        if !r.logged {
+            r.logged = true;
+            hm_request_done(r);
+            if EXT_ACTIVE && c.up >= 0 {
+                let u .= up_pool.items[c.up];
+                if u.cc.made && u.cc.path >= 0 && u.cc.status != 0 { ext_cache_done(r, u.cc.path, u.cc.status, c.sent); }
+            }
+            hl_access(r);
+            bf_done(r);
+            if EXT_ACTIVE { ext_request_done(r); }
+        }
+        if c.up >= 0 { up_release(idx); }
+        if c.sx >= 0 { sr_free_conn(idx); }
+        c.has_req = false;
+        hn_req_free(c);
+    }
+    // Release request/output buffers immediately so lingering connections hold only the Conn slot.
+    hn_free_run(c.ib_off, c.ib_cap); c.ib_len = 0; c.in_pos = 0;
+    hn_free_run(c.ab_off, c.ab_cap); c.ab_len = 0;
+    if c.held == 0 && c.ob_pos == c.ob_len { hn_free_run(c.ob_off, c.ob_cap); c.ob_pos = 0; c.ob_len = 0; }
+    oh_free(c);
+    if c.ur_id >= 0 {
+        if ur_conn_rx_closed(c.ur_id) {
+            hn_close_request(idx, 0);
+            return;
+        }
+        let _ = ur_conn_rx_discard(c.ur_id);
+        ur_conn_arm_recv(c.ur_id);
+        c.rready = false;
+    }
+    // Ensure access logs hit disk before SHUT_WR / TLS close_notify unless deferred behind an unsubmitted TX slot.
+    if (hl_batch.len > 0 || ur_log_busy) && (c.ur_id < 0 || !ur_conn_tx_unsubmitted(c.ur_id)) { hl_flush(); }
+    c.linger_until = until;
+    c.linger_to = lto;
+    // lingering_close always (2) drains until lingering_time; default on (1) bounds post-SHUT_WR flood bytes
+    // (32 KB under high connection pressure, 128 KB otherwise, counted once TX finishes) so legitimate clients
+    // read 4xx cleanly without RST while multi-megabyte flooders cannot pin sockets and CPU for 30s.
+    c.linger_budget = if lmode == 2 { -1 } else if hn_live >= 1024 { 32768 } else { 131072 };
     if c.tls_on { cn_tls_shutdown(c, 0); c.ssl_quiet = true; }
     if c.ur_id >= 0 { ur_conn_shutdown_wr(c.ur_id); } else { io_shutdown_wr(c.fd); }
     c.st = CS_LINGER;
     st_class(c, 0);
-    hn_timer(c, idx, L.lingering_timeout);
-    if c.rready || (c.ur_id >= 0 && ur_conn_has_rx(c.ur_id)) || (c.ep_lt && cn_has_pending(c)) { c.rready = true; hn_yield_push(idx, c.gen); }
+    hn_timer(c, idx, lto);
+    if c.ur_id < 0 && (c.rready || (c.ep_lt && cn_has_pending(c))) { c.rready = true; hn_yield_push(idx, c.gen); }
     hn_tls_ep_sync(idx);
 }
 
@@ -1381,7 +1440,13 @@ checkfree fn hn_chunked_buf(b: const u8[:], p: i64&, r: Req&) -> i64 {
             else { return -1; }
         } else if st == 1 {
             if r.ck_size > 576460752303423487 { return -1; }
-            if ch >= '0' && ch <= '9' { r.ck_size = r.ck_size * 16 + (ch - '0'); }
+            if ch >= '0' && ch <= '9' {
+                if ch == '0' && r.ck_size == 0 {
+                    r.ck_meta++;
+                    if r.ck_meta > 65536 { return -1; }
+                }
+                r.ck_size = r.ck_size * 16 + (ch - '0');
+            }
             else if lc >= 'a' && lc <= 'f' { r.ck_size = r.ck_size * 16 + (lc - 'a' + 10); }
             else if ch == 13 { st = if r.ck_size == 0 { 8 } else { 3 }; }
             else if ch == ';' { r.ck_meta++; if r.ck_meta > 65536 { return -1; } st = 20; }
@@ -1439,6 +1504,10 @@ checkfree fn hn_chunked_buf(b: const u8[:], p: i64&, r: Req&) -> i64 {
             else { return -1; }
         } else if st == 3 {
             if ch != 10 { return -1; }
+            if r.ck_size > 0 && r.ck_size < 64 {
+                r.ck_meta += 64 - r.ck_size;
+                if r.ck_meta > 65536 { return -1; }
+            }
             st = 4;
         } else if st == 4 {
             let sz = r.ck_size;
@@ -1744,7 +1813,7 @@ fn hn_fast_h1_plain(idx: i64) -> i64 {
         } else {
             var u .= ur_conns[c.ur_id];
             u.rx_pos = pos;
-            if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < UR_RX_LOW {
+            if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < ur_rx_low_cur {
                 ur_conn_arm_recv(c.ur_id);
             }
         }
@@ -1772,7 +1841,7 @@ fn hn_fast_h1_plain(idx: i64) -> i64 {
         hn_mem.items[c.ib_off..c.ib_off + take].move_from(ur_rx_mem.items[u.rx_off + pos..u.rx_off + pos + take]);
         u.rx_pos = pos + take;
         if u.rx_pos >= u.rx_len { ur_rx_free(u); }
-        if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < UR_RX_LOW {
+        if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < ur_rx_low_cur {
             ur_conn_arm_recv(c.ur_id);
         }
     }
@@ -2141,7 +2210,18 @@ fn hn_drive_body(idx: i64) {
                     }
                 }
             }
-            if c.ib_cap == 0 { hn_grow(c.ib_off, c.ib_cap, hc_srvs[hc_addrs[c.addr].def_srv].chb_size); }
+            if c.ib_cap == 0 {
+                let S0 .= hc_srvs[hc_addrs[c.addr].def_srv];
+                var want_ib = S0.chb_size;
+                if c.ur_id >= 0 {
+                    let avail = ur_conn_rx_avail(c.ur_id);
+                    if avail > want_ib {
+                        let cap_hint = if S0.large_size > want_ib { S0.large_size } else { want_ib };
+                        want_ib = if avail < cap_hint { avail } else { cap_hint };
+                    }
+                }
+                hn_grow(c.ib_off, c.ib_cap, want_ib);
+            }
             // a partial HTTP/2 preface stays in the buffer: the rest is read after it
             let kept = if st == CS_WAIT { c.ib_len } else { 0 };
             if kept >= c.ib_cap { hn_grow(c.ib_off, c.ib_cap, c.ib_cap * 2); }
@@ -2232,8 +2312,7 @@ fn hn_drive_body(idx: i64) {
 
 fn hn_drive_linger(idx: i64) {
     var c .= hn_conns.items[idx];
-    var r .= cq(c);
-    if r.lingering_time <= ht_sec { hn_close_request(idx, 0); return; }
+    if c.linger_until <= ht_sec || (c.linger_budget == 0) { hn_close_request(idx, 0); return; }
     var reads = 0;
     loop {
         if !c.rready { break; }
@@ -2242,11 +2321,15 @@ fn hn_drive_linger(idx: i64) {
         let n = if c.ur_id >= 0 { ur_conn_read(c.ur_id, hn_drain_buf) } else { io_read(c.fd, hn_drain_buf) };
         if n == 0 || (n < 0 && -n != E_AGAIN) { hn_close_request(idx, 0); return; }
         if n < 0 { c.rready = false; break; }
+        if c.linger_budget > 0 && !(c.ur_id >= 0 && ur_conn_tx_busy(c.ur_id)) {
+            if n >= c.linger_budget { c.linger_budget = 0; hn_close_request(idx, 0); return; }
+            c.linger_budget -= n;
+        }
         if n < 4096 && !(c.ur_id >= 0 && ur_conn_has_rx(c.ur_id)) { c.rready = false; }
     }
-    var t = (r.lingering_time - ht_sec) * 1000;
-    let L .= hc_locs[r.loc];
-    if t > L.lingering_timeout { t = L.lingering_timeout; }
+    var t = (c.linger_until - ht_sec) * 1000;
+    let lto: i64 = c.linger_to;
+    if t > lto { t = lto; }
     hn_timer(c, idx, t);
 }
 
@@ -2315,15 +2398,10 @@ fn hn_signals(sfd: i32) {
     }
 }
 
-var ur_tmp_q: u64[>..<] = [];
-var hn_yield_q: u64[>..<] = [];
-var hn_yield_tmp: u64[>..<] = [];
+// Max synchronous TLS handshakes per event-loop tick so a TLS handshake flood cannot starve plaintext or established traffic.
+let HN_TLS_HS_BUDGET: i64 = 16;
 
-fn hn_yield_push(idx: i64, gen: u32) {
-    let tok = ((gen as u64) << 32) | (idx as u64);
-    if hn_yield_q.len > 0 && hn_yield_q[hn_yield_q.len - 1] == tok { return; }
-    hn_yield_q.push(tok);
-}
+var ur_tmp_q: u64[>..<] = [];
 
 fn hn_yield_drain() {
     if hn_yield_q.len == 0 { return; }
@@ -2340,7 +2418,7 @@ fn hn_yield_drain() {
     }
 }
 
-fn hn_dispatch_epoll(sfd: i32, evs: IoEvent[:], n: i32) {
+fn hn_dispatch_epoll(sfd: i32, evs: IoEvent[:], n: i32, tls_hs_left: i64&) {
     for i in (if n > 0 { n } else { 0 }) {
         if sr_pending() { sr_drain(); }
         let ev = evs[i];
@@ -2372,6 +2450,10 @@ fn hn_dispatch_epoll(sfd: i32, evs: IoEvent[:], n: i32) {
         if idx >= hn_conns.items.len { continue; }
         var c .= hn_conns.items[idx];
         if c.st == CS_FREE || c.gen != gen || c.ur_id >= 0 { continue; }
+        if c.ep_lt && c.st == CS_WAIT && (c.ssl_hs || (!c.tls_on && !c.ssl_plain && hc_addrs[c.addr].ssl)) {
+            if tls_hs_left <= 0 { continue; }
+            tls_hs_left--;
+        }
         if c.ep_lt && (ev.events & EPOLLRDHUP) != 0 { c.rdhup_seen = true; }
         if (ev.events & (EPOLLIN | EPOLLRDHUP | EPOLLERR_ | EPOLLHUP_)) != 0 { c.rready = true; }
         if c.ssl != 0 && tl_nw > 0 && tl_xwait(c.ssl) != 0 { c.rready = true; }   // a TLS read that waited for writable
@@ -2381,6 +2463,8 @@ fn hn_dispatch_epoll(sfd: i32, evs: IoEvent[:], n: i32) {
 
 fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool {
     var did_work = false;
+    var tls_hs_left: i64 = HN_TLS_HS_BUDGET;
+    ur_set_rx_tight(hn_live >= 2048);
     let n = if nc > 0 { nc } else { 0 };
     // Pre-drain any completed UR_TAG_LOG CQE before dispatching requests so mid-batch hl_flush() -> ur_log_drain()
     // can never deadlock waiting for a LOG completion already reaped into cqes[].
@@ -2406,8 +2490,8 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
                 ep_rounds++;
                 let ne = io_epoll_wait(hn_ep, evs, 0);
                 if ne <= 0 { break; }
-                hn_dispatch_epoll(sfd, evs, ne);
-                if ne < 512 { break; }
+                hn_dispatch_epoll(sfd, evs, ne, tls_hs_left);
+                if ne < 512 || tls_hs_left <= 0 { break; }
             }
             continue;
         }
@@ -2465,14 +2549,14 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
             var u .= ur_conns[idx];
             if !more { u.flags = u.flags & (~(URF_RX_ARMED | URF_RX_CANCELING)); }
             if cqe.res == -105 {
-                // -ENOBUFS: provided buffer ring temporarily empty; re-arm after batch recycles buffers
+                // -ENOBUFS: provided buffer ring temporarily empty; re-arm with priority for newly accepted sockets
                 if has_buf { ur_pbuf_recycle(bid); }
-                ur_rearm_push(idx, gen);
+                if c.requests == 0 { ur_rearm_push_prio(idx, gen); } else { ur_rearm_push(idx, gen); }
                 continue;
             }
             if cqe.res == -125 {
                 if has_buf { ur_pbuf_recycle(bid); }
-                if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < UR_RX_LOW {
+                if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < ur_rx_low_cur {
                     ur_conn_arm_recv(idx);
                 }
                 continue;
@@ -2492,12 +2576,40 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
                 continue;
             }
             if !has_buf { continue; }
-            // Coalesce contiguous RECV CQEs for the same connection into one hn_drive() pass, bounded by UR_RX_HIGH.
+            // Zero-copy discard for lingering sockets: never spill discarded flood bytes into ur_rx_mem.
+            if c.st == CS_LINGER {
+                ur_pbuf_recycle(bid);
+                if c.linger_until <= ht_sec {
+                    hn_close_request(idx, 0);
+                    continue;
+                }
+                if c.linger_budget >= 0 && !ur_conn_tx_busy(idx) {
+                    if cqe.res >= c.linger_budget {
+                        c.linger_budget = 0;
+                        hn_close_request(idx, 0);
+                        continue;
+                    }
+                    c.linger_budget -= cqe.res;
+                }
+                if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 {
+                    ur_conn_arm_recv(idx);
+                }
+                let lto = c.linger_to;
+                var t = (c.linger_until - ht_sec) * 1000;
+                if t > lto { t = lto; }
+                let when = ht_mono + t;
+                c.deadline = when;
+                if c.tq == 0 || when < c.tq { hn_timer(c, idx, t); }
+                continue;
+            }
+            // Coalesce contiguous RECV CQEs for the same connection into one hn_drive() pass.
+            // Uses adaptive per-connection watermarks (ur_rx_high_cur / ur_rx_low_cur) to bound aggregate RSS.
             let next_same = (i + 1 < nc) && (cqes[i + 1].ud == cqe.ud) && (cqes[i + 1].res > 0)
                 && ((cqes[i + 1].flags & UR_CQE_BUFFER) != 0)
-                && ((u.rx_len - u.rx_pos) + cqe.res < UR_RX_HIGH);
+                && ((u.rx_len - u.rx_pos) + cqe.res < ur_rx_high_cur);
             if next_same {
-                ur_spill_pbuf(idx, bid, 0, cqe.res);
+                let hint = (u.rx_len - u.rx_pos) + cqe.res + cqes[i + 1].res;
+                ur_spill_pbuf_cap(idx, bid, 0, cqe.res, if hint > ur_rx_high_cur { ur_rx_high_cur } else { hint });
                 ur_pbuf_recycle(bid);
                 continue;
             }
@@ -2515,9 +2627,17 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
                 c.rready = true;
                 hn_drive(idx);
                 if ur_cur_pos < ur_cur_len {
-                    let c2 .= hn_conns.items[idx];
+                    var c2 .= hn_conns.items[idx];
                     if c2.st != CS_FREE && c2.gen == gen && c2.ur_id == (idx as! i32) {
-                        ur_spill_pbuf(idx, bid, ur_cur_pos, ur_cur_len - ur_cur_pos);
+                        if c2.st == CS_LINGER {
+                            let rem = ur_cur_len - ur_cur_pos;
+                            if c2.linger_budget >= 0 && !ur_conn_tx_busy(idx) {
+                                if rem >= c2.linger_budget { c2.linger_budget = 0; hn_close_request(idx, 0); }
+                                else { c2.linger_budget -= rem; }
+                            }
+                        } else {
+                            ur_spill_pbuf(idx, bid, ur_cur_pos, ur_cur_len - ur_cur_pos);
+                        }
                     }
                 }
                 ur_cur_idx = -1;
@@ -2530,11 +2650,11 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
             if c3.st != CS_FREE && c3.gen == gen && c3.ur_id == (idx as! i32) {
                 var u2 .= ur_conns[idx];
                 let pend = u2.rx_len - u2.rx_pos;
-                if pend >= UR_RX_HIGH && (u2.flags & (URF_RX_ARMED | URF_RX_CANCELING)) == URF_RX_ARMED {
+                if pend >= ur_rx_high_cur && (u2.flags & (URF_RX_ARMED | URF_RX_CANCELING)) == URF_RX_ARMED {
                     if ur_prep_cancel_ud(ur_ud(UR_TAG_RECV, gen, idx)) == 0 {
                         u2.flags = u2.flags | URF_RX_CANCELING;
                     }
-                } else if pend < UR_RX_LOW && (u2.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u2.err == 0 {
+                } else if pend < ur_rx_low_cur && (u2.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u2.err == 0 {
                     ur_conn_arm_recv(idx);
                 }
             }
@@ -2570,20 +2690,60 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
             continue;
         }
     }
-    if ur_rearm_q.len > 0 {
+    if ur_rearm_pending() {
         did_work = true;
-        ur_tmp_q.clear();
-        for v in ur_rearm_q { ur_tmp_q.push(v); }
-        ur_rearm_q.clear();
-        for v in ur_tmp_q {
+        var budget = UR_REARM_BUDGET;
+        var prio_budget = if ur_rearm_head < ur_rearm_q.len { UR_REARM_PRIO_BUDGET } else { budget };
+        while ur_rearm_prio_head < ur_rearm_prio_q.len && prio_budget > 0 && budget > 0 {
+            let v = ur_rearm_prio_q[ur_rearm_prio_head];
+            ur_rearm_prio_head++;
             let idx = ur_ud_idx(v);
             let gen = ur_ud_gen(v);
+            if idx >= 0 && idx < ur_conns.len && ur_conns[idx].gen == gen {
+                ur_conns[idx].flags = ur_conns[idx].flags & (~URF_REARM_Q);
+            }
             if idx >= 0 && idx < hn_conns.items.len {
                 let cr .= hn_conns.items[idx];
                 if cr.st != CS_FREE && cr.gen == gen && cr.ur_id == (idx as! i32) {
                     ur_conn_arm_recv(idx);
+                    prio_budget--;
+                    budget--;
                 }
             }
+        }
+        if ur_rearm_prio_head == ur_rearm_prio_q.len {
+            ur_rearm_prio_q.clear();
+            ur_rearm_prio_head = 0;
+        } else if ur_rearm_prio_head >= 1024 && ur_rearm_prio_head * 2 >= ur_rearm_prio_q.len {
+            let rem = ur_rearm_prio_q.len - ur_rearm_prio_head;
+            ur_rearm_prio_q[..rem].move_from(ur_rearm_prio_q[ur_rearm_prio_head..]);
+            ur_rearm_prio_q.resize(rem);
+            ur_rearm_prio_head = 0;
+        }
+        while ur_rearm_head < ur_rearm_q.len && budget > 0 {
+            let v = ur_rearm_q[ur_rearm_head];
+            ur_rearm_head++;
+            let idx = ur_ud_idx(v);
+            let gen = ur_ud_gen(v);
+            if idx >= 0 && idx < ur_conns.len && ur_conns[idx].gen == gen {
+                ur_conns[idx].flags = ur_conns[idx].flags & (~URF_REARM_Q);
+            }
+            if idx >= 0 && idx < hn_conns.items.len {
+                let cr .= hn_conns.items[idx];
+                if cr.st != CS_FREE && cr.gen == gen && cr.ur_id == (idx as! i32) {
+                    ur_conn_arm_recv(idx);
+                    budget--;
+                }
+            }
+        }
+        if ur_rearm_head == ur_rearm_q.len {
+            ur_rearm_q.clear();
+            ur_rearm_head = 0;
+        } else if ur_rearm_head >= 1024 && ur_rearm_head * 2 >= ur_rearm_q.len {
+            let rem = ur_rearm_q.len - ur_rearm_head;
+            ur_rearm_q[..rem].move_from(ur_rearm_q[ur_rearm_head..]);
+            ur_rearm_q.resize(rem);
+            ur_rearm_head = 0;
         }
     }
     if ur_tx_waiters.len > 0 && ur_tx_free.len > 0 {
@@ -2623,7 +2783,7 @@ fn hn_dispatch_cqes(sfd: i32, evs: IoEvent[:], cqes: UrCqe[:], nc: i32) -> bool 
             }
         }
     }
-    return did_work;
+    return did_work || ur_tx_dirty.len > 0 || ur_tx_has_closing;
 }
 
 // The worker's event loop (replaces ngx_worker_process_cycle's ngx_process_events_and_timers).
@@ -2670,9 +2830,10 @@ fn http_worker_loop(sfd: i32) {
             ur_listen_retry = false;
             hn_listen_ctl(true);
         }
-        let ur_more = ur_active && (ur_deferred_cqes.len > 0 || ur_wake_q.len > 0 || ur_rearm_q.len > 0 || ur_listen_retry
+        let ur_more = ur_active && (ur_deferred_cqes.len > 0 || ur_wake_q.len > 0 || ur_rearm_pending() || ur_listen_retry
+            || ur_tx_dirty.len > 0 || ur_tx_has_closing
             || (ur_tx_waiters.len > 0 && ur_tx_free.len > 0)
-            || (hn_exiting && (ur_closeq.len > 0 || ur_tx_dirty.len > 0 || ur_log_busy)));
+            || (hn_exiting && (ur_closeq.len > 0 || ur_log_busy)));
         let wait_ms = if h3_pending() || ur_more || hn_yield_q.len > 0 { 0 } else { ext_timer_wait(hl_timer_wait(q_timer_wait(to_timer_wait(ss_timer_wait(sr_timer_wait(ml_timer_wait(up_timer_wait(hn_timer_wait())))))))) };
         if ur_active {
             if ur_deferred_cqes.len > 0 {
@@ -2696,7 +2857,7 @@ fn http_worker_loop(sfd: i32) {
                 let nc = ur_submit_wait(cqes, wait_ms);
                 ht_tick();
                 let did_work = hn_dispatch_cqes(sfd, evs, cqes, nc);
-                if !did_work && nc > 0 && wait_ms > 0 && !hn_exiting && hl_batch.len == 0 && ur_send_streak < 8 && !sr_pending() && !h2_pending() && !h3_pending() {
+                if !did_work && nc > 0 && wait_ms > 0 && !hn_exiting && hl_batch.len == 0 && ur_tx_dirty.len == 0 && !ur_tx_has_closing && ur_send_streak < 8 && !sr_pending() && !h2_pending() && !h3_pending() {
                     ur_send_streak++;
                     continue;
                 }
@@ -2705,7 +2866,8 @@ fn http_worker_loop(sfd: i32) {
         } else {
             let n = io_epoll_wait(hn_ep, evs, wait_ms);
             ht_tick();
-            hn_dispatch_epoll(sfd, evs, n);
+            var ep_tls_hs: i64 = HN_TLS_HS_BUDGET;
+            hn_dispatch_epoll(sfd, evs, n, ep_tls_hs);
         }
         if hn_yield_q.len > 0 { hn_yield_drain(); }
         if sr_pending() { sr_drain(); }
@@ -2846,6 +3008,7 @@ fn hn_adopt_raw(si: i64, fd: i32, pa: u8[24], number: i64, ssl: u64, lraw: u8[24
         c.addr = if exact >= 0 { exact } else if wild >= 0 { wild } else { s.first_addr };
     }
     hn_live++;
+    ur_set_rx_tight(hn_live >= 2048);
     let token = ((c.gen as u64) << 32) | (idx as u64);
     if c.tls_on || hc_addrs[c.addr].ssl {
         c.ep_lt = true;

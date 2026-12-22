@@ -488,9 +488,19 @@ fn hx_phases(r: Req&, from: i64) -> i64 {
             hx_update_location(r);
             if r.content_length_n != -1 && !r.discard_body && L.client_max_body_size > 0
                 && L.client_max_body_size < r.content_length_n {
-                hl_req_error(r, 4, -1, str("client intended to send too large body: ", r.content_length_n, " bytes"));
+                if hl_chain_wants(L.errlog, 4) {
+                    hl_req_error(r, 4, -1, str("client intended to send too large body: ", r.content_length_n, " bytes"));
+                }
                 r.expect_tested = true;
-                hn_discard_body(r);
+                if r.sr < 0 {
+                    let c .= rc_of(r);
+                    if c.h2s >= 0 || c.h3s >= 0 {
+                        let _ = hn_discard_body(r);
+                    } else {
+                        r.discard_body = true;
+                        r.lingering_close = true;
+                    }
+                }
                 return 413;
             }
             if frc == 3 {

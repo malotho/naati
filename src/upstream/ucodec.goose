@@ -89,7 +89,8 @@ fn uc_status_line(b: const u8[:], s: UStatus&, pos: i64&) -> i64 {
 
 // ngx_http_parse_chunked (strict CRLF + RFC 9112 §7.1.1 chunk extensions), decoding in place: walks raw bytes and
 // reports data runs. Trailer lines are skipped. States are NGINX's sw_* (0..12) plus post-size BWS (13) and chunk-ext (20..28).
-struct Ck { st: i64 = 0, size: i64 = 0, total: i64 = 0, meta: i64 = 0, keep: bool = false }   // keep: stop before the trailers (CK_TRAILERS)
+// limit_tiny bounds pathological tiny-chunk framing overhead on untrusted client request bodies (never upstream responses).
+struct Ck { st: i64 = 0, size: i64 = 0, total: i64 = 0, meta: i64 = 0, keep: bool = false, limit_tiny: bool = false }   // keep: stop before the trailers (CK_TRAILERS)
 
 let CK_DATA = 1;     // a data run [ds, ds + dl) of b
 let CK_DONE = 2;     // last chunk and trailers parsed; pos after them
@@ -136,7 +137,13 @@ checkfree fn ck_step(ck: Ck&, b: const u8[:], pos: i64&, ds: i64&, dl: i64&) -> 
             else { return CK_INVALID; }
         } else if st == 1 {
             if ck.size > 576460752303423487 { return CK_INVALID; }
-            if ch >= '0' && ch <= '9' { ck.size = ck.size * 16 + (ch - '0'); }
+            if ch >= '0' && ch <= '9' {
+                if ck.limit_tiny && ch == '0' && ck.size == 0 {
+                    ck.meta++;
+                    if ck.meta > CK_META_LIMIT { return CK_INVALID; }
+                }
+                ck.size = ck.size * 16 + (ch - '0');
+            }
             else if lc >= 'a' && lc <= 'f' { ck.size = ck.size * 16 + (lc - 'a' + 10); }
             else if ch == 13 { ck.st = if ck.size == 0 { 8 } else { 3 }; }
             else if ch == ';' { ck.meta++; if ck.meta > CK_META_LIMIT { return CK_INVALID; } ck.st = 20; }
@@ -193,6 +200,10 @@ checkfree fn ck_step(ck: Ck&, b: const u8[:], pos: i64&, ds: i64&, dl: i64&) -> 
             else { return CK_INVALID; }
         } else if st == 3 {
             if ch != 10 { return CK_INVALID; }
+            if ck.limit_tiny && ck.size > 0 && ck.size < 64 {
+                ck.meta += 64 - ck.size;
+                if ck.meta > CK_META_LIMIT { return CK_INVALID; }
+            }
             ck.st = 4;
         } else if st == 5 {
             if ch != 13 { return CK_INVALID; }
