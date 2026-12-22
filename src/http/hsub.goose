@@ -33,6 +33,8 @@ import http.hfilter;
 import http.hlimit;
 import upstream.uengine;
 import conf.http_conf;
+import ext.ext_meta;
+import ext.ext_rt;
 
 let SR_MAX_SUBREQUESTS = 51;      // NGX_HTTP_MAX_SUBREQUESTS + 1: r->subrequests of a main request
 let SRF_IN_MEMORY = 2;
@@ -74,7 +76,7 @@ struct SrReq {
     up: i64 = -1, cst: i64 = CS_SUB, oh_off: i64 = 0, oh_cap: i64 = 0,
     in_memory: bool = false, waited: bool = false, background: bool = false, fake_body: bool = false,
     clone: bool = false,                      // NGX_HTTP_SUBREQUEST_CLONE: the parent's location, method and content handler
-    done: bool = false, logged: bool = false,
+    done: bool = false, logged: bool = false, ext_done: bool = false,
     out_any: bool = false,                    // r->request_output: the subrequest output body bytes
     f_fd: i32 = -1, f_pos: i64 = 0, f_end: i64 = 0,   // the file body still to stream (sr_stage)
     blocked: bool = false,                    // a proxied subrequest stopped taking its upstream's data (back-pressure)
@@ -519,6 +521,10 @@ recursive fn sr_finalize(idx: i64, s: i64, rc0: i64) {
             if c.up >= 0 { up_release(idx); }
             bf_done(r);
         }
+        if EXT_ACTIVE && !sr_pool.items[s].ext_done {
+            sr_pool.items[s].ext_done = true;
+            ext_request_done(r);
+        }
         sr_pool.items[mi].count--;
         if sr_pool.items[s].background { return; }
         let ph = sr_pool.items[pi].pp_head;
@@ -929,6 +935,10 @@ fn sr_free_conn(idx: i64) {
             if S.up >= 0 { up_release_ui(S.up); S.up = -1; }
             if S.oh_cap > 0 { hn_oh.free_slice(hn_oh.items[S.oh_off..S.oh_off + S.oh_cap]); }
             bf_done(S.req);
+            if EXT_ACTIVE && !S.ext_done {
+                S.ext_done = true;
+                ext_request_done(S.req);
+            }
         }
         S.used = false;
         S.gen = 0;

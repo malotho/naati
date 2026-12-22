@@ -31,7 +31,6 @@ fn hm_preaccess(r: Req&) -> i64 {
 // The request is over (its pool cleanups in NGINX): limit_conn gives its connections back.
 fn hm_request_done(r: Req&) {
     if r.lc_head >= 0 { lc_release_all(r); }
-    if EXT_ACTIVE { ext_request_done(r); }
 }
 
 // ngx_http_send_header for a handler that then appends its body to ho_buf: 0 go on with the body, else the

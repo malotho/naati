@@ -30,7 +30,7 @@ $(RUNTIME_C): $(GOOSE)
 runtime: $(RUNTIME_C)
 
 clean:
-	rm -rf build/runtime build/obj build/sbin build/ext
+	rm -rf build/runtime build/obj build/sbin build/ext src/ext tests/unit/ext
 
 # ---- product ----
 PREFIX                ?= /usr/local/nginx
@@ -100,7 +100,9 @@ DEFLATE_CFLAGS        :=
 DEFLATE_LIBS          :=
 DEFLATE_DEP_LIBS      :=
 endif
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
 -include build/ext/ext.mk
+endif
 DEP_CFLAGS             = $(TLS_CFLAGS) $(ZLIB_CFLAGS) $(DEFLATE_CFLAGS) $(EXT_CFLAGS)
 DEP_LIBS               = $(TLS_DEP_LIBS) $(ZLIB_DEP_LIBS) $(DEFLATE_DEP_LIBS)
 NLIBS                  = -lpcre2-8 $(TLS_LIBS) $(ZLIB_LIBS) $(DEFLATE_LIBS) $(EXT_LIBS) -lcrypt
@@ -114,10 +116,14 @@ endif
 _EXT_WANT             := $(ADD_MODULES)
 _EXT_CUR              := $(shell cat build/obj/.ext_modules 2>/dev/null)
 ifeq ($(_EXT_WANT),$(_EXT_CUR))
-_EXT_NEED             := $(if $(and $(wildcard build/ext/ext_meta.goose),$(wildcard build/ext/ext_native.h),$(wildcard src/ext)),,FORCE)
+_EXT_NEED             := $(if $(and $(wildcard build/ext/ext_meta.goose),$(wildcard build/ext/ext_conf.goose),$(wildcard build/ext/ext_rt.goose),$(wildcard build/ext/ext_native.h),$(wildcard build/ext/ext.mk),$(wildcard src/ext),$(wildcard tests/unit/ext)),,FORCE)
 else
 _EXT_NEED             := FORCE
 endif
+_EXT_DEPS             := $(if $(_EXT_NEED),,$(EXT_DEPS))
+export NAATI_BE_WANT  := $(_BE_WANT)
+export NAATI_EXT_WANT := $(_EXT_WANT)
+export NAATI_ADD_MODULES := $(ADD_MODULES)
 EXT_GEN                = build/ext/ext_meta.goose
 # Compiler identity as NGINX's auto/cc/name computes it (shown by -V).
 NGX_COMPILER := gcc $(shell $(CC) -v 2>&1 | sed -n "s/^gcc version \(.*\)/\1/p")
@@ -153,14 +159,14 @@ src/core/build_conf.goose: tools/modules.conf Makefile $(_BC_NEED)
 
 build/obj/.backend: $(_BE_NEED)
 	@mkdir -p build/obj
-	@printf '%s\n' '$(_BE_WANT)' > $@
+	@printf '%s\n' "$$NAATI_BE_WANT" > $@
 
 build/obj/.ext_modules: $(_EXT_NEED)
 	@mkdir -p build/obj
-	@printf '%s\n' '$(_EXT_WANT)' > $@
+	@printf '%s\n' "$$NAATI_EXT_WANT" > $@
 
-$(EXT_GEN): tools/gen-ext.pl build/obj/.ext_modules $(EXT_DEPS)
-	perl tools/gen-ext.pl $(ADD_MODULES)
+$(EXT_GEN): tools/gen-ext.pl build/obj/.ext_modules $(_EXT_DEPS)
+	perl tools/gen-ext.pl
 
 build/ext/ext.mk: $(EXT_GEN) ;
 

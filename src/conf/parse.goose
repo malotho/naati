@@ -266,15 +266,24 @@ fn handle(s: Src&, rc: Tok) -> bool {
             let path = word(1);
             var base = 0;
             for p in path.len { if path[p] == '/' { base = p + 1; } }
-            if ext_load_module_ok(path[base..]) {
+            let so = path[base..];
+            if ext_load_module_ok(so) {
                 for k in nodes.len {
-                    if nodes[k].parent == -1 {
-                        let kn = node_name(k);
-                        if kn == "events" || kn == "http" || kn == "stream" || kn == "mail" {
-                            set_error(s, "\"load_module\" directive is specified too late");
-                            return false;
-                        }
+                    if nodes[k].parent == -1 && nodes[k].is_block {
+                        set_error(s, "\"load_module\" directive is specified too late");
+                        return false;
                     }
+                }
+                for &x in loaded_so {
+                    if x[..] == so {
+                        set_error(s, str("module \"", path, "\" is already loaded"));
+                        return false;
+                    }
+                }
+                if so.len <= 128 {
+                    var e: u8[..128] = [];
+                    e.append(so);
+                    loaded_so.push(e);
                 }
                 return true;
             }
@@ -422,7 +431,7 @@ fn add_source(path: const u8[:], size: i64, cmdline: bool, depth: i64) -> bool {
 // conf_err set (or with the main file's open error formatted without a location).
 fn conf_read(path: const u8[:], globals: const u8[:]) -> bool {
     nodes.clear(); argv.clear(); argtext.clear(); conf_files.clear(); texts.clear(); srcs.clear(); srcs_all.clear();
-    dump_files.clear(); ctx.clear(); conf_err.clear(); seen.clear();
+    dump_files.clear(); ctx.clear(); conf_err.clear(); seen.clear(); loaded_so.clear();
     ctx.push(Ctx { cmd_type: 0x01000000, mtype: 1, node: -1, custom: false });
     // conf_prefix: directory of the main file, with a trailing slash
     conf_prefix.clear();
@@ -493,6 +502,7 @@ fn node_nargs(n: i64) -> i64 { return nodes[n].args_count - 1; }
 // ---- generic slot handlers (ngx_conf_set_*_slot): duplicate and value checks ----
 struct Seen { parent: i64, dir: u8[..40] }
 var seen: Seen[>..<] = [];
+var loaded_so: u8[..128][>..<] = [];
 
 fn already(parent: i64, name: const u8[:]) -> bool {
     for &x in seen { if x.parent == parent && x.dir[..] == name { return true; } }

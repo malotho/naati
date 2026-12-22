@@ -230,6 +230,7 @@ fn hn_close(idx: i64) {
     c.st = CS_FREE;
     c.gen = (c.gen + 1) & 0x0fffffff;   // token bits 61-63 mark upstream, keepalive, listen/signal events
     if c.gen == 0 { c.gen = 1; }
+    if EXT_ACTIVE && c.has_req && !cq(c).logged { ext_request_done(cq(c)); }
     c.has_req = false;
     hn_req_free(c);
     if !stream { hn_live--; }
@@ -254,6 +255,7 @@ fn hn_close_request(idx: i64, status: i64) {
             }
             hl_access(r);
             bf_done(r);
+            if EXT_ACTIVE { ext_request_done(r); }
         }
     }
     // the line is on disk before the peer sees the close (NGINX logs before closing): the socket closes after the
@@ -1165,6 +1167,7 @@ fn hn_set_keepalive(idx: i64) {
         }
         hl_access(r);
         bf_done(r);
+        if EXT_ACTIVE { ext_request_done(r); }
     }
     if c.up >= 0 { up_release(idx); }
     if c.sx >= 0 { sr_free_conn(idx); }

@@ -13,7 +13,8 @@ my $root = abs_path('.');
 my $ext_dir = "$root/build/ext";
 
 my @raw_mods;
-for my $arg (@ARGV) {
+my @raw_args = @ARGV ? @ARGV : (defined $ENV{NAATI_ADD_MODULES} ? ($ENV{NAATI_ADD_MODULES}) : ());
+for my $arg (@raw_args) {
     for my $part (split /[\s,]+/, $arg) {
         next if $part eq '';
         push @raw_mods, $part;
@@ -61,12 +62,15 @@ for my $raw (@raw_mods) {
         unless $id =~ /^[a-z][a-z0-9_]{0,31}$/ && !$RESERVED_IDS{$id};
     die "gen-ext.pl: duplicate module id '$id'\n" if $seen_ids{$id}++;
 
+    my $dir_prefix = ($dir eq '/') ? '/' : "$dir/";
     my @goose_files = grep { $_ ne '' } split /\s+/, ($kv{goose_files} // '');
     die "gen-ext.pl: missing 'goose_files' in $manifest\n" unless @goose_files;
     my @abs_goose;
     for my $gf (@goose_files) {
         my $ap = abs_path("$dir/$gf");
         die "gen-ext.pl: missing goose file $dir/$gf\n" unless defined $ap && -f $ap;
+        die "gen-ext.pl: goose_files path escapes module directory: $gf\n"
+            unless index($ap, $dir_prefix) == 0;
         push @abs_goose, $ap;
     }
 
@@ -75,6 +79,8 @@ for my $raw (@raw_mods) {
     for my $ch (@c_headers) {
         my $ap = abs_path("$dir/$ch");
         die "gen-ext.pl: missing C header $dir/$ch\n" unless defined $ap && -f $ap;
+        die "gen-ext.pl: c_headers path escapes module directory: $ch\n"
+            unless index($ap, $dir_prefix) == 0;
         push @abs_headers, $ap;
     }
 
@@ -88,6 +94,10 @@ for my $raw (@raw_mods) {
     my @meta_imports = grep { $_ ne '' } split /\s+/, ($kv{meta_imports} // '');
     my @conf_imports = grep { $_ ne '' } split /\s+/, ($kv{conf_imports} // '');
     my @rt_imports   = grep { $_ ne '' } split /\s+/, ($kv{rt_imports}   // '');
+    for my $imp (@meta_imports, @conf_imports, @rt_imports) {
+        die "gen-ext.pl: invalid import name '$imp' in $manifest\n"
+            unless $imp =~ /^[a-z][a-z0-9_]*$/;
+    }
 
     push @mods, {
         raw          => $raw,
@@ -130,6 +140,8 @@ for my $pair (["$root/src/ext", "../build/ext"], ["$root/tests/unit/ext", "../..
         }
     } elsif (!-e $link) {
         symlink($target, $link) or die "gen-ext.pl: symlink $link -> $target: $!\n";
+    } else {
+        die "gen-ext.pl: $link exists and is not a symlink\n";
     }
 }
 
@@ -377,5 +389,6 @@ my $cfg_args = join('', map { " --add-module=$_->{raw}" } @mods);
     $s .= "EXT_CFLAGS := " . join(' ', @cflags) . "\n";
     $s .= "EXT_LIBS   := " . join(' ', @libs)   . "\n";
     $s .= "EXT_DEPS   := " . join(' ', @deps)   . "\n";
+    $s .= "\$(EXT_DEPS): ;\n" if @deps;
     write_file("$ext_dir/ext.mk", $s);
 }

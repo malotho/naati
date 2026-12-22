@@ -31,6 +31,7 @@ import core.coreconf;
 import core.syslog;
 import tls.tconf;
 import tls.tocsp;
+import core.ext_api;
 import ext.ext_conf;
 
 var bk_tl_confs: TlsConf[>..<] = [];
@@ -44,6 +45,8 @@ var bk_tl_oc_addrs: GAddr[>..<] = [];
 var bk_tu_confs: TlsUp[>..<] = [];
 var bk_tl_staples: TlStaple[>..<] = [];
 var bk_tl_x509s: u64[>..<] = [];
+var bk_ext_stub_status: bool = false;
+var bk_loaded_so: u8[..128][>..<] = [];
 var bk_hk_ents: HkEnt[>..<] = [];
 var bk_hk_tab: i32[>..<] = [];
 var bk_hk_bt: i32[>..<] = [];
@@ -365,6 +368,8 @@ fn bank_save() {
     bk_core_xlogs = copy(core_xlogs);
     bk_sl_peers = copy(sl_peers);
     bk_sl_host = copy(sl_host);
+    bk_ext_stub_status = ext_stub_status_requested;
+    bk_loaded_so = copy(loaded_so);
     ext_bank_save();
 }
 
@@ -560,6 +565,8 @@ fn bank_restore() {
     core_xlogs = copy(bk_core_xlogs);
     sl_peers = copy(bk_sl_peers);
     sl_host = copy(bk_sl_host);
+    ext_stub_status_requested = bk_ext_stub_status;
+    loaded_so = copy(bk_loaded_so);
     ext_bank_discard();
     ext_bank_restore();
     bank_drop();
@@ -687,4 +694,5 @@ fn bank_drop() {
     bk_core_sl.clear();
     bk_core_xlogs.clear();
     bk_sl_peers.clear();
+    bk_loaded_so.clear();
 }
