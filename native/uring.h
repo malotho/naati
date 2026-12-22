@@ -25,9 +25,9 @@
 #if defined(IORING_RECV_MULTISHOT) && defined(IORING_ACCEPT_MULTISHOT) && defined(IORING_SETUP_SINGLE_ISSUER) && defined(IORING_CQE_F_MORE)
 
 #define UR_SQ_REQ     1024U
-#define UR_CQ_REQ     4096U
+#define UR_CQ_REQ     8192U
 #define UR_PBUF_BGID  1U
-#define UR_PBUF_N     256U
+#define UR_PBUF_N     1024U
 #define UR_PBUF_MASK  (UR_PBUF_N - 1U)
 #define UR_PBUF_SZ    4096U
 #define UR_FIXED_N    4096U

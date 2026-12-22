@@ -435,6 +435,7 @@ fn up_drive(idx: i64) {
     hn_tls_ep_sync(idx);
 }
 fn up_drive_body(idx: i64) {
+    var body_reads: i64 = 0;
     loop {
         let c .= hn_conns.items[idx];
         if c.up < 0 || c.st != CS_UP { return; }
@@ -444,6 +445,7 @@ fn up_drive_body(idx: i64) {
             up_more(idx, ui);
             if hn_conns.items[idx].up != ui { return; }
         }
+        var yielded = false;
         if ph == UP_NEXT { up_connect(idx, ui); }
         else if ph == UP_POST { up_post_run(idx, ui); }
         else if ph == UP_IDLE { up_begin(idx, ui); }
@@ -452,7 +454,8 @@ fn up_drive_body(idx: i64) {
             // (an HTTP/2 stream: DATA frames may have completed the body since the last drive)
             // progress mark: buffered input is retried only while it moves
             up_pool.items[ui].bw_mark = hn_conns.items[idx].in_pos * 1000003 + hn_conns.items[idx].ib_len * 31 + up_pool.items[ui].cb_total;
-            let rc = up_body_read(idx, ui);
+            let rc = up_body_read_n(idx, ui, body_reads);
+            if rc == -1 { yielded = true; }
             if rc > 1 { up_finalize(idx, ui, rc); }
             else { up_send(idx, ui); }
         }
@@ -464,7 +467,7 @@ fn up_drive_body(idx: i64) {
         if c2.up < 0 || c2.st != CS_UP { return; }
         let p2 = up_pool.items[c2.up].phase;
         let u2 .= up_pool.items[c2.up];
-        let body_waiting = p2 == UP_SEND && u2.nobuf && !u2.cb_done && !up_body_full(u2)
+        let body_waiting = !yielded && p2 == UP_SEND && u2.nobuf && !u2.cb_done && !up_body_full(u2)
             && (c2.rready || (cq(c2).chunked && c2.in_pos < c2.ib_len && u2.cb_len == 0
                 && u2.bw_mark != c2.in_pos * 1000003 + c2.ib_len * 31 + u2.cb_total));
         if p2 != UP_NEXT && p2 != UP_IDLE && p2 != UP_POST && !body_waiting { return; }
@@ -2104,7 +2107,9 @@ fn up_body_start(idx: i64, ui: i64) -> i64 {
     }
     // ngx_http_core_find_config_handler checks a declared length; a chunked body is checked as it comes
     if !r.chunked && L.client_max_body_size > 0 && r.content_length_n > L.client_max_body_size {
-        hl_req_error(r, 4, -1, str("client intended to send too large body: ", r.content_length_n, " bytes"));
+        if hl_chain_wants(L.errlog, 4) {
+            hl_req_error(r, 4, -1, str("client intended to send too large body: ", r.content_length_n, " bytes"));
+        }
         r.lingering_close = true;
         return 413;
     }
@@ -2138,7 +2143,7 @@ fn up_body_start(idx: i64, ui: i64) -> i64 {
         if u.cb_left == 0 { return up_body_complete(idx, ui); }
         return 0;
     }
-    u.cb_ck = Ck {};
+    u.cb_ck = Ck { limit_tiny: true };
     return up_body_chunked(idx, ui);
 }
 
@@ -2196,10 +2201,11 @@ fn up_body_chunked(idx: i64, ui: i64) -> i64 {
     var r .= cq(c);
     var u .= up_pool.items[ui];
     let L .= hc_locs[u.loc];
+    let bsz = up_body_bufsize(u);
     loop {
         // an unbuffered body waits for the upstream to take what is buffered; the decoded input leaves the
         // input buffer so that the next read has room
-        if u.nobuf && u.cb_len >= up_body_bufsize(u) { up_ib_compact(c, r); return 0; }
+        if u.nobuf && u.cb_len >= bsz { up_ib_compact(c, r); return 0; }
         var pos = c.in_pos;
         var ds: i64 = 0;
         var dl: i64 = 0;
@@ -2207,9 +2213,17 @@ fn up_body_chunked(idx: i64, ui: i64) -> i64 {
         c.in_pos = pos;
         if rc == CK_DATA {
             if L.client_max_body_size > 0 && u.cb_total + dl > L.client_max_body_size {
-                hl_req_error(r, 4, -1, str("client intended to send too large chunked body: ", u.cb_total + dl, "+ bytes"));
+                if hl_chain_wants(L.errlog, 4) {
+                    hl_req_error(r, 4, -1, str("client intended to send too large chunked body: ", u.cb_total + dl, "+ bytes"));
+                }
                 r.lingering_close = true;
                 return 413;
+            }
+            if !u.nobuf && u.cb_len + dl <= u.cb_cap && u.cb_len + dl <= bsz {
+                hn_mem.items[u.cb_off + u.cb_len..u.cb_off + u.cb_len + dl].move_from(hn_mem.items[c.ib_off + ds..c.ib_off + ds + dl]);
+                u.cb_len += dl;
+                u.cb_total += dl;
+                continue;
             }
             let st = up_body_store(r, u, c.ib_off + ds, dl);
             if st != 0 { return st; }
@@ -2340,8 +2354,13 @@ fn up_body_file(r: Req&, u: UpCtx&) -> bool {
     return true;
 }
 
-// Reads what the client has sent of the body: 1 complete, 0 wait (client timer armed), or a status.
+// Reads what the client has sent of the body: 1 complete, 0 wait (client timer armed), -1 yielded, or a status.
+// Caps cumulative reads per tick (16) so a fast streaming uploader cannot monopolize the worker event loop.
 fn up_body_read(idx: i64, ui: i64) -> i64 {
+    var reads: i64 = 0;
+    return up_body_read_n(idx, ui, reads);
+}
+fn up_body_read_n(idx: i64, ui: i64, reads: i64&) -> i64 {
     {
         var c0 .= hn_conns.items[idx];
         if c0.h2s < 0 && c0.h3s < 0 && c0.ep_lt && !c0.rready && cn_has_pending(c0) { c0.rready = true; }
@@ -2367,6 +2386,12 @@ fn up_body_read(idx: i64, ui: i64) -> i64 {
             hn_timer(c, idx, L.client_body_timeout);
             return 0;
         }
+        if reads >= 16 {
+            if !c.ep_lt || cn_has_pending(c) || (r.chunked && c.in_pos < c.ib_len) { hn_yield_push(idx, c.gen); }
+            hn_timer(c, idx, L.client_body_timeout);
+            return -1;
+        }
+        reads++;
         if !r.chunked {
             let bsz = up_body_bufsize(u);
             if u.cb_len >= bsz {

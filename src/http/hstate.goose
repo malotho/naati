@@ -75,6 +75,9 @@ struct Conn {
     ri: i64 = -1,                                            // active request slot in hn_reqs (-1 when idle)
     ur_id: i32 = -1,                                         // io_uring per-connection socket slot (core/uring.goose), -1 epoll
     th_pos: i32 = -1,                                        // intrusive index in hn_th min-heap (-1 when not queued)
+    linger_until: i64 = 0,                                   // CS_LINGER deadline in ht_sec (owned by Conn so Req can be freed)
+    linger_to: i64 = 5000,                                   // CS_LINGER per-read timeout (ms)
+    linger_budget: i64 = -1,                                 // remaining drainable bytes in CS_LINGER (-1 unlimited for lingering_close always)
 }
 
 var hn_conns = slot_pool<Conn> {};
@@ -126,6 +129,14 @@ fn pf_next_gen(idx: i64) -> u32 {
 // FIFO free-slot queue for hn_conns so freed slots are not immediately LIFO-reused.
 var hn_free_q: i64[>..<] = [];
 var hn_free_head: i64 = 0;
+var hn_yield_q: u64[>..<] = [];
+var hn_yield_tmp: u64[>..<] = [];
+
+fn hn_yield_push(idx: i64, gen: u32) {
+    let tok = ((gen as u64) << 32) | (idx as u64);
+    if hn_yield_q.len > 0 && hn_yield_q[hn_yield_q.len - 1] == tok { return; }
+    hn_yield_q.push(tok);
+}
 
 inline fn hn_conn_alloc() -> i64 {
     var idx: i64 = 0;

@@ -18,15 +18,29 @@ let UR_TAG_LOG: u64 = 6;
 let UR_CQE_BUFFER: u32 = 1;
 let UR_CQE_MORE: u32 = 2;
 
-let UR_PBUF_N_G: i64 = 256;
+let UR_PBUF_N_G: i64 = 1024;
 let UR_PBUF_SZ_G: i64 = 4096;
-let UR_RX_ARENA_SZ: i64 = 1048576;
+let UR_RX_ARENA_SZ: i64 = 4194304;
+let UR_REARM_BUDGET: i64 = 512;
+let UR_REARM_PRIO_BUDGET: i64 = 64;
 let UR_FIXED_N_G: i64 = 4096;
 let UR_TX_N_G: i64 = 1536;
 let UR_TX_SZ_G: i64 = 16384;
 let UR_TX_GROW_STEP: i32 = 4;
 let UR_RX_HIGH: i64 = 65536;
 let UR_RX_LOW: i64 = 32768;
+var ur_rx_high_cur: i64 = UR_RX_HIGH;
+var ur_rx_low_cur: i64 = UR_RX_LOW;
+
+inline fn ur_set_rx_tight(tight: bool) {
+    if tight {
+        ur_rx_high_cur = 16384;
+        ur_rx_low_cur = 8192;
+    } else {
+        ur_rx_high_cur = UR_RX_HIGH;
+        ur_rx_low_cur = UR_RX_LOW;
+    }
+}
 let UR_EAGAIN: i64 = 11;
 let UR_EPOLLIN: u32 = 1;
 let UR_EPOLLOUT: u32 = 4;
@@ -39,6 +53,7 @@ let URF_PO_ARMED: u8 = 8;
 let URF_EOF: u8 = 16;
 let URF_TX_WAKE: u8 = 32;
 let URF_FIXED: u8 = 64;
+let URF_REARM_Q: u8 = 128;
 
 // UrTxSlot.flags bits
 let URT_USED: u8 = 1;
@@ -103,6 +118,13 @@ var ur_conns: UrConn[>..<] = [];
 var ur_conn0 = UrConn {};
 var ur_rx_mem = slice_pool<u8> {};
 var ur_rx_freed: i64 = 0;
+// Small 2-class run cache (4 KB and 8 KB, up to 32 runs each = 384 KB max) avoids slice_pool zero-fill
+// churn on hot 4-8 KB multi-buffer requests while releasing all runs on idle trim.
+let UR_RX_KEEP = 32;
+var ur_rx_c4: i64[32] = [0; 32];
+var ur_rx_c4_n: i64 = 0;
+var ur_rx_c8: i64[32] = [0; 32];
+var ur_rx_c8_n: i64 = 0;
 
 // Goose-owned zero-copy RX (provided buffer ring) and TX (lazily grown 16 KB send slots) arenas.
 // Grow-only u8[>..] globals each own a dedicated 256 MB gs_stack whose base never moves and never shrinks.
@@ -115,6 +137,9 @@ var ur_tx_dirty: i32[>..<] = [];
 var ur_tx_waiters: u64[>..<] = [];
 var ur_wake_q: u64[>..<] = [];
 var ur_rearm_q: u64[>..<] = [];
+var ur_rearm_head: i64 = 0;
+var ur_rearm_prio_q: u64[>..<] = [];
+var ur_rearm_prio_head: i64 = 0;
 var ur_closeq: i64[>..<] = [];
 var ur_listen_armed: bool[>..<] = [];
 
@@ -143,6 +168,8 @@ fn ur_init() -> bool {
     ur_ep_armed = false;
     ur_listen_retry = false;
     ur_tx_has_closing = false;
+    ur_rx_high_cur = UR_RX_HIGH;
+    ur_rx_low_cur = UR_RX_LOW;
     ur_tx_free.clear();
     // Re-populate free list for any slots already backed in ur_tx_arena.
     var i: i32 = ur_tx_grown - 1;
@@ -155,6 +182,11 @@ fn ur_init() -> bool {
     ur_tx_waiters.clear();
     ur_wake_q.clear();
     ur_rearm_q.clear();
+    ur_rearm_head = 0;
+    ur_rearm_prio_q.clear();
+    ur_rearm_prio_head = 0;
+    ur_rx_c4_n = 0;
+    ur_rx_c8_n = 0;
     ur_closeq.clear();
     ur_listen_armed.clear();
     ur_log_fd = -1;
@@ -188,8 +220,16 @@ inline fn ur_shutdown_fd_now(fd: i32) {
 
 fn ur_rx_free(u: UrConn&) {
     if u.rx_cap > 0 {
-        ur_rx_mem.free_slice(ur_rx_mem.items[u.rx_off..u.rx_off + u.rx_cap]);
-        ur_rx_freed += u.rx_cap;
+        if u.rx_cap == 4096 && ur_rx_c4_n < UR_RX_KEEP {
+            ur_rx_c4[ur_rx_c4_n] = u.rx_off;
+            ur_rx_c4_n++;
+        } else if u.rx_cap == 8192 && ur_rx_c8_n < UR_RX_KEEP {
+            ur_rx_c8[ur_rx_c8_n] = u.rx_off;
+            ur_rx_c8_n++;
+        } else {
+            ur_rx_mem.free_slice(ur_rx_mem.items[u.rx_off..u.rx_off + u.rx_cap]);
+            ur_rx_freed += u.rx_cap;
+        }
         u.rx_off = 0;
         u.rx_cap = 0;
     }
@@ -285,6 +325,20 @@ inline fn ur_conn_promote_fixed(idx: i64) {
 
 fn ur_mem_trim(idle: bool) {
     if !ur_active { return; }
+    if idle {
+        while ur_rx_c4_n > 0 {
+            ur_rx_c4_n--;
+            let off = ur_rx_c4[ur_rx_c4_n];
+            ur_rx_mem.free_slice(ur_rx_mem.items[off..off + 4096]);
+            ur_rx_freed += 4096;
+        }
+        while ur_rx_c8_n > 0 {
+            ur_rx_c8_n--;
+            let off = ur_rx_c8[ur_rx_c8_n];
+            ur_rx_mem.free_slice(ur_rx_mem.items[off..off + 8192]);
+            ur_rx_freed += 8192;
+        }
+    }
     if ur_rx_freed >= (if idle { 65536 } else { 1048576 }) {
         ur_rx_mem.trim();
         ur_rx_freed = 0;
@@ -307,7 +361,26 @@ inline fn ur_wake_push(idx: i64, gen: u32) {
 }
 
 inline fn ur_rearm_push(idx: i64, gen: u32) {
+    if idx >= 0 && idx < ur_conns.len {
+        var u .= ur_conns[idx];
+        if (u.flags & URF_REARM_Q) != 0 { return; }
+        u.flags = u.flags | URF_REARM_Q;
+    }
     ur_rearm_q.push(ur_ud(0, gen, idx));
+}
+
+// Priority re-arm queue for newly accepted connections (first request) so bulk keepalive floods cannot starve admission.
+inline fn ur_rearm_push_prio(idx: i64, gen: u32) {
+    if idx >= 0 && idx < ur_conns.len {
+        var u .= ur_conns[idx];
+        if (u.flags & URF_REARM_Q) != 0 { return; }
+        u.flags = u.flags | URF_REARM_Q;
+    }
+    ur_rearm_prio_q.push(ur_ud(0, gen, idx));
+}
+
+inline fn ur_rearm_pending() -> bool {
+    return ur_rearm_prio_head < ur_rearm_prio_q.len || ur_rearm_head < ur_rearm_q.len;
 }
 
 fn ur_conn_arm_recv(idx: i64) {
@@ -333,12 +406,13 @@ fn ur_conn_attach(idx: i64, gen: u32, fd: i32) {
     if ur_prep_recv_once(fd, ur_ud(UR_TAG_RECV, gen, idx)) == 0 {
         u.flags = u.flags | URF_RX_ARMED;
     } else {
-        ur_rearm_push(idx, gen);
+        ur_rearm_push_prio(idx, gen);
     }
 }
 
 // Copies bytes from a provided buffer in ur_rx_arena directly into the connection's spill buffer.
-fn ur_spill_pbuf(idx: i64, bid: i32, off: i32, n: i32) {
+// min_cap gives a coalescing capacity hint (<= UR_RX_HIGH) so adjacent CQEs allocate once without realloc.
+fn ur_spill_pbuf_cap(idx: i64, bid: i32, off: i32, n: i32, min_cap: i64) {
     if n <= 0 || bid < 0 || bid >= (UR_PBUF_N_G as! i32) || off < 0 || off >= UR_PBUF_SZ_G { return; }
     var take: i64 = n;
     if off + take > UR_PBUF_SZ_G { take = UR_PBUF_SZ_G - off; }
@@ -351,13 +425,24 @@ fn ur_spill_pbuf(idx: i64, bid: i32, off: i32, n: i32) {
         u.rx_pos = 0;
         u.rx_len = have;
     }
-    let need = u.rx_len + take;
+    var need = u.rx_len + take;
+    if u.rx_cap == 0 && min_cap > need {
+        need = if min_cap > ur_rx_high_cur { ur_rx_high_cur } else { min_cap };
+    }
     if need > u.rx_cap {
         var nc = if u.rx_cap < 4096 { 4096 } else { u.rx_cap };
         while nc < need { nc *= 2; }
         if u.rx_cap == 0 {
-            let s = ur_rx_mem.alloc_slice(nc);
-            u.rx_off = ur_rx_mem.items.range_index(s);
+            if nc == 4096 && ur_rx_c4_n > 0 {
+                ur_rx_c4_n--;
+                u.rx_off = ur_rx_c4[ur_rx_c4_n];
+            } else if nc == 8192 && ur_rx_c8_n > 0 {
+                ur_rx_c8_n--;
+                u.rx_off = ur_rx_c8[ur_rx_c8_n];
+            } else {
+                let s = ur_rx_mem.alloc_slice(nc);
+                u.rx_off = ur_rx_mem.items.range_index(s);
+            }
         } else {
             let s = ur_rx_mem.realloc_slice(ur_rx_mem.items[u.rx_off..u.rx_off + u.rx_cap], nc);
             u.rx_off = ur_rx_mem.items.range_index(s);
@@ -367,6 +452,54 @@ fn ur_spill_pbuf(idx: i64, bid: i32, off: i32, n: i32) {
     let ro = ur_rx_base_off(bid, off);
     ur_rx_mem.items[u.rx_off + u.rx_len..u.rx_off + u.rx_len + take].move_from(ur_rx_arena[ro..ro + take]);
     u.rx_len += take;
+}
+
+inline fn ur_spill_pbuf(idx: i64, bid: i32, off: i32, n: i32) {
+    ur_spill_pbuf_cap(idx, bid, off, n, 0);
+}
+
+// Total buffered + zero-copy RX bytes currently available to read without blocking.
+inline fn ur_conn_rx_avail(idx: i64) -> i64 {
+    if idx < 0 || idx >= ur_conns.len { return 0; }
+    let u .= ur_conns[idx];
+    if (u.flags & URF_ACTIVE) == 0 { return 0; }
+    var avail = u.rx_len - u.rx_pos;
+    if ur_cur_bid >= 0 && ur_cur_idx == idx && ur_cur_gen == u.gen && ur_cur_pos < ur_cur_len {
+        avail += ur_cur_len - ur_cur_pos;
+    }
+    return avail;
+}
+
+// True when the peer has already delivered EOF or an RX socket error on this io_uring connection.
+inline fn ur_conn_rx_closed(idx: i64) -> bool {
+    if idx < 0 || idx >= ur_conns.len { return false; }
+    let u .= ur_conns[idx];
+    if (u.flags & URF_ACTIVE) == 0 { return false; }
+    return (u.flags & URF_EOF) != 0 || u.err != 0;
+}
+
+// True when the connection has an active final TX slot not yet submitted to the kernel ring.
+inline fn ur_conn_tx_unsubmitted(idx: i64) -> bool {
+    if idx < 0 || idx >= ur_conns.len { return false; }
+    let u .= ur_conns[idx];
+    if (u.flags & URF_ACTIVE) == 0 { return false; }
+    if u.tx_next >= 0 { return (ur_tx[u.tx_next].flags & URT_SUBMITTED) == 0; }
+    if u.tx_slot >= 0 { return (ur_tx[u.tx_slot].flags & URT_SUBMITTED) == 0; }
+    return false;
+}
+
+// Drops all buffered spill and zero-copy RX bytes for a connection entering CS_LINGER; returns bytes discarded.
+fn ur_conn_rx_discard(idx: i64) -> i64 {
+    if idx < 0 || idx >= ur_conns.len { return 0; }
+    var u .= ur_conns[idx];
+    if (u.flags & URF_ACTIVE) == 0 { return 0; }
+    var dropped = u.rx_len - u.rx_pos;
+    if u.rx_cap > 0 { ur_rx_free(u); }
+    if ur_cur_bid >= 0 && ur_cur_idx == idx && ur_cur_gen == u.gen && ur_cur_pos < ur_cur_len {
+        dropped += ur_cur_len - ur_cur_pos;
+        ur_cur_pos = ur_cur_len;
+    }
+    return dropped;
 }
 
 // True when idx has zero spill bytes and live zero-copy RX bytes in ur_rx_arena[ur_cur_bid].
@@ -419,7 +552,7 @@ fn ur_conn_read(idx: i64, buf: u8[:]) -> i64 {
         ur_cur_pos += take as! i32;
         got += take;
     }
-    if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < UR_RX_LOW {
+    if (u.flags & (URF_RX_ARMED | URF_EOF)) == 0 && u.err == 0 && (u.rx_len - u.rx_pos) < ur_rx_low_cur {
         ur_conn_arm_recv(idx);
     }
     if got > 0 { return got; }
@@ -740,10 +873,12 @@ fn ur_conn_shutdown_wr(idx: i64) {
     if (u.flags & URF_ACTIVE) == 0 || u.fd < 0 { return; }
     if u.tx_next >= 0 {
         ur_tx[u.tx_next].flags = (ur_tx[u.tx_next].flags | URT_SHUT_AFTER) & (~URT_MORE);
+        ur_tx_has_closing = true;
         return;
     }
     if u.tx_slot >= 0 {
         ur_tx[u.tx_slot].flags = (ur_tx[u.tx_slot].flags | URT_SHUT_AFTER) & (~URT_MORE);
+        ur_tx_has_closing = true;
         return;
     }
     ur_shutdown_fd_now(u.fd);
@@ -888,7 +1023,7 @@ fn ur_tx_flush_live() {
             }
             continue;
         }
-        if (fl & URT_CLOSE_AFTER) != 0 || s.next_slot >= 0 { continue; }
+        if (fl & (URT_CLOSE_AFTER | URT_SHUT_AFTER)) != 0 || s.next_slot >= 0 { continue; }
         if !any_closing { s.flags = fl & (~URT_IN_DIRTY); }
         if ur_tx_submit_slot(si) {
             submitted_any = true;
@@ -931,11 +1066,18 @@ fn ur_tx_flush_dirty() {
         if (fl & URT_ABORT) != 0 || s.len <= s.off {
             let ni = s.next_slot as i32;
             if ni >= 0 { ur_tx_free_slot(ni); }
+            let conn = s.conn;
+            let cgen = s.cgen;
             let fd = s.fd;
             let close_it = (fl & URT_CLOSE_AFTER) != 0;
+            let shut_it = (fl & URT_ABORT) == 0 && (fl & URT_SHUT_AFTER) != 0;
             let rxc = (fl & URT_RX_CANCEL) != 0;
+            if conn >= 0 && conn < ur_conns.len && ur_conns[conn].gen == cgen && ur_conns[conn].tx_slot == si {
+                ur_conns[conn].tx_slot = -1;
+            }
             ur_tx_free_slot(si);
             if close_it && fd >= 0 { ur_close_fd_now(fd, rxc); }
+            else if shut_it && fd >= 0 { ur_shutdown_fd_now(fd); }
             continue;
         }
         if !ur_tx_submit_slot(si) {
@@ -1026,13 +1168,19 @@ fn ur_tx_complete(si: i64, tgen: u32, res: i32) -> i64 {
             u.flags = u.flags & (~URF_TX_WAKE);
             return conn;
         }
-        // Promote queued secondary buffer into primary slot and submit immediately.
+        // Promote queued secondary buffer into primary slot; keep URT_SHUT_AFTER behind end-of-tick hl_flush().
         if u.tx_next >= 0 {
             let ni = u.tx_next;
             u.tx_next = -1;
             if ur_tx[ni].len > ur_tx[ni].off {
                 u.tx_slot = ni;
-                if !ur_tx_submit_slot(ni) {
+                if (ur_tx[ni].flags & URT_SHUT_AFTER) != 0 && (ur_tx_has_closing || ur_log_busy) {
+                    if (ur_tx[ni].flags & URT_IN_DIRTY) == 0 {
+                        ur_tx[ni].flags = ur_tx[ni].flags | URT_IN_DIRTY;
+                        ur_tx_dirty.push(ni);
+                    }
+                    ur_tx_has_closing = true;
+                } else if !ur_tx_submit_slot(ni) {
                     u.tx_slot = -1;
                     u.tx_err = 12;
                     ur_tx_free_slot(ni);

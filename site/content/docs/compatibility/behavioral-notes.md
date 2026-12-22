@@ -42,6 +42,8 @@ weight: 4
 - Error log lines format process/thread IDs as `<pid>#0:` (matching NGINX built without `--with-threads`).
 - When no `user` directive is configured and running as root, workers drop privileges to the compiled-in default user (`--user`), falling back to `nobody` if that user does not exist on the host.
 - Buffered `access_log` (`buffer=` and `flush=`) holds lines in a per-file buffer (capped at 16 MiB per log file) and flushes when full, on the `flush=` timer, on `SIGUSR1`, or on worker exit. Multiple `access_log` directives referencing the same path with different buffering options open independent file descriptors/buffers rather than failing at `-t`.
+- Under default `lingering_close on;`, once the closing response finishes transmitting and `SHUT_WR` is queued, **naati** caps post-shutdown drained bytes per connection (128 KB normally, 32 KB above 1,024 active worker connections) and writes the access log upon entering lingering close, preventing multi-megabyte upload floods from pinning sockets and memory for `lingering_time`. Configure `lingering_close always;` for uncapped draining up to `lingering_time`.
+- Client HTTP/1.1 chunked request bodies enforce a per-request framing-overhead budget (`sum(64 - chunk_size) <= 65536` for non-final chunks smaller than 64 bytes, plus chunk extensions, leading zeros, and trailers), returning `400 Bad Request` on pathological tiny-chunk floods. Upstream chunked responses are unaffected.
 
 ## Platform Support
 - **Linux only (`io_uring` with automatic `epoll` fallback)** on `amd64` and `arm64`. macOS / BSD `kqueue` and Windows builds are not supported (run inside a Linux container or VM on macOS).

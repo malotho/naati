@@ -228,9 +228,16 @@ checkfree fn hp_request_line(r: Req&, b: const u8[:]) -> i64 {
     if p < 0 { return P_INVALID_REQUEST; }
     var done = false;
     while p < b.len {
-        // fast paths: runs of ordinary URI bytes, and the usual protocol tail
-        if state == SW_CHECK_URI || state == SW_URI {
+        // fast paths: runs of ordinary URI bytes, SW_URI runs (including '%' and '?'), and the usual protocol tail
+        if state == SW_CHECK_URI {
             while p < b.len && hp_usual(b[p]) { p++; }
+            if p >= b.len { break; }
+        } else if state == SW_URI {
+            while p < b.len {
+                let u = b[p];
+                if u > 0x20 && u != '#' && u != 0x7f { p++; continue; }
+                break;
+            }
             if p >= b.len { break; }
         } else if state == SW_HTTP_09 && r.method != M_CONNECT && p + 10 <= b.len && b[p] == 'H'
                   && (b[p..p + 10] == "HTTP/1.1\r\n" || b[p..p + 10] == "HTTP/1.0\r\n") {
@@ -557,15 +564,23 @@ checkfree fn hp_header_line(r: Req&, b: const u8[:], allow_underscores: bool) ->
     return rc;
 }
 
+checkfree inline fn hp_hex_val(ch: u8) -> i64 {
+    if ch >= '0' && ch <= '9' { return ch - '0'; }
+    let c = ch | 0x20;
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10; }
+    return -1;
+}
+
 // ngx_http_parse_complex_uri: decodes and normalises b[r.uri_start..r.uri_end] into out. Sets r.args_start
 // and ext_off (offset in out of the extension, -1 if none). args_end is where the arguments stop ('#').
-fn hp_complex_uri(r: Req&, b: const u8[:], merge_slashes: bool, out: u8[>..<]&, ext_off: i64&, args_end: i64&) -> bool {
+checkfree fn hp_complex_uri(r: Req&, b: const u8[:], merge_slashes: bool, out: u8[>..<]&, ext_off: i64&, args_end: i64&) -> bool {
     let base = out.len;
     var state = 0;          // 0 usual, 1 slash, 2 dot, 3 dot_dot, 4 quoted, 5 quoted_second
     var quoted_state = 0;
     var decoded: u8 = 0;
     var p = r.uri_start;
     let uri_end = r.uri_end;
+    if p < 0 || uri_end > b.len || p >= uri_end { return false; }
     ext_off = -1;
     r.args_start = -1;
     args_end = uri_end;
@@ -576,34 +591,68 @@ fn hp_complex_uri(r: Req&, b: const u8[:], merge_slashes: bool, out: u8[>..<]&, 
     var finished = false;
     while p <= uri_end {
         if state == 0 {
-            if hp_usual(ch) { out.push(ch); ch = b[p]; p++; continue; }
+            if hp_usual(ch) {
+                out.push(ch);
+                if p == uri_end { break; }
+                ch = b[p]; p++; continue;
+            }
+            if ch == '%' && p + 2 <= uri_end {
+                // Fast path: decode a percent-encoded usual byte directly in state 0 (equivalent to 4->5->0).
+                let hi = hp_hex_val(b[p]);
+                let lo = hp_hex_val(b[p + 1]);
+                if hi >= 0 && lo >= 0 {
+                    let d = ((hi << 4) | lo) as! u8;
+                    if hp_usual(d) {
+                        r.quoted_uri = true;
+                        out.push(d);
+                        p += 2;
+                        if p == uri_end { break; }
+                        ch = b[p]; p++; continue;
+                    }
+                }
+            }
             if ch == '/' { ext_off = -1; state = 1; out.push(ch); }
             else if ch == '%' { quoted_state = state; state = 4; }
             else if ch == '?' { r.args_start = p; in_args = true; break; }
             else if ch == '#' { finished = true; break; }
             else if ch == '.' { ext_off = out.len + 1 - base; out.push(ch); }
             else { if ch == '+' { r.plus_in_uri = true; } out.push(ch); }
+            if p == uri_end { break; }
             ch = b[p]; p++;
         } else if state == 1 {
-            if hp_usual(ch) { state = 0; out.push(ch); ch = b[p]; p++; continue; }
+            if hp_usual(ch) {
+                state = 0; out.push(ch);
+                if p == uri_end { break; }
+                ch = b[p]; p++; continue;
+            }
             if ch == '/' { if !merge_slashes { out.push(ch); } }
             else if ch == '.' { state = 2; out.push(ch); }
             else if ch == '%' { quoted_state = state; state = 4; }
             else if ch == '?' { r.args_start = p; in_args = true; break; }
             else if ch == '#' { finished = true; break; }
             else { if ch == '+' { r.plus_in_uri = true; } state = 0; out.push(ch); }
+            if p == uri_end { break; }
             ch = b[p]; p++;
         } else if state == 2 {
-            if hp_usual(ch) { state = 0; out.push(ch); ch = b[p]; p++; continue; }
+            if hp_usual(ch) {
+                state = 0; out.push(ch);
+                if p == uri_end { break; }
+                ch = b[p]; p++; continue;
+            }
             if ch == '/' { state = 1; out.pop(); }
             else if ch == '.' { state = 3; out.push(ch); }
             else if ch == '%' { quoted_state = state; state = 4; }
             else if ch == '?' { out.pop(); r.args_start = p; in_args = true; break; }
             else if ch == '#' { out.pop(); finished = true; break; }
             else { if ch == '+' { r.plus_in_uri = true; } state = 0; out.push(ch); }
+            if p == uri_end { break; }
             ch = b[p]; p++;
         } else if state == 3 {
-            if hp_usual(ch) { state = 0; out.push(ch); ch = b[p]; p++; continue; }
+            if hp_usual(ch) {
+                state = 0; out.push(ch);
+                if p == uri_end { break; }
+                ch = b[p]; p++; continue;
+            }
             if ch == '/' || ch == '?' || ch == '#' {
                 if !hp_up_dir(out, base) { return false; }
                 if ch == '?' { r.args_start = p; in_args = true; break; }
@@ -612,23 +661,24 @@ fn hp_complex_uri(r: Req&, b: const u8[:], merge_slashes: bool, out: u8[>..<]&, 
             }
             else if ch == '%' { quoted_state = state; state = 4; }
             else { if ch == '+' { r.plus_in_uri = true; } state = 0; out.push(ch); }
+            if p == uri_end { break; }
             ch = b[p]; p++;
         } else if state == 4 {
             r.quoted_uri = true;
             let c = ch | 0x20;
-            if ch >= '0' && ch <= '9' { decoded = ch - '0'; state = 5; ch = b[p]; p++; }
-            else if c >= 'a' && c <= 'f' { decoded = c - 'a' + 10; state = 5; ch = b[p]; p++; }
+            if ch >= '0' && ch <= '9' { decoded = ch - '0'; state = 5; if p == uri_end { break; } ch = b[p]; p++; }
+            else if c >= 'a' && c <= 'f' { decoded = c - 'a' + 10; state = 5; if p == uri_end { break; } ch = b[p]; p++; }
             else { return false; }
         } else {
             let c = ch | 0x20;
             if ch >= '0' && ch <= '9' {
                 ch = (decoded << 4) + (ch - '0');
-                if ch == '%' || ch == '#' { state = 0; out.push(ch); ch = b[p]; p++; }
+                if ch == '%' || ch == '#' { state = 0; out.push(ch); if p == uri_end { break; } ch = b[p]; p++; }
                 else if ch == 0 { return false; }
                 else { state = quoted_state; }
             } else if c >= 'a' && c <= 'f' {
                 ch = (decoded << 4) + (c - 'a') + 10;
-                if ch == '?' { state = 0; out.push(ch); ch = b[p]; p++; }
+                if ch == '?' { state = 0; out.push(ch); if p == uri_end { break; } ch = b[p]; p++; }
                 else { if ch == '+' { r.plus_in_uri = true; } state = quoted_state; }
             } else { return false; }
         }
@@ -649,10 +699,10 @@ fn hp_complex_uri(r: Req&, b: const u8[:], merge_slashes: bool, out: u8[>..<]&, 
 }
 
 // "u -= 4; scan back to the previous '/'" of the dot_dot state: removes "/seg/.." keeping the slash before seg.
-fn hp_up_dir(out: u8[>..<]&, base: i64) -> bool {
+checkfree fn hp_up_dir(out: u8[>..<]&, base: i64) -> bool {
     var u = out.len - 4;
     loop {
-        if u < base { return false; }
+        if u < 0 || u < base || u >= out.len { return false; }
         if out[u] == '/' { u++; break; }
         u--;
     }
