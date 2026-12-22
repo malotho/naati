@@ -116,7 +116,7 @@ endif
 _EXT_WANT             := $(ADD_MODULES)
 _EXT_CUR              := $(shell cat build/obj/.ext_modules 2>/dev/null)
 ifeq ($(_EXT_WANT),$(_EXT_CUR))
-_EXT_NEED             := $(if $(and $(wildcard build/ext/ext_meta.goose),$(wildcard build/ext/ext_conf.goose),$(wildcard build/ext/ext_rt.goose),$(wildcard build/ext/ext_native.h),$(wildcard build/ext/ext.mk),$(wildcard src/ext),$(wildcard tests/unit/ext)),,FORCE)
+_EXT_NEED             := $(if $(and $(wildcard build/ext/ext_meta.goose),$(wildcard build/ext/ext_conf.goose),$(wildcard build/ext/ext_rt.goose),$(wildcard build/ext/ext_native.h),$(wildcard build/ext/ext.mk),$(wildcard src/ext),$(if $(wildcard tests/unit),$(wildcard tests/unit/ext),ok)),,FORCE)
 else
 _EXT_NEED             := FORCE
 endif

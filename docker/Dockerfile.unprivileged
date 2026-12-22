@@ -24,6 +24,7 @@ RUN tools/build-goose.sh
 
 COPY Makefile ./
 COPY tools/modules.conf tools/modules.conf
+COPY tools/gen-ext.pl tools/gen-ext.pl
 COPY native/ native/
 COPY src/ src/
 

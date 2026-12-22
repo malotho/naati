@@ -129,8 +129,10 @@ for my $m (@mods) {
     }
 }
 
-# Ensure package-0 symlinks exist under src/ and tests/unit/
-for my $pair (["$root/src/ext", "../build/ext"], ["$root/tests/unit/ext", "../../build/ext"]) {
+# Ensure package-0 symlinks exist under src/ and (when present) tests/unit/
+my @link_pairs = (["$root/src/ext", "../build/ext"]);
+push @link_pairs, ["$root/tests/unit/ext", "../../build/ext"] if -d "$root/tests/unit";
+for my $pair (@link_pairs) {
     my ($link, $target) = @$pair;
     if (-l $link) {
         my $cur = readlink($link);
