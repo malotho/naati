@@ -31,20 +31,23 @@ menu:
     - name: Benchmarks
       pageRef: /docs/perf
       weight: 4
+    - name: Blog
+      pageRef: /blog
+      weight: 5
     - name: Discord ↗
       url: "https://discord.gg/NRCjycufmC"
-      weight: 5
-    - name: Search
       weight: 6
+    - name: Search
+      weight: 7
       params:
         type: search
     - name: GitHub
-      weight: 7
+      weight: 8
       url: "https://github.com/malotho/naati"
       params:
         icon: github
     - name: X
-      weight: 8
+      weight: 9
       url: "https://x.com/naatiproxy"
       params:
         icon: x-twitter
