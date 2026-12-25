@@ -1,0 +1,107 @@
+# Copyright 2026 The naati Authors
+# SPDX-License-Identifier: Apache-2.0
+name: Sync HttpArena Results
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-httparena
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  sync:
+    name: Sync HttpArena Snapshot & Badges
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+
+      - name: Sync docs and badge JSON from http-arena.com
+        run: |
+          perl tools/sync-httparena.pl \
+            --summary-file "${RUNNER_TEMP}/httparena-summary.md"
+
+      - name: Verify license headers on synced tree
+        run: tools/check-license.sh
+
+      - name: Open or update pull request if results changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: chore/sync-httparena
+        run: |
+          set -euo pipefail
+
+          MANAGED_PATHS=(
+            README.md
+            PERF.md
+            docs/IMPROVEMENTS.md
+            site/content/_index.md
+            site/content/docs/_index.md
+            site/content/docs/architecture/improvements.md
+            site/content/docs/perf/_index.md
+            site/content/docs/perf/own-infrastructure.md
+            site/content/docs/perf/third-party.md
+            site/static/badge
+          )
+
+          if [ -z "$(git status --porcelain -- "${MANAGED_PATHS[@]}")" ]; then
+            echo "HttpArena results are already up to date on main."
+            exit 0
+          fi
+
+          pr_num=$(gh pr list \
+            --base main \
+            --head "${BRANCH}" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "${BRANCH}"
+          git add -- "${MANAGED_PATHS[@]}"
+
+          if git diff --cached --quiet; then
+            echo "No staged changes to commit."
+            exit 0
+          fi
+
+          # Avoid force-pushing or re-triggering CI only when an open sync PR already matches.
+          if [ -n "${pr_num}" ] && git fetch --depth=1 origin "${BRANCH}" 2>/dev/null; then
+            if git diff --cached --quiet FETCH_HEAD -- "${MANAGED_PATHS[@]}"; then
+              echo "Open pull request #${pr_num} (${BRANCH}) already matches the latest HttpArena snapshot."
+              exit 0
+            fi
+          fi
+
+          git commit -m "docs: sync HttpArena benchmark results"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          if [ -n "${pr_num}" ]; then
+            gh pr edit "${pr_num}" \
+              --title "docs: sync HttpArena benchmark results" \
+              --body-file "${RUNNER_TEMP}/httparena-summary.md"
+            echo "Updated pull request #${pr_num}."
+          else
+            gh pr create \
+              --base main \
+              --head "${BRANCH}" \
+              --title "docs: sync HttpArena benchmark results" \
+              --body-file "${RUNNER_TEMP}/httparena-summary.md"
+          fi
