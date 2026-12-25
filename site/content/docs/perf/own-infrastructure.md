@@ -6,9 +6,11 @@ weight: 1
 
 All results on this page were executed on **dedicated bare-metal Linux servers** (no hypervisor, no shared vCPUs) with full hardware specs, compiler flags, and reproduction commands documented alongside every table.
 
+<!-- HTTPARENA:OWN_INFRA_NOTE:START -->
 {{< callout type="info" >}}
-These measurements are self-hosted bare-metal benchmarks (`naati v0.1.11`, executed `2026-12-10`). For independent external 64-core leaderboards run by third-party maintainers (`#2 Overall Infrastructure`, 12 medals, 100% HTTP/1.1/2/3 compliance), see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
+These measurements are self-hosted bare-metal benchmarks (`naati v0.1.11`, executed `2026-12-10`). For independent external 64-core leaderboards run by third-party maintainers (`#2 Overall Infrastructure`, 11 medals, `35/35` Resilience), see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
 {{< /callout >}}
+<!-- HTTPARENA:OWN_INFRA_NOTE:END -->
 
 ---
 
