@@ -510,13 +510,12 @@ my $peers_below_text = @peers_below > 1
     ? join(', ', @peers_below[0 .. $#peers_below - 1]) . ', and ' . $peers_below[-1]
     : (@peers_below == 1 ? $peers_below[0] : '');
 
-# --- 4. Shared profiles won vs NGINX ---
-my $shared_profiles = 0;
-my $shared_wins     = 0;
+# --- 4. Shared tests won vs NGINX (matches http-arena.com/compare/all/#naati-vs-nginx) ---
+my $shared_tests = 0;
+my $shared_wins  = 0;
 for my $p (@$profiles) {
     next unless ref($p) eq 'HASH' && defined($p->{id}) && !ref($p->{id}) && ref($p->{conns}) eq 'ARRAY';
     my $id = $p->{id};
-    my ($na_sum, $ng_sum, $cnt) = (0, 0, 0);
     for my $c (@{$p->{conns}}) {
         next unless defined($c) && !ref($c);
         my $key = "$id-$c";
@@ -525,25 +524,20 @@ for my $p (@$profiles) {
         next unless defined($na_r) && defined($ng_r);
         next unless is_num($na_r->{rps}) && is_num($ng_r->{rps});
         next unless $na_r->{rps} > 0 && $ng_r->{rps} > 0;
-        $na_sum += $na_r->{rps};
-        $ng_sum += $ng_r->{rps};
-        $cnt++;
-    }
-    if ($cnt > 0) {
-        $shared_profiles++;
-        $shared_wins++ if ($na_sum / $cnt) > ($ng_sum / $cnt);
+        $shared_tests++;
+        $shared_wins++ if $na_r->{rps} > $ng_r->{rps};
     }
 }
-die_schema('zero shared profiles found between naati and nginx') if $shared_profiles == 0;
-my $shared_phrase_short = ($shared_wins == $shared_profiles)
-    ? "winning all $shared_profiles shared profiles"
-    : "winning $shared_wins of $shared_profiles shared profiles";
-my $shared_phrase_table = ($shared_wins == $shared_profiles)
-    ? "wins **all $shared_wins of $shared_profiles** shared profiles"
-    : "wins **$shared_wins of $shared_profiles** shared profiles";
-my $shared_phrase_md = ($shared_wins == $shared_profiles)
-    ? "winning **all $shared_wins of $shared_profiles** shared profiles"
-    : "winning **$shared_wins of $shared_profiles** shared profiles";
+die_schema('zero shared tests found between naati and nginx') if $shared_tests == 0;
+my $shared_phrase_short = ($shared_wins == $shared_tests)
+    ? "winning all $shared_tests shared tests"
+    : "winning $shared_wins of $shared_tests shared tests";
+my $shared_phrase_table = ($shared_wins == $shared_tests)
+    ? "wins **all $shared_wins of $shared_tests** shared tests"
+    : "wins **$shared_wins of $shared_tests** shared tests";
+my $shared_phrase_md = ($shared_wins == $shared_tests)
+    ? "winning **all $shared_wins of $shared_tests** shared tests"
+    : "winning **$shared_wins of $shared_tests** shared tests";
 
 # --- 5. Per-family detailed comparisons vs NGINX ---
 my @h1_keys = qw(baseline-4096 limited-conn-4096 json-tls-4096 static-tls-1024);
@@ -984,7 +978,7 @@ my $also_text = (@also_bits > 1)
 $BLOCKS{README_SECTION} = join("\n",
     "## Performance: HttpArena (${cores}-Core Infrastructure)",
     '',
-    "Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/naati/)** on a ${cpu_display}. The HttpArena badges above update automatically; highlights below reflect the `${naati_date}` snapshot of `${naati_label}` (${date_paren_extra}${round_name}; [live Infrastructure board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0)).",
+    "Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/naati/)** on a ${cpu_display}. The HttpArena badges above update automatically; highlights below reflect the `${naati_date}` snapshot of `${naati_label}` (${date_paren_extra}${round_name}; [live Infrastructure board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) · [side-by-side vs. NGINX](https://http-arena.com/compare/all/#naati-vs-nginx)).",
     '',
     '### Head-to-Head vs. NGINX',
     '',
@@ -997,7 +991,7 @@ $BLOCKS{README_SECTION} = join("\n",
     "| **Resilience (DoS)** | **${resil_pct_str} (`${resil_ratio_str}`)**: ${resil_breakdown} (${resil_infra_note}) | [Resilience Profile ↗](https://http-arena.com/docs/test-profiles/resilience/) |",
     ($readme_ach_section ne '' ? $readme_ach_section : ()),
     '',
-    "> **Also on HttpArena:** ${also_text}. Explore live numbers on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.",
+    "> **Also on HttpArena:** ${also_text}. Explore live numbers on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati-vs-nginx) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.",
 );
 
 # 11c. PERF.md section
@@ -1022,7 +1016,7 @@ if ($grpc_rps > 0) {
     $perf_scale_bits .= '; **' . fmt_rps($grpc_rps) . ' req/s** Unary gRPC' . $g_tls;
 }
 if ($ws_pipe_rps > 0) {
-    $perf_scale_bits .= '; and **' . fmt_rps($ws_pipe_rps) . ' req/s** WebSocket Echo Pipelined ([Compare `#naati`](https://http-arena.com/compare/all/#naati))';
+    $perf_scale_bits .= '; and **' . fmt_rps($ws_pipe_rps) . ' req/s** WebSocket Echo Pipelined ([Compare vs. NGINX](https://http-arena.com/compare/all/#naati-vs-nginx))';
 }
 
 $BLOCKS{PERF_SECTION} = join("\n",
@@ -1119,7 +1113,7 @@ $BLOCKS{DOCS_THIRD_PARTY_BODY} = join("\n",
     '',
     '### Head-to-Head vs. NGINX',
     '',
-    "Highlights from the `${naati_date}` snapshot (${date_paren_extra}`${naati_label}`) comparing **`naati`** against **`nginx`** on the same ${cores}-core HttpArena runner. Inspect live figures and side-by-side charts on [**`naati`'s HttpArena page**](https://http-arena.com/frameworks/naati/) and [Compare (`#naati`)](https://http-arena.com/compare/all/#naati):",
+    "Highlights from the `${naati_date}` snapshot (${date_paren_extra}`${naati_label}`) comparing **`naati`** against **`nginx`** on the same ${cores}-core HttpArena runner. Inspect live figures and side-by-side charts on [**`naati`'s HttpArena page**](https://http-arena.com/frameworks/naati/) and [Compare vs. NGINX (`#naati-vs-nginx`)](https://http-arena.com/compare/all/#naati-vs-nginx):",
     '',
     '| Area | Highlight (`naati` vs. `nginx`) | Live on HttpArena |',
     '|---|---|---|',

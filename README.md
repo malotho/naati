@@ -55,7 +55,7 @@
     <td valign="top" width="33%">
 <!-- HTTPARENA:README_CARD:START -->
       <h4>⚡ High-Concurrency Edge</h4>
-      The only Infrastructure server on HttpArena completing <strong>1,000,000 concurrent connections</strong> (77.0 us p99, 4.74 GiB RAM), <strong>#2 Overall Infrastructure</strong> (<strong>+64.5%</strong> vs NGINX, winning all 10 shared profiles), <strong>100% Resilience</strong> (35/35 DoS checks), <strong>100%</strong> HTTP/1.1 &amp; HTTP/3 compliance (99.3% H/2), resilient HTTP/2 upstream keepalive, and native gRPC.<br /><br />
+      The only Infrastructure server on HttpArena completing <strong>1,000,000 concurrent connections</strong> (77.0 us p99, 4.74 GiB RAM), <strong>#2 Overall Infrastructure</strong> (<strong>+64.5%</strong> vs NGINX, winning all 15 shared tests), <strong>100% Resilience</strong> (35/35 DoS checks), <strong>100%</strong> HTTP/1.1 &amp; HTTP/3 compliance (99.3% H/2), resilient HTTP/2 upstream keepalive, and native gRPC.<br /><br />
       <a href="https://http-arena.com/frameworks/naati/">Live results ↗</a>
 <!-- HTTPARENA:README_CARD:END -->
     </td>
@@ -65,13 +65,13 @@
 <!-- HTTPARENA:README_SECTION:START -->
 ## Performance: HttpArena (64-Core Infrastructure)
 
-Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/naati/)** on a 64-core AMD Ryzen Threadripper PRO 3995WX. The HttpArena badges above update automatically; highlights below reflect the `2026-12-22` snapshot of `naati v0.1.14` (board `2026-12-23`, Alpha Round; [live Infrastructure board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0)).
+Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/naati/)** on a 64-core AMD Ryzen Threadripper PRO 3995WX. The HttpArena badges above update automatically; highlights below reflect the `2026-12-22` snapshot of `naati v0.1.14` (board `2026-12-23`, Alpha Round; [live Infrastructure board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) · [side-by-side vs. NGINX](https://http-arena.com/compare/all/#naati-vs-nginx)).
 
 ### Head-to-Head vs. NGINX
 
 | Benchmark | naati vs. NGINX | Live on HttpArena |
 |---|---|---|
-| **Overall Composite** | **#2 Overall** (`7,506` vs `4,564`, **+64.5%**) · wins **all 10 of 10** shared profiles (**2.16×** with memory efficiency) | [Overall Board ↗](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) |
+| **Overall Composite** | **#2 Overall** (`7,506` vs `4,564`, **+64.5%**) · wins **all 15 of 15** shared tests (**2.16×** with memory efficiency) | [Overall Board ↗](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/1.1 & TLS** | **+26.2%** composite (`3,848` vs `3,049`) · **7×-18× less RAM** (`205-490 MiB` vs `3.5-3.6 GiB`) · **1.70×** Static TLS · **1.29×** JSON TLS | [HTTP/1.1 Board ↗](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/2** | **+176.4%** composite (`1,863` vs `674`, **🥈 #2 of 9**) · **4.41×** Baseline (**14.4×** lower p99) · **2.08×** Static (**6.7×** lower p99) · **#1** with memory efficiency | [HTTP/2 Board ↗](https://http-arena.com/board/http2/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/3 (QUIC)** | **+113.6%** composite (`1,795` vs `841`, **🥈 #2 of 7**) · **3.47×** Static (**🥇 #1 of all 52 H/3 entries**) · **1.44×** Baseline · **#1** with memory efficiency | [HTTP/3 Board ↗](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0) |
@@ -100,7 +100,7 @@ Independent benchmarks run by **[HttpArena](https://http-arena.com/frameworks/na
   </tr>
 </table>
 
-> **Also on HttpArena:** **Protocol compliance:** HTTP/1.1 `170/170` (100%), HTTP/2 `145/146` (99.3%; `146/146` h2c), and HTTP/3 `85/85` (100%); **CON-1M** plaintext `1,000,000` concurrent connections (`77.0 us` p99, `4.74 GiB` RAM, only Infrastructure server completing it); Unary gRPC at **6.97M req/s** (`6.90M` TLS; [gRPC board ↗](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)); and WebSocket Echo Pipelined at **69.2M req/s**. Explore live numbers on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.
+> **Also on HttpArena:** **Protocol compliance:** HTTP/1.1 `170/170` (100%), HTTP/2 `145/146` (99.3%; `146/146` h2c), and HTTP/3 `85/85` (100%); **CON-1M** plaintext `1,000,000` concurrent connections (`77.0 us` p99, `4.74 GiB` RAM, only Infrastructure server completing it); Unary gRPC at **6.97M req/s** (`6.90M` TLS; [gRPC board ↗](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0)); and WebSocket Echo Pipelined at **69.2M req/s**. Explore live numbers on [**naati on HttpArena ↗**](https://http-arena.com/frameworks/naati/) · [**Compare vs. NGINX ↗**](https://http-arena.com/compare/all/#naati-vs-nginx) · [Third-Party Benchmarks](https://malotho.github.io/naati/docs/perf/third-party/) *(also merged in [Web Frameworks Benchmark #10507](https://github.com/the-benchmarker/web-frameworks/pull/10507), awaiting next automated run)*.
 <!-- HTTPARENA:README_SECTION:END -->
 
 ## Drop-In Quickstart

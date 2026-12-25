@@ -61,11 +61,11 @@ All 11 official Infrastructure medals awarded to **`naati`** on [`http-arena.com
 
 ### Head-to-Head vs. NGINX
 
-Highlights from the `2026-12-22` snapshot (board `2026-12-23`, `naati v0.1.14`) comparing **`naati`** against **`nginx`** on the same 64-core HttpArena runner. Inspect live figures and side-by-side charts on [**`naati`'s HttpArena page**](https://http-arena.com/frameworks/naati/) and [Compare (`#naati`)](https://http-arena.com/compare/all/#naati):
+Highlights from the `2026-12-22` snapshot (board `2026-12-23`, `naati v0.1.14`) comparing **`naati`** against **`nginx`** on the same 64-core HttpArena runner. Inspect live figures and side-by-side charts on [**`naati`'s HttpArena page**](https://http-arena.com/frameworks/naati/) and [Compare vs. NGINX (`#naati-vs-nginx`)](https://http-arena.com/compare/all/#naati-vs-nginx):
 
 | Area | Highlight (`naati` vs. `nginx`) | Live on HttpArena |
 |---|---|---|
-| **Overall Composite** | **+64.5%** overall score (`7,506` vs `4,564`), winning **all 10 of 10** shared profiles (**2.16×** with memory efficiency: `10,212` vs `4,721`) | [Overall Board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) |
+| **Overall Composite** | **+64.5%** overall score (`7,506` vs `4,564`), winning **all 15 of 15** shared tests (**2.16×** with memory efficiency: `10,212` vs `4,721`) | [Overall Board](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/1.1 & TLS** | **+26.2%** composite (`3,848` vs `3,049`) · **7×-18× less RAM** (`205-490 MiB` vs `3.5-3.6 GiB`) · **1.20×** Baseline · **1.70×** Static TLS · **1.29×** JSON TLS | [HTTP/1.1 Board](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/2** | **+176.4%** composite (`1,863` vs `674`, **🥈 #2 of 9**): **4.41×** Baseline H/2 (14.4× lower p99: `10.56 ms` vs `151.79 ms`) · **2.08×** Static H/2 (6.7× lower p99: `41.86 ms` vs `279.54 ms`) | [HTTP/2 Board](https://http-arena.com/board/http2/#rescale=1&type=infrastructure&tuned=0) |
 | **HTTP/3** | **+113.6%** composite (`1,795` vs `841`, **🥈 #2 of 7**): **3.47×** Static H/3 (`1.25M` vs `361k` req/s, **🥇 #1 of all 52 H/3 entries**) · **1.44×** Baseline H/3 (`6.98M` vs `4.85M` req/s) | [HTTP/3 Board](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0) |
@@ -76,7 +76,7 @@ Highlights from the `2026-12-22` snapshot (board `2026-12-23`, `naati v0.1.14`) 
 
 - **Framework Profile:** [**`naati` Live Results, Achievements & Spec Reports**](https://http-arena.com/frameworks/naati/)
 - **Infrastructure Leaderboards:** [HTTP/1.1](https://http-arena.com/#rescale=1&type=infrastructure&tuned=0) · [Overall](https://http-arena.com/board/overall/#rescale=1&type=infrastructure&tuned=0) · [Overall (+Memory)](https://http-arena.com/board/overall/#mem=1&rescale=1&type=infrastructure&tuned=0) · [HTTP/2](https://http-arena.com/board/http2/#rescale=1&type=infrastructure&tuned=0) · [HTTP/3](https://http-arena.com/board/http3/#rescale=1&type=infrastructure&tuned=0) · [gRPC](https://http-arena.com/board/grpc/#rescale=1&type=infrastructure&tuned=0) · [Resilience Profile](https://http-arena.com/docs/test-profiles/resilience/)
-- **Side-by-Side Comparisons:** [All-Language Compare (`#naati`)](https://http-arena.com/compare/all/#naati) · [Goose Compare](https://http-arena.com/compare/goose/) · [Goose Entries](https://http-arena.com/frameworks/lang/goose/)
+- **Side-by-Side Comparisons:** [naati vs. NGINX (`#naati-vs-nginx`)](https://http-arena.com/compare/all/#naati-vs-nginx) · [Goose Compare](https://http-arena.com/compare/goose/) · [Goose Entries](https://http-arena.com/frameworks/lang/goose/)
 - **Cross-League (All Categories):** [Overall](https://http-arena.com/board/overall/#rescale=1&type=emerging,engine,experimental,flagship,infrastructure&tuned=0) · [HTTP/3 Static](https://http-arena.com/board/static-h3/#rescale=1&type=emerging,engine,experimental,flagship,infrastructure&tuned=1)
 
 ---

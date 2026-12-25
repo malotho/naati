@@ -43,7 +43,7 @@ layout: hextra-home
 <!-- HTTPARENA:HOME_CARDS:START -->
   {{< hextra/feature-card
     title="High-Concurrency Edge"
-    subtitle="Only Infrastructure server on HttpArena completing 1,000,000 concurrent connections (77.0 us p99, 4.74 GiB RAM), #2 Overall (+64.5% vs NGINX, winning all 10 shared profiles), 100% Resilience (35/35), 100% HTTP/1.1 & HTTP/3 compliance (99.3% H/2), and native gRPC."
+    subtitle="Only Infrastructure server on HttpArena completing 1,000,000 concurrent connections (77.0 us p99, 4.74 GiB RAM), #2 Overall (+64.5% vs NGINX, winning all 15 shared tests), 100% Resilience (35/35), 100% HTTP/1.1 & HTTP/3 compliance (99.3% H/2), and native gRPC."
     link="docs/perf/third-party"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(16, 185, 129, 0.14), hsla(0, 0%, 100%, 0));"
   >}}
