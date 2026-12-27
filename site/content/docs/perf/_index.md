@@ -11,7 +11,7 @@ aliases:
 {{< cards >}}
   {{< card link="own-infrastructure" title="Own Infrastructure" subtitle="Dedicated bare-metal Linux benchmarks: matched NGINX 1.30.8 vs naati A/B suites and self-hosted harness runs." icon="server" >}}
 <!-- HTTPARENA:PERF_INDEX_CARD:START -->
-  {{< card link="third-party" title="Third-Party Benchmarks" subtitle="Official 64-core HttpArena Infrastructure results (#2 Overall, #2 HTTP/1.1, #2 HTTP/2, #2 HTTP/3, #1 HTTP/3 Static, 11 medals, 100% Resilience 35/35) and Web Frameworks Benchmark status." icon="globe-alt" >}}
+  {{< card link="third-party" title="Third-Party Benchmarks" subtitle="Official 64-core HttpArena Infrastructure results (#3 Overall, #3 HTTP/1.1, #3 HTTP/2, #3 HTTP/3, #1 HTTP/3 Static, 8 medals, 100% Resilience 35/35) and Web Frameworks Benchmark status." icon="globe-alt" >}}
 <!-- HTTPARENA:PERF_INDEX_CARD:END -->
 {{< /cards >}}
 
