@@ -43,14 +43,14 @@ layout: hextra-home
 <!-- HTTPARENA:HOME_CARDS:START -->
   {{< hextra/feature-card
     title="High-Concurrency Edge"
-    subtitle="Only Infrastructure server on HttpArena completing 1,000,000 concurrent connections (77.0 us p99, 4.74 GiB RAM), #2 Overall (+64.5% vs NGINX, winning all 15 shared tests), 100% Resilience (35/35), 100% HTTP/1.1 & HTTP/3 compliance (99.3% H/2), and native gRPC."
+    subtitle="Only Infrastructure server on HttpArena completing 1,000,000 concurrent connections (77.0 us p99, 4.74 GiB RAM), #3 Overall (+64.8% vs NGINX, winning all 15 shared tests), 100% Resilience (35/35), 100% HTTP/1.1 & HTTP/3 compliance (99.3% H/2), and native gRPC."
     link="docs/perf/third-party"
     style="background: radial-gradient(ellipse at 50% 80%, rgba(16, 185, 129, 0.14), hsla(0, 0%, 100%, 0));"
   >}}
   {{< hextra/feature-card
     title="Built for Speed"
     icon="lightning-bolt"
-    subtitle="Official HttpArena Infrastructure #2 Overall, #2 HTTP/1.1, #2 HTTP/2, #2 HTTP/3, #1 HTTP/3 Static across all 52 entries (11 medals), in 69,226 lines vs 226,994 in NGINX 1.30.8 (70% smaller)."
+    subtitle="Official HttpArena Infrastructure #3 Overall, #3 HTTP/1.1, #3 HTTP/2, #3 HTTP/3, #1 HTTP/3 Static across all 56 entries (8 medals), in 69,226 lines vs 226,994 in NGINX 1.30.8 (70% smaller)."
     link="docs/perf"
   >}}
 <!-- HTTPARENA:HOME_CARDS:END -->

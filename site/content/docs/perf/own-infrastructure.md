@@ -8,7 +8,7 @@ All results on this page were executed on **dedicated bare-metal Linux servers**
 
 <!-- HTTPARENA:OWN_INFRA_NOTE:START -->
 {{< callout type="info" >}}
-These measurements are self-hosted bare-metal benchmarks (`naati v0.1.11`, executed `2026-12-10`). For independent external 64-core leaderboards run by third-party maintainers (`#2 Overall Infrastructure`, 11 medals, `35/35` Resilience), see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
+These measurements are self-hosted bare-metal benchmarks (`naati v0.1.11`, executed `2026-12-10`). For independent external 64-core leaderboards run by third-party maintainers (`#3 Overall Infrastructure`, 8 medals, `35/35` Resilience), see [Third-Party Benchmarks]({{< relref "/docs/perf/third-party" >}}).
 {{< /callout >}}
 <!-- HTTPARENA:OWN_INFRA_NOTE:END -->
 
